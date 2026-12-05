@@ -7,6 +7,7 @@ import { protect, unprotect } from './credentials.js';
 import { Slots } from './slots.js';
 import { UncertainAction } from './action-error.js';
 import { redact } from '../redact.js';
+import { loadIdentity, signCdpPage } from './web-bot-auth.js';
 
 export class BrowserGroups {
   constructor({ dataDir, browserType = chromium, protectState = protect, unprotectState = unprotect } = {}) {
@@ -33,8 +34,21 @@ export class BrowserGroups {
       let storageState;
       if (fs.existsSync(stateFile)) storageState = JSON.parse(await this.unprotectState(fs.readFileSync(stateFile, 'utf8')));
       const context = await (await this.browser()).newContext({ storageState, acceptDownloads: true, viewport: { width: 1280, height: 800 } });
-      const group = { id, context, tabs: new Map(), slots: new Slots(1), stateFile };
-      context.on('page', page => { if (![...group.tabs.values()].includes(page)) {
+      // Web Bot Auth: when switched on (data/webbotauth/config.json, read when the
+      // group opens), every HTTPS request a tab of this worker's browser makes
+      // carries Nimbus's signature for its own host. Each tab is signed through its
+      // own DevTools session (Fetch domain), which pauses and signs every redirect
+      // hop separately; Playwright's context.route would copy the first host's
+      // signature onto cross-site redirects and switch off the HTTP cache.
+      const identity = loadIdentity(this.root);
+      const group = { id, context, tabs: new Map(), slots: new Slots(1), stateFile, signing: new WeakMap() };
+      group.sign = page => {
+        if (!identity?.jwk || typeof context.newCDPSession !== 'function') return Promise.resolve(false);
+        if (!group.signing.has(page)) group.signing.set(page, context.newCDPSession(page)
+          .then(session => signCdpPage(session, identity, /(?:)/)).catch(() => false));
+        return group.signing.get(page);
+      };
+      context.on('page', page => { group.sign(page); if (![...group.tabs.values()].includes(page)) {
         if(group.tabs.size>=config().browser.maxTabsPerGroup){page.close().catch(()=>{});return;}
         group.tabs.set(randomUUID(), page); this.observe(page);
       } });
@@ -110,6 +124,7 @@ export class BrowserGroups {
         if (group.tabs.size >= config().browser.maxTabsPerGroup) throw new Error('This worker has reached its tab limit');
         validateUrl(input.url || 'about:blank');
         const page = await group.context.newPage();
+        await group.sign(page); // before the first navigation
         const id = [...group.tabs].find(([, p]) => p === page)?.[0] || randomUUID();
         group.tabs.set(id, page);
         this.observe(page);

@@ -7,6 +7,11 @@ import {capture} from '../process.js';
 import {resources} from '../resources.js';
 import {isValidCron,nextRun} from '../cron.js';
 import {cleanConnectorError,connectorAllowed} from '../mcp.js';
+import {loadIdentity,identityHeaders} from '../web-bot-auth.js';
+import {sharedRobots} from '../robots.js';
+
+const PROBE_AGENT='Nimbus/0.2 (health probe)';
+
 
 const text={type:'string'},integer=(minimum,maximum)=>({type:'integer',minimum,maximum});
 const spec=(name,description,properties={},required=[])=>({type:'function',function:{name,description,parameters:{type:'object',properties,required,additionalProperties:false}}});
@@ -118,10 +123,19 @@ export async function execute(name,args={},ctx={}){
     const begin=Date.now(),maxBytes=bounded(args.maxBytes,12000,100,64000),timeout=AbortSignal.timeout(bounded(args.timeoutMs,10000,100,15000)),signal=ctx.signal?AbortSignal.any([ctx.signal,timeout]):timeout;
     let url=checkedURL(args.url),response=null,bytesRead=0;const redirects=[],requestUrl=url.href;
     const observation=()=>({requestUrl,url:url.href,elapsedMs:Date.now()-begin,redirects,readOnly:true,completed:true,uncertain:false,responseReceived:response!==null,status:response?.status??null,contentType:response?.headers.get('content-type')||'',bytesRead});
+    const identity=ctx.dataDir?loadIdentity(ctx.dataDir):null;
+    const identified=(target,options)=>fetch(target,{...options,headers:{...options.headers,...identityHeaders(identity,String(target),{userAgent:PROBE_AGENT})}});
     try{
       for(let hop=0;hop<=3;hop++){
         ctx.signal?.throwIfAborted();response=null;bytesRead=0;
-        response=await fetch(url,{redirect:'manual',signal});
+        // robots.txt first (loopback hosts are exempt; shared per-host pacing). An
+        // explicit Disallow refuses the probe, so it cannot read pages a site has
+        // closed to Nimbus; an unreadable robots.txt (a down service answering 5xx
+        // everywhere, say) does not, so the probe can still observe the outage.
+        await(ctx.robots||sharedRobots).check(url.href,{signal,fetcher:identified,allowUnreadable:true});
+        // Identifies Nimbus on each hop (User-Agent, plus a Web Bot Auth signature
+        // for that hop's host when switched on in data/webbotauth/config.json).
+        response=await fetch(url,{redirect:'manual',signal,headers:identityHeaders(identity,url.href,{userAgent:PROBE_AGENT})});
         if([301,302,303,307,308].includes(response.status)&&response.headers.get('location')){
           const next=checkedURL(new URL(response.headers.get('location'),url));redirects.push({from:url.href,to:next.href,status:response.status});await response.body?.cancel();if(hop===3)throw new Error('Health probe redirect limit reached');url=next;continue;
         }
@@ -135,7 +149,11 @@ export async function execute(name,args={},ctx={}){
     }catch(error){
       // Caller/task aborts retain the existing stop/review boundary. Only this
       // read-only probe's own expected transport failures become observations.
-      ctx.signal?.throwIfAborted();const failure=probeFailure(error,timeout);if(!failure)throw error;
+      ctx.signal?.throwIfAborted();
+      if(error?.code==='ROBOTS_DISALLOWED'||error?.code==='ROBOTS_UNREACHABLE')return{...observation(),ok:false,outcome:'robots_refused',bodyComplete:false,truncated:false,
+        failure:{kind:error.code==='ROBOTS_DISALLOWED'?'robots_disallowed':'robots_unreachable',code:error.code,message:String(error.message).slice(0,300)},
+        note:'Not requested: this site\'s robots.txt forbids Nimbus this URL. Health probes obey robots.txt on third-party hosts.'};
+      const failure=probeFailure(error,timeout);if(!failure)throw error;
       return{...observation(),ok:false,outcome:'probe_failed',bodyComplete:false,truncated:bytesRead>0,failure,note:'This completed read-only probe did not obtain a complete HTTP response. A failed probe alone does not establish whether the application is healthy.'};
     }
   }

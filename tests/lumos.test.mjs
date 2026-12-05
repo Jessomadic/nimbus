@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import {EventEmitter} from 'node:events';
-import {createLumos,bubbles} from '../runtime/lumos.js';
+import {createLumos,bubbles,failureReport} from '../runtime/lumos.js';
 import {createLumosSchedules,wakes,scriptEnvironment} from '../runtime/lumos-schedules.js';
 import {loadLumosRoute,validateLumosConfig,LUMOS_DEFAULTS} from '../runtime/lumos-config.js';
 import {LumosTopics} from '../runtime/lumos-topics.js';
@@ -82,13 +82,47 @@ test('an owner message becomes one run in a topic room, the reply is sent as bub
   assert.equal(f.sent.length,2,'nothing is sent twice');assert.equal(f.completed.length,1);
 });
 
-test('failed and stopped runs report failure or cancelled to the relay without sending a reply',async t=>{
+test('a failed run is explained to the owner once; a stopped run is only reported cancelled',async t=>{
   const f=await fixture(t);
+  f.db.exec('CREATE TABLE tool_calls(id TEXT PRIMARY KEY,run_id INTEGER,name TEXT,args TEXT,state TEXT,result TEXT,started_at INTEGER,ended_at INTEGER)');
   f.post(f.webhook(1,'one'));f.post(f.webhook(2,'two'));await settle(f);
   const [a,b]=f.db.prepare('SELECT id FROM runs ORDER BY id').all();
-  f.finishRun(a.id,'error');f.finishRun(b.id,'stopped');await settle(f);
-  assert.equal(f.sent.length,0);
-  assert.deepEqual(f.completed.map(c=>c.outcome).sort(),['cancelled','failure']);
+  const call=(id,name,state,at)=>f.db.prepare('INSERT INTO tool_calls VALUES(?,?,?,?,?,?,?,?)').run(id,a.id,name,'{}',state,'{"secret":"never shown"}',at,at);
+  call('c1','read_file','done',1);call('c2','shell','uncertain',2);
+  f.db.prepare('UPDATE runs SET last_error=? WHERE id=?').run('Command timed out. Inspect effects before retrying. Output: KEY=abc123',a.id);
+  f.finishRun(a.id,'needs_review');f.finishRun(b.id,'stopped');await settle(f);
+  assert.equal(f.sent.length,1,'one explanation, nothing for the stopped run');
+  const text=f.sent[0].message;
+  assert.match(text,/^I stopped partway through that request\./);
+  assert.match(text,/Reason: a command took too long and was stopped\./);
+  assert.match(text,/It stopped during: a shell command\./);
+  assert.match(text,/may have changed something: a shell command \(result unknown\)/);
+  assert.doesNotMatch(text,/abc123|never shown|Inspect effects/,'command output and tool results are never sent');
+  assert.deepEqual(f.completed.map(c=>c.outcome).sort(),['cancelled','success'],'explained, so the relay adds no generic notice');
+  await settle(f);assert.equal(f.sent.length,1,'the explanation is not sent twice');
+});
+
+test('if the explanation cannot be sent the relay still reports the failure',async t=>{
+  const f=await fixture(t,{bridgeFails:true});
+  f.post(f.webhook(1,'one'));await settle(f);
+  const run=f.db.prepare('SELECT id FROM runs').get();
+  f.finishRun(run.id,'error');await settle(f);
+  assert.deepEqual(f.completed.map(c=>c.outcome),['failure']);
+});
+
+test('failure reports say plainly whether anything changed',()=>{
+  const read=n=>n==='read_file'||n==='mcp__lumos-radarr__radarr_find_movie';
+  const onlyReads=failureReport({status:'error',last_error:'Radarr returned HTTP 400 for PUT /api/v3/movie/9: Path is not a valid folder'},
+    [{name:'mcp__lumos-radarr__radarr_find_movie',state:'done'},{name:'read_file',state:'done'}],read);
+  assert.match(onlyReads,/^I couldn't finish that request\./);
+  assert.match(onlyReads,/Reason: Radarr returned HTTP 400 for PUT \/api\/v3\/movie\/9: Path is not a valid folder\./);
+  assert.match(onlyReads,/Nothing was changed/);
+  assert.match(onlyReads,/Ask me to retry/);
+  const changed=failureReport({status:'interrupted',last_error:''},[{name:'mcp__lumos-radarr__radarr_api_write',state:'done'},{name:'mcp__lumos-radarr__radarr_find_movie',state:'done'}],read);
+  assert.match(changed,/Nimbus restarted/);
+  assert.match(changed,/may have changed something: radarr_api_write \(lumos-radarr\)\./);
+  assert.match(changed,/won't repeat it on my own/);
+  assert.doesNotMatch(changed,/Reason:/);
 });
 
 test('/new and /stop are handled without a model run',async t=>{

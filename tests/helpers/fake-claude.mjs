@@ -18,6 +18,17 @@ out({ type: 'system', subtype: 'init', session_id: 'fake-session', model: flag('
   tools: [], mcp_servers: [{ name: 'nimbus', status: 'pending' }], argv: { tools: flag('--tools'), permission: flag('--permission-mode'), allowed: flag('--allowedTools'), env: Object.keys(process.env).filter(k => /^(ANTHROPIC|CLAUDE)/.test(k)) } });
 if (mode === 'nomodel') { out({ type: 'result', is_error: true, result: "You're out of usage credits. Switch to another model, or manage usage credits to continue." }); process.exit(1); }
 if (mode === 'limit') { out({ type: 'result', is_error: true, result: 'Claude usage limit reached. Resets at 5pm.' }); process.exit(1); }
+// The model asks for a built-in tool. Claude Code started with --tools '' has none,
+// so it answers with an error result (native-refused); native-ran is the unsafe
+// case where a built-in tool really produced output; native-unanswered never answers.
+const nativeCalls = { 'native-refused': 1, 'native-refused-many': 4, 'native-ran': 1, 'native-unanswered': 1 }[mode] || 0;
+for (let i = 0; i < nativeCalls; i++) {
+  out({ type: 'assistant', message: { model: flag('--model'), content: [{ type: 'tool_use', id: 'native-' + i, name: 'Read', input: { file_path: 'notes.txt' } }] } });
+  if (mode === 'native-unanswered') break;
+  out({ type: 'user', message: { content: [mode === 'native-ran'
+    ? { type: 'tool_result', tool_use_id: 'native-' + i, content: 'file contents' }
+    : { type: 'tool_result', tool_use_id: 'native-' + i, is_error: true, content: '<tool_use_error>Error: No such tool available: Read</tool_use_error>' }] } });
+}
 const client = new Client({ name: 'fake-claude', version: '1' });
 await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...process.env, ...server.env } }));
 const { tools } = await client.listTools();

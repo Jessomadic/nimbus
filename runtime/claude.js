@@ -190,6 +190,12 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     const args=claudeArgs({model,effort,systemPromptFile,mcpConfigFile});
     child=spawnProcess(claudeBin(c.claude?.bin),args,{cwd,env:await claudeEnv(),stdio:['pipe','pipe','pipe']});
     let stderr='',finalText='',usedModel=model,usage={},result=null,sessionId=null;
+    // Built-in tools are off (--tools ''), so a built-in tool the model asks for is
+    // answered by Claude Code with an error and nothing runs; the model can carry
+    // on. Only a built-in tool that returns a real result, goes unanswered, or keeps
+    // being asked for holds the task for review.
+    const nativePending=new Map(),nativeNames=new Set();let nativeRequests=0;
+    const holdNative=why=>fail(Object.assign(new Error(`Unexpected native Claude Code tool use (${why}); task held for review.`),{pause:true,needsReview:true,code:'unexpected_native_command'}));
     child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-4000);});
     child.stdin.on('error',()=>{});child.stdin.end(prompt);
     const stop=()=>fail(signal.reason||new Error('Cancelled'));
@@ -209,9 +215,24 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
         usedModel=msg.message?.model||usedModel;
         const text=(msg.message?.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('');
         if(text)finalText=text;
-        for(const block of msg.message?.content||[])if(block.type==='tool_use'&&!String(block.name).startsWith('mcp__nimbus__'))fail(Object.assign(new Error('Unexpected native Claude Code tool use; task held for review.'),{pause:true,needsReview:true,code:'unexpected_native_command'}));
+        for(const block of msg.message?.content||[]){
+          if(block.type!=='tool_use'||String(block.name).startsWith('mcp__nimbus__'))continue;
+          const name=String(block.name).slice(0,80);nativeRequests++;nativeNames.add(name);
+          if(!block.id||nativeRequests>3){holdNative(`asked for built-in tools ${nativeRequests} times (${[...nativeNames].join(', ')})`);continue;}
+          nativePending.set(block.id,name);
+        }
         onEvent('provider_activity',{phase:'model_inference',kind:'meaningful_inbound'});
-      }else if(msg.type==='result')result=msg;
+      }else if(msg.type==='user'){
+        for(const block of msg.message?.content||[]){
+          if(block.type!=='tool_result'||!nativePending.has(block.tool_use_id))continue;
+          const name=nativePending.get(block.tool_use_id);nativePending.delete(block.tool_use_id);
+          if(block.is_error===true)onEvent('native_tool_refused',{name,count:nativeRequests});
+          else holdNative(`built-in tool ${name} returned a result`);
+        }
+      }else if(msg.type==='result'){
+        result=msg;
+        if(nativePending.size)holdNative(`${[...nativePending.values()].join(', ')} got no answer from Claude Code`);
+      }
     });
     const exit=await new Promise(resolve=>{child.on('error',error=>{fail(error);resolve(-1);});child.on('close',resolve);});
     signal?.removeEventListener('abort',stop);

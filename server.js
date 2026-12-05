@@ -23,6 +23,7 @@ import {configureBranchHost,enqueueCommittedRun} from './runner.js';
 import {compactConversation} from './runtime/compact.js';
 import {isLocalSlash,runLocalSlash} from './runtime/slash.js';
 import {createLumos} from './runtime/lumos.js';
+import {DIRECTORY_PATH as WBA_DIRECTORY, directoryResponse as wbaDirectory, verifyRequest as wbaVerify} from './runtime/web-bot-auth.js';
 import {setLumos} from './runtime/lumos-registry.js';
 import {createLumosSchedules} from './runtime/lumos-schedules.js';
 import {loadLumosRoute} from './runtime/lumos-config.js';
@@ -204,6 +205,42 @@ route('GET','/api/bots/:id/download',(req,res,p,url)=>{
   const stream=fs.createReadStream(file);stream.on('error',()=>res.destroy());stream.pipe(res);
 });
 route('GET','/health',(req,res)=>json(res,200,directLocal(req)?{ok:true,version:'0.2.0',pid:process.pid,startedAt,sourceHash:bootSourceHash,lumosConnected:lumos.status().ready}:{ok:true}));
+// Web Bot Auth key directory: the public keys Nimbus's agents sign requests with,
+// so a site's Cloudflare can tell them apart from anonymous bots. Public by design;
+// the keys (data/webbotauth/keys.json) are never sent, only their public halves.
+const WBA_KEYS = path.join(DATA_DIR, 'webbotauth', 'keys.json');
+// GET and HEAD (Node sends no body for HEAD), so link checkers and reviewers that
+// probe with HEAD get the same status and headers.
+for (const method of ['GET', 'HEAD']) route(method, WBA_DIRECTORY.replace(/\./g, '\\.'), (req, res) => {
+  let keys = [];
+  try { keys = JSON.parse(fs.readFileSync(WBA_KEYS, 'utf8')).keys || []; } catch {}
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!keys.length || !/^[a-z0-9.-]+(:\d+)?$/.test(host)) return json(res, 404, {error: 'not found'});
+  const {body, headers} = wbaDirectory({jwks: keys, authority: host});
+  res.writeHead(200, headers); res.end(body);
+});
+// The public page describing that agent (data/webbotauth/agent.html), which bot
+// directories link to. Static HTML; no scripts run on it.
+for (const method of ['GET', 'HEAD']) route(method, '/agent', (req, res) => {
+  let page;
+  try { page = fs.readFileSync(path.join(DATA_DIR, 'webbotauth', 'agent.html')); } catch { return json(res, 404, {error: 'not found'}); }
+  res.writeHead(200, {'content-type': 'text/html; charset=utf-8', 'cache-control': 'max-age=3600',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});
+  res.end(page);
+});
+// Signature self-test for that agent: reports whether this request's Web Bot Auth
+// signature arrived intact and verifies against the published keys, plus Cloudflare's
+// own verdict when a Cloudflare Transform Rule copies it into x-lumos-cf-bot /
+// x-lumos-cf-bot-category. Reports only facts about the request itself.
+route('GET', '/agent/check', (req, res) => {
+  let keys = [];
+  try { keys = JSON.parse(fs.readFileSync(WBA_KEYS, 'utf8')).keys || []; } catch {}
+  const host = String(req.headers.host || '').toLowerCase();
+  const signature = wbaVerify({headers: req.headers, authority: host, jwks: keys});
+  const header = name => { const v = req.headers[name]; return typeof v === 'string' && v ? v.slice(0, 80) : null; };
+  json(res, 200, {at: new Date().toISOString(), host, signature,
+    cloudflare: {knownBot: header('x-lumos-cf-bot'), category: header('x-lumos-cf-bot-category')}});
+});
 route('GET','/api/updates',(req,res,p,url)=>json(res,200,maintenance.status(url.searchParams.get('snapshotId')||undefined)));
 route('GET','/api/capabilities',(req,res)=>json(res,200,{fullCodexParity:false,capabilities,roleTools:roleToolCoverage(TEMPLATES),tools:coreTools.map(t=>({name:t.function.name,description:t.function.description}))}));
 registerQuestionRoutes({route,router:questionRouter,body,json,broadcast,
@@ -1306,7 +1343,7 @@ function adminAuth(req) {
     && directLocal(req);
 }
 
-const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css']);
+const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', WBA_DIRECTORY, '/agent', '/agent/check']);
 function checkAuth(req, res, url) {
   if(!AUTH_ON&&!directLocal(req)){json(res,503,{error:'Authentication must be configured before remote access'});return false;}
   if(!directLocal(req)&&!secureRequest(req)){json(res,403,{error:'HTTPS is required'});return false;}
