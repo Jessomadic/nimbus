@@ -10,6 +10,7 @@ export function sanitizeConnectorValue(value,secret){
   return visit(value);
 }
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { mcpSchemaValidator } from './mcp-schema.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {redact} from '../redact.js';
@@ -127,7 +128,7 @@ export class WorkerConnectors {
       const pending=Promise.resolve(facade);this.clients.set(key,pending);return pending;
     }
     const pending = (async () => {
-      const client = new Client({ name: 'nimbus', version: '0.2.0' });
+      const client = new Client({ name: 'nimbus', version: '0.2.0' }, { jsonSchemaValidator: mcpSchemaValidator() });
       let transport;
       if (definition.url) {
         transport = new StreamableHTTPClientTransport(new URL(definition.url), { fetch:pinnedConnectorFetch(definition.url), requestInit: { headers: definition.headers || {}, redirect:'error' } });
