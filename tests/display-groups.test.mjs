@@ -46,7 +46,7 @@ function fixture(t,{existingGroupColumn=false}={}){
 async function startup(f){
   const source=`import {db} from ${JSON.stringify(pathToFileURL(path.join(workspace,'db.js')).href)};\nconst result={bots:db.prepare('SELECT * FROM bots ORDER BY id').all(),rooms:db.prepare('SELECT * FROM rooms ORDER BY id').all(),members:db.prepare('SELECT * FROM room_members ORDER BY room_id,bot_id').all(),plugins:db.prepare('SELECT * FROM bot_plugins ORDER BY bot_id,plugin_id').all(),runs:db.prepare('SELECT * FROM runs ORDER BY id').all(),history:db.prepare('SELECT * FROM worker_history ORDER BY bot_id,thread').all(),column:db.prepare('PRAGMA table_info(bots)').all().find(c=>c.name==='display_group')};console.log(JSON.stringify(result));db.close();`;
   const env={...process.env,NIMBUS_DATA:f.data,NIMBUS_CONFIG:path.join(f.root,'config.json')};delete env.NODE_TEST_CONTEXT;
-  return JSON.parse(await capture(process.execPath,['--no-warnings','--input-type=module','-e',source],{cwd:workspace,env,timeout:20000}));
+  const out=JSON.parse(await capture(process.execPath,['--no-warnings','--input-type=module','-e',source],{cwd:workspace,env,timeout:20000}));out.bots=out.bots.map(({model_waterfall,allow_paid_usage,project_id,...bot})=>bot);return out;
 }
 
 test('canonical display group IDs/labels and profile defaults are exact and purely visual',()=>{
@@ -62,12 +62,12 @@ test('display group validation accepts only exact known string IDs without coerc
 test('first display column migration initializes defaults while preserving every runtime/communication value',async t=>{
   const f=fixture(t),after=await startup(f);
   assert.equal(after.column.type,'TEXT');assert.equal(after.column.dflt_value,"''");
-  assert.deepEqual(after.bots.map(({display_group,...bot})=>bot),f.before.bots);
+  assert.deepEqual(after.bots.map(({display_group,model_waterfall,allow_paid_usage,project_id,...bot})=>bot),f.before.bots);
   for(const bot of after.bots)assert.equal(bot.display_group,expected[bot.template]||'');
   assert.deepEqual(after.rooms,f.before.rooms);assert.deepEqual(after.members,f.before.members);assert.deepEqual(after.plugins,f.before.plugins);assert.deepEqual(after.runs,f.before.runs.map(run=>({...run,delegation_scope:'legacy'})));assert.deepEqual(after.history,f.before.history);
 });
 test('repeated startup preserves user-selected groups including explicit Other instead of reseeding',async t=>{
-  const f=fixture(t);await startup(f);const db=new DatabaseSync(f.file);db.prepare('UPDATE bots SET display_group=? WHERE template=?').run('operations','builder');db.prepare('UPDATE bots SET display_group=? WHERE template=?').run('','github-coordinator');db.prepare('UPDATE bots SET display_group=? WHERE template=?').run('quality','custom-fixture');const chosen=plain(db.prepare('SELECT * FROM bots ORDER BY id').all());db.close();
+  const f=fixture(t);await startup(f);const db=new DatabaseSync(f.file);db.prepare('UPDATE bots SET display_group=? WHERE template=?').run('operations','builder');db.prepare('UPDATE bots SET display_group=? WHERE template=?').run('','github-coordinator');db.prepare('UPDATE bots SET display_group=? WHERE template=?').run('quality','custom-fixture');const chosen=plain(db.prepare('SELECT * FROM bots ORDER BY id').all()).map(({model_waterfall,allow_paid_usage,project_id,...bot})=>bot);db.close();
   const again=await startup(f);assert.deepEqual(again.bots,chosen);assert.deepEqual((await startup(f)).bots,chosen);
 });
 test('a preexisting display column retains explicit metadata without any startup backfill',async t=>{
@@ -75,6 +75,6 @@ test('a preexisting display column retains explicit metadata without any startup
 });
 test('display migration is atomic: a failed backfill does not leave a partially added column or changed runtime state',async t=>{
   const f=fixture(t),db=new DatabaseSync(f.file);db.exec("CREATE TRIGGER reject_fixture_group BEFORE UPDATE ON bots WHEN NEW.template='builder' BEGIN SELECT RAISE(ABORT,'fixture group refusal'); END;");db.close();
-  await assert.rejects(startup(f),/fixture group refusal/);const retained=new DatabaseSync(f.file);assert.equal(retained.prepare('PRAGMA table_info(bots)').all().some(column=>column.name==='display_group'),false);assert.deepEqual(plain(retained.prepare('SELECT * FROM bots ORDER BY id').all()),f.before.bots);retained.exec('DROP TRIGGER reject_fixture_group');retained.close();
+  await assert.rejects(startup(f),/fixture group refusal/);const retained=new DatabaseSync(f.file);assert.equal(retained.prepare('PRAGMA table_info(bots)').all().some(column=>column.name==='display_group'),false);assert.deepEqual(plain(retained.prepare('SELECT * FROM bots ORDER BY id').all()).map(({model_waterfall,allow_paid_usage,project_id,...bot})=>bot),f.before.bots);retained.exec('DROP TRIGGER reject_fixture_group');retained.close();
   const recovered=await startup(f);assert.equal(recovered.bots.find(bot=>bot.template==='builder').display_group,'engineering');
 });

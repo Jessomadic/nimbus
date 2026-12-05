@@ -3,6 +3,11 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {requiresApproval} from '../policy.js';
 import {invokeConnector,connectorAllowed} from '../mcp.js';
+import {sharedRobots as robots} from '../robots.js';
+import {loadIdentity,identityHeaders} from '../web-bot-auth.js';
+
+// Nimbus's own User-Agent product token, also the robots.txt token it obeys.
+export const USER_AGENT='Nimbus/0.2';
 
 const text={type:'string'};
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum});
@@ -104,9 +109,15 @@ function htmlText(value){return parseHTML(value).text;}
 async function request(url,{ctx={},method='GET',maxBytes=262144,timeoutMs=15000}={}){
   const timeout=AbortSignal.timeout(cap(timeoutMs,100,30000,15000)),signal=ctx.signal?AbortSignal.any([ctx.signal,timeout]):timeout;
   const redirects=[],visited=new Set();let current=httpURL(url);
+  // Every hop identifies Nimbus (User-Agent and, when switched on, a Web Bot Auth
+  // signature for that hop's host), obeys the site's robots.txt and waits for the
+  // site's pacing slot (one request per second per site; loopback exempt).
+  const identity=ctx.dataDir?loadIdentity(ctx.dataDir):null,fetcher=ctx.fetchImpl||fetch;
+  const identified=(target,options)=>fetcher(target,{...options,headers:{...options.headers,...identityHeaders(identity,String(target),{userAgent:USER_AGENT})}});
   for(let count=0;count<=5;count++){
     signal.throwIfAborted();if(visited.has(current.href))throw new Error('Redirect loop detected');visited.add(current.href);
-    const response=await(ctx.fetchImpl||fetch)(current,{method,redirect:'manual',signal,headers:{accept:'text/html,application/json,text/plain,application/xml;q=0.8,*/*;q=0.2','user-agent':'NimbusResearch/0.2'}});
+    await(ctx.robots||robots).check(current.href,{signal,fetcher:identified});
+    const response=await identified(current,{method,redirect:'manual',signal,headers:{accept:'text/html,application/json,text/plain,application/xml;q=0.8,*/*;q=0.2'}});
     if([301,302,303,307,308].includes(response.status)&&response.headers.get('location')){
       const next=httpURL(new URL(response.headers.get('location'),current).href);redirects.push({from:current.href,status:response.status,to:next.href});await response.body?.cancel();if(count===5)throw new Error('Source exceeded five redirects');current=next;continue;
     }

@@ -57,3 +57,46 @@ export function rankCandidates({role,preferredTier='',available=()=>true,c}={}){
     .sort((a,b)=>a.distance-b.distance||a.index-b.index).map(item=>item.tier);
   return {category,basis:Array.isArray(override)&&override.length?'configured':RANKING[category].basis,candidates:ranked};
 }
+
+// --- Per-agent waterfall ---------------------------------------------------
+// The ordered list of sources an agent's task may run on. A run starts at the first
+// entry that is available and, on a provider failure, moves to the next entry.
+export const WATERFALL_TIERS=[...CLAUDE_TIER_NAMES,...OPENAI_TIER_NAMES,'local'];
+export const MAX_WATERFALL=12;
+export const TIER_LABEL={'claude-haiku':'Claude Haiku','claude-sonnet':'Claude Sonnet','claude-opus':'Claude Opus','claude-fable':'Claude Fable',
+  luna:'GPT Luna',terra:'GPT Terra',sol:'GPT Sol',astra:'GPT Astra',local:'Unsloth'};
+export const tierLabel=tier=>TIER_LABEL[tier]||String(tier);
+// Validates a user- or agent-supplied list; returns the deduplicated tiers, or null
+// for empty/null (use the default order). Throws on an unknown tier or a long list.
+export function validateWaterfall(value){
+  if(value==null||value==='')return null;
+  let list=value;
+  if(typeof value==='string'){try{list=JSON.parse(value);}catch{throw new Error('Waterfall must be a list of model tiers');}}
+  if(!Array.isArray(list))throw new Error('Waterfall must be a list of model tiers');
+  if(!list.length)return null;
+  const unknown=list.filter(t=>!WATERFALL_TIERS.includes(t));
+  if(unknown.length)throw new Error(`Unknown model tier in waterfall: ${unknown.map(String).join(', ')}. Choose from: ${WATERFALL_TIERS.join(', ')}`);
+  const unique=[...new Set(list)];
+  if(unique.length>MAX_WATERFALL)throw new Error(`A waterfall holds at most ${MAX_WATERFALL} entries`);
+  return unique;
+}
+// The configured custom list of a bot row, or null. A stored list that no longer validates is ignored.
+export function customWaterfall(bot){try{return validateWaterfall(bot?.model_waterfall);}catch{return null;}}
+// Tier named by a model pin: a tier name, a configured model id, or the local model.
+export function tierOfModel(pinned,c){
+  if(!pinned||pinned==='auto')return null;
+  if(WATERFALL_TIERS.includes(pinned))return pinned;
+  if(c?.local?.model&&pinned===c.local.model)return 'local';
+  return Object.keys(c?.cloud?.models||{}).find(k=>c.cloud.models[k]===pinned)||Object.keys(c?.claude?.models||{}).find(k=>c.claude.models[k]===pinned)||null;
+}
+// Custom list if set; otherwise the pinned model, then the role's evidence ranking
+// (best first), then local last. `override` is a per-run explicit model (entry 1).
+export function effectiveWaterfall(bot,c,{override=''}={}){
+  const first=tierOfModel(override,c);
+  const custom=customWaterfall(bot);
+  if(custom)return [...new Set([...(first?[first]:[]),...custom])];
+  const pinned=tierOfModel(bot?.model||bot?.runtime,c);
+  const role=[bot?.template,bot?.name,bot?.role].filter(Boolean).join(' — ');
+  const ranked=rankCandidates({role,preferredTier:bot?.default_model||'',c}).candidates;
+  return [...new Set([...(first?[first]:[]),...(pinned?[pinned]:[]),...ranked,'local'])];
+}

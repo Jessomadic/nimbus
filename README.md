@@ -20,16 +20,16 @@ The sidebar starts with the Orchestrator. Its disclosure control collapses the w
 
 Group layout and agent placement are saved on the server across devices. Moving a displayed parent agent carries its visible subagents; delegation parents, instructions, memory, histories and tool permissions stay intact. **Settings → Display group** remains available for moving a single agent. Collapse preferences stay in your browser, and parent-group badges include nested activity and attention indicators. The root Orchestrator stays fixed above the groups; Group chats retains its own chat membership.
 
-This installation exposes remote iPhone access through a Cloudflare Tunnel at [nimbus.jessecopas.com](https://nimbus.jessecopas.com). A new installation needs its own tunnel or reverse proxy. See [remote access](docs/REMOTE-ACCESS.md) for home-screen installation, live updates, authentication and network verification.
+Remote iPhone access is exposed through a Cloudflare Tunnel at your own public address (`NIMBUS_PUBLIC_ORIGIN`). A new installation needs its own tunnel or reverse proxy. See [remote access](docs/REMOTE-ACCESS.md) for home-screen installation, live updates, authentication and network verification.
 
 ## Changes from the base project
 
-Version **0.2.0** builds on base commit [`c373399`](https://github.com/Jessomadic/nimbus/commit/c373399). Development changes are published in separate `feat`, `fix` and documentation commits so each area can be reviewed in Git history.
+Version **0.2.0** builds on base commit `c373399` of the original Nimbus repository. Development changes are published in separate `feat`, `fix` and documentation commits so each area can be reviewed in Git history.
 
 | Feature area | What changed |
 | --- | --- |
 | Windows deployment | PowerShell setup, hidden supervisor, graceful stop, optional sign-in startup and protected local credentials replace the Linux/Claude deployment path. See [migration](docs/WINDOWS-MIGRATION.md). |
-| Model execution | Shared, resource-guarded LM Studio capacity and Codex subscription execution use task-based routing, explicit model selection and recorded availability fallback. |
+| Model execution | Shared, resource-guarded Unsloth Studio capacity and Codex subscription execution use task-based routing, explicit model selection and recorded availability fallback. |
 | Worker team | An Orchestrator and twenty specialist roles have persistent instructions, independent task checkpoints, delegation and task-result collection. [Worker guide](docs/WORKERS.md). |
 | Native tools | Host file/patch tools, resumable terminal sessions, images, plans, user questions, isolated browser groups and engineering, research, content and operations tools. [Tool directory](docs/TOOLS.md). |
 | Connectors | Independently configured MCP services expose their discovered tools through the same host approval and journal boundary. |
@@ -48,7 +48,7 @@ External connectors, desktop control, generated media, the Hermes/Lumos bridge a
 .\Start-Nimbus.ps1
 ```
 
-Open `http://127.0.0.1:8787` for a fresh local installation, or the configured HTTPS address for remote access. This installation's owner login is **Jessomadic + the existing password + a required passkey**; passkey enrollment requires the configured canonical HTTPS origin. Follow [passkey setup](docs/PASSKEYS.md) for first enrollment, additional keys and owner recovery. To display the generated dashboard password locally:
+Open `http://127.0.0.1:8787` for a fresh local installation, or the configured HTTPS address for remote access. The owner login is **the configured owner username (`NIMBUS_USERNAME`) + the existing password + a required passkey**; passkey enrollment requires the configured canonical HTTPS origin. Follow [passkey setup](docs/PASSKEYS.md) for first enrollment, additional keys and owner recovery. To display the generated dashboard password locally:
 
 ```powershell
 node bin/ui-password.mjs
@@ -63,7 +63,7 @@ Alternatively, in shared-password mode, `node --env-file-if-exists=.env bin/nimb
 - Windows with Node.js 22.13 or newer and npm.
 - Codex CLI installed locally or available on PATH. `cloud.codexBin: "auto"` selects the newest working installed CLI by version; an explicit path pins the executable.
 - A ChatGPT subscription login for cloud workers: run `codex login` as the Windows account that runs Nimbus. Nimbus verifies the native account type and does not switch to API-key billing.
-- LM Studio and its `lms` CLI for local inference. Start its loopback API server on port 1234. The managed Nimbus pool uses port 12438.
+- Unsloth Studio for local inference. Nimbus talks directly to its OpenAI-compatible API on loopback port 8888, authenticated with an API key stored under `local.tokenDpapiFile` (Windows DPAPI) or the `local.tokenEnv` variable. Nimbus starts the API server (`unsloth studio --api-only --disable-tools`) and loads `local.model` itself when needed.
 - A local model capable of structured tool calls. The default cold-load model is `google/gemma-4-e4b`.
 - An NVIDIA GPU with readable `nvidia-smi` memory measurements for the default resource guard.
 
@@ -103,7 +103,7 @@ Important fields:
 
 - `cloud.models`: family-to-model mappings; `auto` selects the highest numeric GPT version advertised for that family by the signed-in Codex account, independent of catalogue order. Runtime and catalogue discovery refresh every 30 seconds; new tasks use the updated selection. Explicit model mappings remain pins. Running tasks retain their current model. Update the installed Codex runtime when a release is not yet advertised by any installed version.
 - `local.baseUrl`, `local.model`, `local.approvedModels`, `local.reuseLoaded`.
-- `local.managed`: the standalone pool's LM Studio executable, upstream URL, model key, GPU ratio and conservative load forecasts. Set `enabled: false` to use an independently managed compatible endpoint instead.
+- `local.managed`: whether and how Nimbus manages Unsloth: `unslothBin` (`auto` or a path), `autoStart`, `startTimeoutSeconds`, `loadTimeoutSeconds`, `loadContextTokens` and `idleUnloadMinutes` (unloads a model Nimbus loaded after that idle time; 0 disables). Set `enabled: false` or `autoStart: false` to manage Unsloth yourself. Local failures are reported as `Unsloth: ...` messages with a `code` such as `local_unreachable`, `local_auth`, `local_load_failed` or `local_timeout`.
 - `local.tokenDpapiFile`: an existing Windows-DPAPI-protected UTF-8 local-server token; alternatively use the environment variable named by `local.tokenEnv`.
 - `workers.maxConcurrent`, `cloud.maxConcurrent`, `workers.maxSteps` and task timeout.
 - `workers.permissionMode`: `rules` follows each worker's approval rules; `all` gives the whole team **All permissions**, so enabled tools run without approval prompts. Change it in **Server settings → Permissions**. It takes effect immediately, approves actions currently waiting for permission, and persists across restarts. Switching back restores the saved rules. Workers can still ask for missing task information.
@@ -163,7 +163,7 @@ The optional cancellation check deliberately leaves its worker task held for rev
 
 ## Attribution
 
-This Windows port builds on [Jessomadic/nimbus](https://github.com/Jessomadic/nimbus), whose original documentation credits [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history and interface identity are preserved.
+This Windows port builds on the original Nimbus project (the repository this one was forked from), whose original documentation credits [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history and interface identity are preserved.
 
 ## Desktop app
 

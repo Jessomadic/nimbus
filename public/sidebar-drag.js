@@ -12,7 +12,7 @@ export function installSidebarDrag(options){
   function clearTarget(){if(!drag)return;drag.marker?.classList.remove('side-drop-before','side-drop-after','side-drop-inside','side-drop-invalid');drag.marker=null;drag.target=null;}
   function mark(element,kind,target,text){clearTarget();drag.marker=element;drag.target=target;element?.classList.add('side-drop-'+kind);announce(text);}
   function begin(element,x,y,touch){
-    if(busy||options.filtered()||element.classList.contains('fixed-root'))return;
+    if(busy||options.filtered()||element.classList.contains('fixed-root')||element.hasAttribute('data-no-drag'))return;
     const heading=element.classList.contains('side-group-heading'),section=element.closest('.side-display-group'),list=heading?null:element.closest('.side-group-members'),scroller=element.closest('.side-list');
     if(!section||!scroller||!heading&&(!list||list.hidden))return;
     drag={element,section,list,scroller,kind:heading?'group':'items',source:section.dataset.displaySection,startX:x,startY:y,x,y,touch,started:false};
@@ -41,6 +41,24 @@ export function installSidebarDrag(options){
     clearTimeout(drag.hoverTimer);drag.hoverSection=section;
     drag.hoverTimer=setTimeout(()=>{if(!drag?.started||drag.hoverSection!==section)return;body.hidden=false;heading?.setAttribute('aria-expanded','true');options.reveal(section.dataset.displaySection);update();},500);
   }
+  // Project folders accept agents only; the Unassigned heading takes agents out of their project.
+  function projectDrop(hit){
+    const un=hit.closest('[data-unassigned-drop]'),section=hit.closest('[data-project],[data-project-archived]');
+    if(!un&&!section)return false;
+    stopHover();
+    if(drag.kind==='group'){clearTarget();return true;}
+    const moving=drag.block.map(item=>item.dataset.key),named=drag.element.querySelector('.name')?.textContent;
+    if(un){
+      if(moving.some(key=>!key.startsWith('bot:'))||!drag.source.startsWith('project:')){clearTarget();return true;}
+      mark(un,'inside',{kind:'project',ids:moving.map(key=>Number(key.split(':')[1])),project:null},'Remove '+named+' from its project');return true;
+    }
+    const head=section.querySelector(':scope > .side-project-head'),title=section.querySelector('.side-project-name')?.textContent;
+    if(moving.some(key=>!key.startsWith('bot:'))){mark(head,'invalid',null,'Group chats cannot be placed in a project');return true;}
+    if(section.hasAttribute('data-project-archived')){mark(head,'invalid',null,'Restore this project before adding agents');return true;}
+    const id=Number(section.dataset.project);
+    if(drag.source==='project:'+id){clearTarget();return true;}
+    mark(head,'inside',{kind:'project',ids:moving.map(key=>Number(key.split(':')[1])),project:id},'Add '+named+' to project '+title);return true;
+  }
   function update(){
     if(!drag?.started)return;
     const {x,y}=drag;drag.ghost.style.left=x-drag.grabX+'px';drag.ghost.style.top=y-drag.grabY+'px';
@@ -51,6 +69,7 @@ export function installSidebarDrag(options){
       const before=layout().groups.find(group=>group.parent===null&&group.id!==drag.source)?.id??null;
       stopHover();mark(hit.closest('[data-sidebar-root-drop]'),'inside',{kind:'group',id:drag.source,parent:null,before},'Move '+groupName(drag.source)+' to the top level');return;
     }
+    if(projectDrop(hit))return;
     const section=hit.closest('.side-display-group');if(!section){stopHover();clearTarget();return;}
     const id=section.dataset.displaySection,heading=section.querySelector(':scope > .side-group-heading');
     if(drag.kind==='group'){
@@ -88,10 +107,15 @@ export function installSidebarDrag(options){
       if(target.kind==='group'){
         const expectedParent=layout().groups.find(group=>group.id===target.id).parent;
         await options.api('/api/sidebar/move',{method:'POST',body:{...target,expectedParent}});
+      }else if(target.kind==='project'){
+        await options.moveAgents(target.ids,target.project);await options.refresh();
+        options.reveal(target.project===null?'unassigned':'project:'+target.project);options.render();announce(target.project===null?'Removed from project':'Added to project');return;
       }else if(target.kind==='rooms'){
         await options.api('/api/side-order',{method:'PUT',body:{order:moveSidebarKeys(order,target.moving,target.before)}});
       }else{
-        await options.api('/api/sidebar/move',{method:'POST',body:{kind:'agents',ids:target.ids,group:target.group,before:target.before,expectedGroup:source,order}});
+        const fromProject=typeof source==='string'&&source.startsWith('project:');
+        if(fromProject)await options.moveAgents(target.ids,null);
+        await options.api('/api/sidebar/move',{method:'POST',body:{kind:'agents',ids:target.ids,group:target.group,before:target.before,expectedGroup:fromProject?undefined:source,order}});
       }
       await options.refresh();
       const reveal=target.kind==='group'?target.parent:target.group;if(reveal!==null)options.reveal(reveal);
@@ -114,7 +138,14 @@ export function installSidebarDrag(options){
   document.addEventListener('contextmenu',event=>{if(drag?.touch)event.preventDefault();});window.addEventListener('blur',()=>end(true));
   document.addEventListener('keydown',event=>{
     if(event.key==='Escape'&&drag){event.preventDefault();end(true);return;}
-    const heading=event.target.closest('#side [data-display-group]');if(!heading||!event.altKey||options.filtered()||busy||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
+    const agentRow=event.target instanceof Element?event.target.closest('#side .side-item[data-key^="bot:"]'):null;
+    if(agentRow&&event.altKey&&!options.filtered()&&!busy&&['ArrowLeft','ArrowRight'].includes(event.key)&&!agentRow.hasAttribute('data-no-drag')&&!agentRow.classList.contains('fixed-root')){
+      event.preventDefault();const id=Number(agentRow.dataset.key.slice(4));
+      if(event.key==='ArrowRight')options.moveMenu?.(id,agentRow);
+      else if(options.state().bots.find(bot=>bot.id===id)?.project_id)persist({kind:'project',ids:[id],project:null});
+      return;
+    }
+    const heading=event.target instanceof Element?event.target.closest('#side [data-display-group]'):null;if(!heading||!event.altKey||options.filtered()||busy||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
     event.preventDefault();const current=layout(),id=heading.dataset.displayGroup,group=current.groups.find(group=>group.id===id),siblings=current.groups.filter(item=>item.parent===group.parent),index=siblings.findIndex(item=>item.id===id);
     let parent=group.parent,before=null;
     if(event.key==='ArrowUp'){if(index===0)return;before=siblings[index-1].id;}

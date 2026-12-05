@@ -133,6 +133,8 @@ body:has([data-nimbus-login]) { height: auto; padding: max(16px, env(safe-area-i
 .phone-context { display: contents; }
 .phone-context > summary { display: none; }
 .phone-context-items { display: contents; }
+/* JS (mobile-shell placeActions) owns which side of the breakpoint we are on. */
+.phone-context[hidden] { display: none !important; }
 @media (max-width: 760px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
  .app { padding-bottom: 0; }
  .phone-dock { position: relative; inset: auto; margin: 8px -12px -10px; width: auto; order: 0; flex-direction: row; height: 56px; padding: 4px 8px; border-right: 0; border-top: 1px solid var(--line); }
@@ -209,4 +211,14 @@ body:has([data-nimbus-login]) { height: auto; padding: max(16px, env(safe-area-i
  .composer-context { min-width: 0; flex-wrap: wrap; }
  .composer-context label { min-width: 0; }
  .composer-context select { max-width: 100%; }
+}
+
+/* agent projects on phones: larger touch targets for the folder header */
+@media (max-width: 760px) {
+  .side-projects-add, .side-project-chevron, .side-project-more { width: 40px; height: 40px; }
+  .side-project-open { padding: 10px 6px; }
+  .side-project-name { font-size: 15px; }
+  .side-unassigned-head { min-height: 40px; }
+  .pf-radio, .pf-check { min-height: 40px; }
+  .head .title .title-crumb, .head .title .title-sub { font-size: 11.5px; }
 }

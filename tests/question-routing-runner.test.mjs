@@ -196,12 +196,14 @@ test('explicit restart continuation reattaches a pending local wait without repl
 test('actual local runner reenters its completion boundary, answers owned question, then accepts a legitimate final without extra action',async()=>{
  const {resources}=await import('../runtime/resources.js'),telemetry=await resources({fresh:true});telemetry.ram.percent=0;telemetry.gpu=[{percent:0}];
  const requests=[];let ticket;
- const server=http.createServer(async(req,res)=>{res.setHeader('content-type','application/json');if(req.url==='/api/v1/models'){res.end(JSON.stringify({models:[{key:'question-local',tool_capable:true,max_context_length:131072,loaded_instances:[{id:'fixture'}]}]}));return;}
+ const server=http.createServer(async(req,res)=>{res.setHeader('content-type','application/json');if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
+   if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'question-local',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:131072}]}));return;}
+   if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'question-local',loaded:['question-local'],context_length:131072,max_context_length:131072,supports_tools:true,load_in_flight:false}));return;}
    let raw='';for await(const chunk of req)raw+=chunk;const input=JSON.parse(raw);requests.push(input);
    const count=requests.length,message=count===1?{role:'assistant',content:'Premature local final'}:count===2?{role:'assistant',content:null,tool_calls:[{id:'local-inbox',type:'function',function:{name:'question_inbox',arguments:'{}'}}]}:count===3?{role:'assistant',content:null,tool_calls:[{id:'local-answer',type:'function',function:{name:'answer_worker_question',arguments:JSON.stringify({questionId:ticket.id,expectedVersion:ticket.version,answers:['Use the authorized local fixture'],reason:'Existing task decision'})}}]}:{role:'assistant',content:'LOCAL_ANSWER_HANDLED'};
    res.end(JSON.stringify({model:'question-local',choices:[{message,finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:3}}));
  });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- saveConfig({local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'question-local',approvedModels:['question-local']}});
+ saveConfig({local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'question-local',approvedModels:['question-local'],managed:{autoStart:false}}});
  let pending;
  try{const coordinator=worker('Local coordinator','unused',{coordinator:true}),builder=worker('Local held child','builder');q("UPDATE bots SET model='local' WHERE id=?").run(coordinator);
    const leader=runBot({botId:coordinator,thread:'bot:'+coordinator,prompt:'Resolve owned question from evidence',source:'api'});pending=pendingFixture(leader,builder);ticket=pending.view;

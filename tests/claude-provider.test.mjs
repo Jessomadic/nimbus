@@ -12,7 +12,7 @@ const FAKE=path.join(path.dirname(fileURLToPath(import.meta.url)),'helpers','fak
 const {config}=await import('../runtime/config.js');
 const {chooseRoute}=await import('../runtime/router.js');
 const {rankCandidates,roleCategory,backendOf,providerOf}=await import('../runtime/provider-catalog.js');
-const {claudeTurn,claudeEnv,CLAUDE_TOKEN_RE,resolveClaudeModel,claudeModelAvailable}=await import('../runtime/claude.js');
+const {claudeTurn,clearClaudeLimit,claudeEnv,CLAUDE_TOKEN_RE,resolveClaudeModel,claudeModelAvailable}=await import('../runtime/claude.js');
 const tools=[{type:'function',function:{name:'echo_tool',description:'Echo',parameters:{type:'object',properties:{text:{type:'string'}},required:['text']}}}];
 const fakeSpawn=(mode='tool')=>(cmd,args,opts)=>spawn(process.execPath,['--no-warnings',FAKE,...args],{...opts,env:{...opts.env,FAKE_CLAUDE_MODE:mode},windowsHide:true});
 
@@ -72,11 +72,27 @@ test('Claude turn runs Nimbus tools through the MCP bridge with built-in tools o
 test('Claude turn refuses API-key billing, maps usage limits, and honours cancellation',async()=>{
   const base={model:'claude-sonnet-5-5',effort:'low',instructions:'t',messages:[{role:'user',content:'Say hello'}],tools,callTool:async()=>({}),cwd:dir};
   await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('apikey')}),/subscription login only/);
-  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('limit')}),e=>e.code==='claude_limit');
+  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('limit')}),e=>e.code==='claude_limit');clearClaudeLimit();
   await assert.rejects(claudeTurn({...base,model:'claude-fable-5-2',spawnProcess:fakeSpawn('nomodel')}),e=>e.code==='claude_model_unavailable');
   assert.equal(claudeModelAvailable('claude-fable-5-2'),false,'a refused model is skipped');assert.equal(claudeModelAvailable('claude-sonnet-5-5'),true,'other Claude models stay usable');
   const abort=new AbortController();abort.abort(new Error('User stopped'));
   await assert.rejects(claudeTurn({...base,signal:abort.signal,spawnProcess:fakeSpawn()}),/User stopped/);
+});
+
+test('a built-in tool the model asks for but Claude Code refuses does not stop the turn',async()=>{
+  const events=[];
+  const r=await claudeTurn({model:'claude-sonnet-5-5',effort:'low',instructions:'t',messages:[{role:'user',content:'Say hello'}],tools,callTool:async(n,a)=>({echo:a.text}),cwd:dir,
+    spawnProcess:fakeSpawn('native-refused'),onEvent:(type,body)=>events.push({type,body})});
+  assert.match(r.text,/echoed/);
+  assert.deepEqual(events.filter(e=>e.type==='native_tool_refused').map(e=>e.body),[{name:'Read',count:1}]);
+});
+
+test('a built-in tool that actually ran, went unanswered, or kept being requested holds the task for review',async()=>{
+  const base={model:'claude-sonnet-5-5',effort:'low',instructions:'t',messages:[{role:'user',content:'Say hello'}],tools,callTool:async()=>({}),cwd:dir};
+  const held=pattern=>e=>e.code==='unexpected_native_command'&&e.pause===true&&e.needsReview===true&&pattern.test(e.message);
+  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('native-ran')}),held(/built-in tool Read returned a result/));
+  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('native-unanswered')}),held(/Read .*no answer/));
+  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('native-refused-many')}),held(/asked for built-in tools 4 times \(Read\)/));
 });
 
 test('Claude token format and model resolution',()=>{

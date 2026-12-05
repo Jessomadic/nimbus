@@ -184,7 +184,7 @@ async function fixture(t, { accounts = false, noPassword = false, startupMayRefu
     NIMBUS_ALLOWED_EMAILS: accounts ? accountEmail : '',
     NIMBUS_ALLOW_NO_PASSWORD: noPassword ? '1' : '0',
     NIMBUS_PUBLIC_ORIGIN: 'https://nimbus.fixture.invalid',
-    NIMBUS_USERNAME: username?'Jessomadic':'',
+    NIMBUS_USERNAME: username?'owner-example':'',
   });
   const child = spawn(process.execPath, ['--no-warnings', 'server.js'], {
     cwd: repository, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -330,7 +330,7 @@ test('continuation routes require named owner or local admin over actual HTTP',a
  }
 });
 const ownerOrigin='https://nimbus.fixture.invalid';
-const ownerLogin={username:'Jessomadic',password};
+const ownerLogin={username:'owner-example',password};
 const browserCookie=response=>response.headers['set-cookie']?.find(value=>value.startsWith('__Host-nimbus_preauth='))?.split(';')[0];
 async function bootstrapOwner(server,device=new PasskeyAuthenticator()){
   const token=fs.readFileSync(path.join(server.data,'admin.token'),'utf8').trim();
@@ -375,7 +375,7 @@ test('named owner requires correct username/password and completed passkey enrol
   const server=await fixture(t,{username:true});
   const methods=await server.request('/api/auth-methods',{headers:remoteHeaders});
   assert.equal(methods.json.username,true);assert.equal(methods.json.passkeyRequired,true);assert.equal(methods.json.passkeyOrigin,ownerOrigin);assert.equal(methods.json.signup,false);
-  for(const credentials of [{password},{username:'somebodyelse',password},{username:'Jessomadic',password:'wrong'}]){
+  for(const credentials of [{password},{username:'somebodyelse',password},{username:'owner-example',password:'wrong'}]){
     assertDenied(await server.request('/api/login',{method:'POST',headers:remoteHeaders,body:credentials}),'invalid named credentials');
   }
   const valid=await server.request('/api/login',{method:'POST',headers:remoteHeaders,body:ownerLogin});
@@ -396,7 +396,7 @@ test('first ordinary username/password login offers real passkey enrollment with
   assert.equal(withDatabase(server,database=>database.prepare('SELECT count(*) AS n FROM auth_sessions').get().n),0);
   assert.equal(withDatabase(server,database=>database.prepare('SELECT version FROM passkey_owner WHERE id=1').get().version),0);
   assertDenied(await server.request('/api/state',{headers:pending.headers}),'ordinary first-login ceremony before device verification');
-  assert.equal(pending.options.user.name,'Jessomadic');assert.equal(pending.options.authenticatorSelection.userVerification,'required');
+  assert.equal(pending.options.user.name,'owner-example');assert.equal(pending.options.authenticatorSelection.userVerification,'required');
   const response=device.register(pending.options,{origin:ownerOrigin});
   const result=await server.request('/api/passkeys/registration/verify',{method:'POST',headers:pending.headers,body:{ticket:pending.ticket,response,label:'First ordinary device'}});
   assert.equal(result.status,200,JSON.stringify(result.json));const cookie=sessionCookie(result);assert.ok(cookie);
@@ -531,7 +531,7 @@ test('real WebAuthn enrollment, password-plus-passkey login, logout and replay b
   const owner=await bootstrapOwner(server);
   assert.equal((await server.request('/api/state',{headers:{...remoteHeaders,cookie:owner.cookie}})).status,200);
   const keys=await server.request('/api/passkeys',{headers:{...remoteHeaders,cookie:owner.cookie}});
-  assert.equal(keys.json.passkeys.length,1);assert.equal(keys.json.passkeys[0].id,owner.device.id);assert.equal(keys.json.username,'Jessomadic');
+  assert.equal(keys.json.passkeys.length,1);assert.equal(keys.json.passkeys[0].id,owner.device.id);assert.equal(keys.json.username,'owner-example');
   assert.ok(!keys.text.includes('public_key'));
   const bootstrapReplay=await server.request('/api/login',{method:'POST',headers:remoteHeaders,body:{...ownerLogin,enrollmentToken:owner.enrollmentToken}});
   assert.equal(bootstrapReplay.status,401);assert.equal(sessionCookie(bootstrapReplay),undefined);

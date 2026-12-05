@@ -40,12 +40,14 @@ test('local adapter fits history to the actually loaded context and reserves gen
   let body;
   const server=http.createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
-    if(req.method==='GET')return res.end(JSON.stringify({models:[{key:'local-fixture',max_context_length:131072,loaded_instances:[{id:'loaded',config:{context_length:8192}}]}]}));
+    if(req.url==='/api/health')return res.end('{"status":"healthy"}');
+    if(req.url==='/v1/models')return res.end(JSON.stringify({object:'list',data:[{id:'local-fixture',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:8192}]}));
+    if(req.url==='/v1/status')return res.end(JSON.stringify({active_model:'local-fixture',loaded:['local-fixture'],context_length:8192,max_context_length:131072,supports_tools:true,load_in_flight:false}));
     let raw='';for await(const chunk of req)raw+=chunk;body=JSON.parse(raw);
     res.end(JSON.stringify({model:'local-fixture',choices:[{finish_reason:'stop',message:{role:'assistant',content:'READY'}}]}));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
-  const c=structuredClone(defaults);Object.assign(c.local,{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,model:'local-fixture',approvedModels:['local-fixture'],tokenEnv:'NIMBUS_UNSET_CONTEXT_FIXTURE',tokenDpapiFile:''});
+  const c=structuredClone(defaults);Object.assign(c.local,{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,model:'local-fixture',approvedModels:['local-fixture'],tokenEnv:'NIMBUS_UNSET_CONTEXT_FIXTURE',tokenDpapiFile:'',managed:{...c.local.managed,autoStart:false}});
   const messages=history().slice(0,31),before=JSON.stringify(messages);
   const result=await localChat(messages,{c,getConfig:()=>c,guard:async()=>{}});
   assert.equal(result.contextTokens,8192);assert.equal(body.max_tokens,4096);assert.ok(JSON.stringify(body.messages).length<(8192-4096)*2.5);

@@ -9,6 +9,7 @@ import {inferenceView,toolResultText} from './inference-context.js';
 import {codexRuntime} from './codex-runtime.js';
 import {HOST_EXECUTION_BOUNDARY} from './prompts.js';
 import {dynamicToolNames} from './tool-names.js';
+import {codexChildEnv,classifyCodexError,formatReset,codexWindowBlock,mergeRateLimits} from './provider-limits.js';
 
 export class CodexClient extends EventEmitter {
   constructor({ bin = config().cloud.codexBin, cwd, spawnProcess = launch } = {}) {
@@ -17,7 +18,7 @@ export class CodexClient extends EventEmitter {
       '-c', 'model_provider="openai"', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"',
       '-c', 'mcp_servers={}', '-c', 'web_search="disabled"', '-c', 'analytics.enabled=false',
       ...['shell_tool', 'apps', 'plugins', 'memories', 'multi_agent', 'multi_agent_v2', 'browser_use', 'browser_use_external', 'computer_use', 'hooks']
-        .flatMap(feature => ['--disable', feature])], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+        .flatMap(feature => ['--disable', feature])], { cwd, env: codexChildEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     this.stderr = '';
     this.child.stderr.on('data', c => { this.stderr = (this.stderr + c).slice(-4000); });
     this.child.stdin.on('error', () => {});
@@ -54,6 +55,28 @@ export class CodexClient extends EventEmitter {
   close() { this.child.stdin.end(); this.child.kill(); }
 }
 
+// Codex usage-limit memo: after a limit result Codex is skipped until its reset time,
+// so routing moves down the waterfall instead of retrying a spent subscription.
+let codexLimit=null;
+export function markCodexLimited(until,reason=''){
+  const cap=Date.now()+8*86400000;
+  codexLimit={until:Math.min(Number.isFinite(until)&&until>Date.now()?until:Date.now()+30*60000,cap),reason};catalogCache=null;
+}
+export function codexLimited(){return codexLimit&&codexLimit.until>Date.now()?codexLimit:null;}
+export function clearCodexLimit(){codexLimit=null;}
+const CODEX_OWN_CODE=/^(codex_|provider_|unexpected_|tool_)/;
+// Gives a Codex failure its true reason (usage limit, unable to contact) and a code the
+// router can act on. Host-side and cancellation failures keep their own identity.
+export function codexFailure(error,signal){
+  if(signal?.aborted||!(error instanceof Error)||error.pause||error.needsReview||error.uncertain||error.hostTool||CODEX_OWN_CODE.test(error.code||''))return error;
+  const known=classifyCodexError(error.message);
+  if(!known)return error;
+  if(known.code==='codex_limit')markCodexLimited(known.resetAt,known.reason);
+  // Annotate in place so the original error object (and its identity) is what propagates.
+  const detail=String(error.message).slice(0,300);
+  error.message='OpenAI Codex: '+known.reason;
+  return Object.assign(error,{code:known.code,reason:known.reason,resetAt:known.resetAt,detail});
+}
 let catalogCache;
 export {dynamicToolNames};
 export async function cloudStatus({ fresh = false } = {}) {
@@ -71,12 +94,12 @@ export async function cloudStatus({ fresh = false } = {}) {
       if (cursor && seen.has(cursor)) throw new Error('Codex model catalog repeated its page cursor');
       seen.add(cursor);
     } while (cursor);
-    let limits = null;
-    try { limits = await client.request('account/rateLimits/read', {}, 10000); } catch {}
+    let limits = null, limitsError = null;
+    try { limits = await client.request('account/rateLimits/read', {}, 10000); } catch (e) { limitsError = e.message || String(e); }
     const models = catalog.map(m => ({ id: m.id, model: m.model, name: m.displayName,
       efforts: m.supportedReasoningEfforts?.map(e => e.reasoningEffort) || [] }));
     const data = { ok: !!account.account, authType: account.account?.type || null,
-      subscription: account.account?.type === 'chatgpt', plan: account.account?.planType || '', models, limits, runtime };
+      subscription: account.account?.type === 'chatgpt', plan: account.account?.planType || '', models, limits, limitsError, runtime };
     catalogCache = { at: Date.now(), bin:runtime.bin, data }; return data;
   } catch (e) { return { ok: false, subscription: false, models: [], error: e.message }; }
   finally { client?.close(); }
@@ -84,14 +107,17 @@ export async function cloudStatus({ fresh = false } = {}) {
 
 // Codex's executable supplies subscription auth and inference. Nimbus owns every
 // side-effecting dynamic tool, so fallback carries the same journal and permissions.
-export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000 }) {
+export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000, allowPaid=false }) {
   const c = config(); cloudSlots.limit = c.cloud.maxConcurrent;
+  const limited=codexLimited();
+  if(limited)throw Object.assign(new Error('OpenAI Codex: usage limit reached (resets '+formatReset(limited.until)+')'),{code:'codex_limit',reason:'usage limit reached (resets '+formatReset(limited.until)+')',resetAt:limited.until});
   let releaseCloud = await cloudSlots.acquire(signal);
   try {
     signal?.throwIfAborted();
-    const client = clientFactory({ cwd });
+    let client;
+    try { client = clientFactory({ cwd }); } catch (error) { throw codexFailure(error, signal); }
     const toolNames=dynamicToolNames(tools);
-    let threadId, turnId, finalText = '', usage = {}, usedModel = model;
+    let threadId, turnId, finalText = '', usage = {}, usedModel = model, limitsState = null, limitsError = null;
     const unconsumedToolResults=new Map();
     let rejectTurn, resolveTurn, toolQueue = Promise.resolve(),fatalError=null,acceptingTools=true;
     const haltCapacity=new AbortController();
@@ -194,13 +220,26 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
               inflightCallbacks--;
               if(acceptingTools&&!fatalError&&!signal?.aborted)setPhase(pendingCallbacks?'host_tool_pending':'model_inference');
             }
-          }).catch(error => {failTurn(error);});
+          }).catch(error => {if(error&&typeof error==='object')error.hostTool=true;failTurn(error);});
         } else if (/requestApproval|elicitation|requestUserInput/.test(msg.method)) {
           // Built-in Codex side effects are disabled. Never silently grant a
           // request outside Nimbus's own tool-policy and journal path.
           client.send({ id: msg.id, error: { code: -32000, message: 'Use the Nimbus tools for execution and approvals.' } });
         } else client.send({ id: msg.id, error: { code: -32601, message: 'Unsupported Nimbus host request' } });
         return;
+      }
+      // account/rateLimits/updated carries a sparse RateLimitSnapshot (app-server schema v2,
+      // AccountRateLimitsUpdatedNotification). Merge it into the turn's baseline read; when the window
+      // is spent and credits would be used, stop the turn unless paid usage is allowed.
+      if (msg.method === 'account/rateLimits/updated' && p.rateLimits && typeof p.rateLimits === 'object') {
+        limitsState = mergeRateLimits(limitsState, p.rateLimits);
+        const block = codexWindowBlock(limitsState, { allowPaid: allowPaid === true });
+        if (block) {
+          onEvent('provider_limit', { code: 'codex_limit', reason: block.reason, resetAt: block.until, paid: true });
+          failTurn(Object.assign(new Error('OpenAI Codex: ' + block.reason), { code: 'codex_limit', reason: block.reason, resetAt: block.until }));
+          if (threadId && turnId) client.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+          return;
+        }
       }
       if (msg.method === 'turn/started') { turnId = p.turn?.id; usedModel = p.turn?.model || usedModel; }
       if (msg.method === 'item/started' && p.item?.type === 'commandExecution') {
@@ -224,6 +263,15 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
       await client.initialize();
       const account = await client.request('account/read', { refreshToken: false });
       if (account.account?.type !== 'chatgpt') throw new Error('Nimbus requires a ChatGPT subscription login. Run codex login; paid API credentials are not used.');
+      // Fresh usage read for every turn (continuations included), on this turn's own connection.
+      try { limitsState = await client.request('account/rateLimits/read', {}, 10000) || null; }
+      catch (error) { limitsError = error.message || String(error); }
+      if (!limitsState && allowPaid !== true) {
+        const reason = `OpenAI Codex: usage status unavailable (${String(limitsError || 'no rate-limit data').replace(/\s+/g, ' ').slice(0, 160)})`;
+        throw Object.assign(new Error(reason), { code: 'codex_usage_unknown', reason });
+      }
+      const spent = codexWindowBlock(limitsState, { allowPaid: allowPaid === true });
+      if (spent) throw Object.assign(new Error('OpenAI Codex: ' + spent.reason), { code: 'codex_limit', reason: spent.reason, resetAt: spent.until });
       const dynamicTools = [{ type: 'namespace', name: 'nimbus', description: 'Nimbus worker tools. Use these for all task execution.',
         tools: toolNames.definitions }];
       const thread = await client.request('thread/start', { model, modelProvider: 'openai', cwd, ephemeral:true, approvalPolicy: 'never', sandbox: 'read-only',
@@ -249,6 +297,8 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
       await completion; await toolQueue;
       if(fatalError)throw fatalError;
       return { text: finalText, model: usedModel, threadId, usage,unconsumedToolResults:[...unconsumedToolResults.values()] };
+    } catch (error) {
+      throw codexFailure(error, signal);
     } finally {
       guardActive=false;clearSilence();
       acceptingTools=false;haltCapacity.abort(fatalError||new Error('Nimbus host turn is closing'));

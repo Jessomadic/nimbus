@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';import path from 'node:path';import https from 'node:https';import {randomUUID} from 'node:crypto';
 import {unprotect} from '../runtime/credentials.js';
-const origin=new URL(process.argv[2]||'https://nimbus.jessecopas.com');if(origin.protocol!=='https:'||origin.username||origin.password)throw new Error('An HTTPS application origin is required');
+const originText=process.argv[2]||process.env.NIMBUS_PUBLIC_ORIGIN;if(!originText){console.error('Usage: node bin/verify-remote.mjs <https-origin> (or set NIMBUS_PUBLIC_ORIGIN) to your public https address');process.exit(2);}
+const origin=new URL(originText);if(origin.protocol!=='https:'||origin.username||origin.password)throw new Error('An HTTPS application origin is required');
 const data=path.resolve(process.env.NIMBUS_DATA||'data'),file=path.join(data,'verification',`remote-${Date.now()}.json`),receipt={origin:origin.origin,checks:[]};
 fs.mkdirSync(path.dirname(file),{recursive:true});const save=()=>fs.writeFileSync(file,JSON.stringify(receipt,null,2));
 // Public resolver avoids a stale local negative DNS cache, retaining the real

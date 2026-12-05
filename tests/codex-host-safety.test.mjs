@@ -55,6 +55,7 @@ function clientFixture({onStart,onSend,order=[]}={}){
   client.request=async(method,params)=>{
     client.requests.push({method,params});
     if(method==='account/read')return{account:{type:'chatgpt'}};
+    if(method==='account/rateLimits/read')return{};
     if(method==='thread/start')return{thread:{id:'synthetic-thread',ephemeral:true}};
     if(method==='turn/start'){client.input=params.input;setImmediate(()=>onStart?.(client));return{turn:{id:'synthetic-turn'}};}
     if(method==='turn/interrupt')return{};

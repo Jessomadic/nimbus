@@ -141,7 +141,7 @@ export class WorkerConnectors {
         const env = {};
         // Minimal, non-secret system environment. PATHEXT is required on Windows: without it
         // PowerShell inside a server treats an .exe as a document (live 2026-11-25: the local
-        // specialist's "& lms.exe ps | ConvertFrom-Json" failed with "Cannot run a document").
+        // specialist's "& tool.exe | ConvertFrom-Json" failed with "Cannot run a document").
         for (const key of MCP_INHERITED_ENV) if (process.env[key]) env[key] = process.env[key];
         transport = new StdioClientTransport({ command, args, cwd: definition.cwd, env: { ...env, ...definition.env }, stderr: 'pipe' });
       }

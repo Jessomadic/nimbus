@@ -6,7 +6,7 @@ import * as realWebAuthn from '@simplewebauthn/server';
 import {PasskeyStore} from '../runtime/passkeys.js';
 import {PasskeyAuthenticator} from './helpers/passkey-authenticator.mjs';
 
-const ORIGIN='https://nimbus.example.test',USERNAME='Jessomadic';
+const ORIGIN='https://nimbus.example.test',USERNAME='owner-example';
 const opaque=()=>randomBytes(32).toString('hex');
 const rejected=status=>error=>Number.isInteger(error.statusCode)&&(status===undefined||error.statusCode===status);
 

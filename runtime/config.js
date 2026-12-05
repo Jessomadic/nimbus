@@ -13,6 +13,8 @@ export const LUMOS_DEFAULTS={
   completeUrl:'http://127.0.0.1:12436/complete',
   botId:null,
   homeDir:'',
+  // How prompts refer to the person Lumos serves ("the owner's message"); set a first name in nimbus.config.json.
+  ownerName:'the owner',
   schedulesEnabled:false,
   python:'',
   topicTimeoutSeconds:12,
@@ -32,6 +34,7 @@ export function validateLumosConfig(l){
   loopback(l.bridgeUrl,'bridge URL');loopback(l.completeUrl,'completion URL');
   if(l.botId!==null&&(!Number.isSafeInteger(l.botId)||l.botId<1))throw new Error('Invalid Lumos worker id');
   for(const key of ['bridgeConfigPath','ownerConfigPath','homeDir','python'])if(typeof l[key]!=='string')throw new Error(`Invalid Lumos ${key}`);
+  if(typeof l.ownerName!=='string'||!/^[^\x00-\x1f\x7f<>]{1,40}$/.test(l.ownerName.trim()))throw new Error('Invalid Lumos ownerName');
   if(!Number.isFinite(l.topicTimeoutSeconds)||l.topicTimeoutSeconds<2||l.topicTimeoutSeconds>20)throw new Error('Invalid Lumos topic timeout');
   if(!l.voice||typeof l.voice!=='object'||['url','model','voice','ffmpeg'].some(k=>typeof l.voice[k]!=='string'))throw new Error('Invalid Lumos voice settings');
   if(l.voice.url){let u;try{u=new URL(l.voice.url);}catch{throw new Error('Invalid Lumos voice server URL');}if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw new Error('Lumos voice server URL must be http(s) without credentials');}
@@ -59,12 +62,17 @@ export const defaults = {
   lumos: LUMOS_DEFAULTS,
   claude: { enabled: true, bin: 'auto', maxConcurrent: 2, disabledTiers: [],
     models: { 'claude-haiku': 'auto', 'claude-sonnet': 'auto', 'claude-opus': 'auto', 'claude-fable': 'auto' } },
-  local: { enabled: true, baseUrl: 'http://127.0.0.1:12438/v1', model: 'nimbus-local',
-    approvedModels: ['nimbus-local', 'lumos-emergency-gemma', 'hermes-pilot-qwen'], reuseLoaded:true,
-    managed:{enabled:true,lmsBin:'lms',modelKey:'google/gemma-4-e4b',gpuRatio:0.2,forecastGpuMB:6500,forecastRamMB:15625,upstreamUrl:'http://127.0.0.1:1234/v1'},
+  // Local inference is Unsloth Studio's OpenAI-compatible API. `managed` lets Nimbus start the
+  // Unsloth API server and load `model` itself; unknown legacy keys under it are ignored.
+  local: { enabled: true, baseUrl: 'http://127.0.0.1:8888/v1', model: 'lmstudio-community/gemma-4-E4B-it-GGUF',
+    approvedModels: ['lmstudio-community/gemma-4-E4B-it-GGUF'], reuseLoaded:true,
+    managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:32768,idleUnloadMinutes:15},
     contextTokens: 131072, maxConcurrent: 1, resourceCeiling: 90, timeoutSeconds: 240,
-    tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:12438/health' },
+    tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:8888/api/health' },
   routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {} },
+  // Paid usage (Claude extra usage, purchased Codex credits) is never used unless the owner turns it on,
+  // here for every agent or per agent with the allow_paid_usage setting.
+  billing: { allowPaidUsage: false },
   workers: { maxConcurrent: 4, executionMode: 'bounded', maxSteps: 32, timeoutMinutes: 45, approvalPollMs: 500, permissionMode: 'rules' },
   toolDevelopment: { maxAutomaticContinuations: 3, maxAutomaticRepairs: 2 },
   context: { automaticCompression: true, maxHistoryChars: 240000, maxToolChars: 12000 },
@@ -97,7 +105,8 @@ export function validateConfig(c) {
     ['local timeout', c.local.timeoutSeconds, 5, 1800], ['local wait', c.routing.localWaitSeconds, 1, 3600],
     ['worker timeout', c.workers.timeoutMinutes, 1, 1440], ['browser groups', c.browser.maxGroups, 1, 64],
     ['tabs per group', c.browser.maxTabsPerGroup, 1, 64], ['model attempts',c.routing.maxAttempts,1,5],
-    ['GPU ratio',c.local.managed.gpuRatio,0,1],['GPU load forecast',c.local.managed.forecastGpuMB,1,100000],['RAM load forecast',c.local.managed.forecastRamMB,1,1000000]
+    ['Unsloth start timeout',c.local.managed.startTimeoutSeconds,5,900],['Unsloth load timeout',c.local.managed.loadTimeoutSeconds,10,3600],
+    ['Unsloth load context',c.local.managed.loadContextTokens,2048,1000000],['Unsloth idle unload minutes',c.local.managed.idleUnloadMinutes,0,1440]
   ]) if (!Number.isFinite(value) || value < min || value > max) throw new Error(`Invalid ${label}`);
   const url = new URL(c.local.baseUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid local inference URL');
@@ -109,6 +118,7 @@ export function validateConfig(c) {
   if(!Object.keys(c.claude.models||{}).every(k=>claudeTiers.includes(k))||!Array.isArray(c.claude.disabledTiers)||c.claude.disabledTiers.some(t=>!claudeTiers.includes(t)))throw new Error('Unknown Claude model tier');
   const rankable=['luna','terra','sol','astra',...claudeTiers];
   for(const [category,order] of Object.entries(c.routing.providerRanking||{}))if(!Array.isArray(order)||order.some(t=>!rankable.includes(t)))throw new Error(`Invalid provider ranking for ${category}`);
+  if(typeof c.billing?.allowPaidUsage!=='boolean')throw new Error('Allow paid usage must be a boolean');
   if(!Array.isArray(c.local.approvedModels)||c.local.approvedModels.some(m=>typeof m!=='string'))throw new Error('Invalid local model allowlist');
   return c;
 }

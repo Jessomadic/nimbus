@@ -23,6 +23,7 @@ import {configureBranchHost,enqueueCommittedRun} from './runner.js';
 import {compactConversation} from './runtime/compact.js';
 import {isLocalSlash,runLocalSlash} from './runtime/slash.js';
 import {createLumos} from './runtime/lumos.js';
+import {DIRECTORY_PATH as WBA_DIRECTORY, directoryResponse as wbaDirectory, verifyRequest as wbaVerify} from './runtime/web-bot-auth.js';
 import {setLumos} from './runtime/lumos-registry.js';
 import {createLumosSchedules} from './runtime/lumos-schedules.js';
 import {loadLumosRoute} from './runtime/lumos-config.js';
@@ -31,6 +32,8 @@ import {claudeQuick} from './runtime/claude-quick.js';
 import {discoverSkills} from './runtime/skills.js';
 import {localChat} from './runtime/local.js';
 import {claudeStatus} from './runtime/claude.js';
+import {validateWaterfall,customWaterfall,effectiveWaterfall} from './runtime/provider-catalog.js';
+import {waterfallStatus} from './runtime/waterfall.js';
 import {openaiCatalogTiers} from './runtime/plan-models.js';
 import { cloudStatus, CodexClient } from './runtime/codex.js';
 import { localCatalog } from './runtime/local.js';
@@ -41,6 +44,7 @@ import { events as taskEvents, event as taskEvent } from './runtime/journal.js';
 import { registerRuntimeRoutes } from './runtime/http.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
+import {listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
 import {resolveOrchestrator} from './runtime/orchestrator.js';
 import {directLocal,secureRequest,requestIp,sameOriginRequest} from './runtime/network.js';
 import {SessionStore,LoginThrottle} from './runtime/auth.js';
@@ -70,7 +74,7 @@ const bootSourceHash = maintenance.inventory().hash;
 const startedAt = new Date().toISOString();
 
 await migrateConnectorSecrets();
-await startLocalService();
+await startLocalService().catch(error=>console.error('Local inference not ready at boot:',error.message));
 // Recovery is deferred until host grant resolver exists (no handoff queue escape).
 startScheduler();
 
@@ -105,7 +109,7 @@ function botView(b) {
   const st = botStatus.get(b.id) || { state: 'idle', label: 'Idle' };
   const today = q("SELECT COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE bot_id=? AND started_at >= unixepoch('now','localtime','start of day','utc')").get(b.id);
   const pending = q("SELECT COUNT(*) AS n FROM approvals WHERE bot_id=? AND status='pending'").get(b.id).n;
-  return { ...b, status: pending ? { state: 'waiting', label: 'Waiting on you' } : st, today };
+  return { ...b, model_waterfall: customWaterfall(b), waterfall_effective: effectiveWaterfall(b, config()), allow_paid_usage: Number(b.allow_paid_usage) === 1, status: pending ? { state: 'waiting', label: 'Waiting on you' } : st, today };
 }
 
 function state(req) {
@@ -132,7 +136,7 @@ function state(req) {
   for (const b of bots) b.plugins = botPlugins[b.id] || [];
   const installed = q('SELECT id FROM plugins').all().map((r) => r.id);
   const sideOrder = JSON.parse(getSetting('side_order') || 'null'); // custom sidebar order, or null = most recent first
-  return { sideOrder, sidebarLayout:readSidebarLayout(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+  return { sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
 
 function postToThread(thread, text, files = [], mode='context') {
@@ -183,7 +187,7 @@ function postToThread(thread, text, files = [], mode='context') {
 // ---------- routes ----------
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
-registerRuntimeRoutes({route,body,json,reviewAuthority:(req,res)=>{
+registerRuntimeRoutes({route,body,json,isAdmin:req=>adminAuth(req),ownerRequest:req=>ownerRequest(req),authConfigured:()=>AUTH_ON,reviewAuthority:(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(!checkAuth(req,res,url))return null;
   if(!sameOriginRequest(req)){json(res,403,{error:'Same origin required'});return null;}
@@ -204,6 +208,42 @@ route('GET','/api/bots/:id/download',(req,res,p,url)=>{
   const stream=fs.createReadStream(file);stream.on('error',()=>res.destroy());stream.pipe(res);
 });
 route('GET','/health',(req,res)=>json(res,200,directLocal(req)?{ok:true,version:'0.2.0',pid:process.pid,startedAt,sourceHash:bootSourceHash,lumosConnected:lumos.status().ready}:{ok:true}));
+// Web Bot Auth key directory: the public keys Nimbus's agents sign requests with,
+// so a site's Cloudflare can tell them apart from anonymous bots. Public by design;
+// the keys (data/webbotauth/keys.json) are never sent, only their public halves.
+const WBA_KEYS = path.join(DATA_DIR, 'webbotauth', 'keys.json');
+// GET and HEAD (Node sends no body for HEAD), so link checkers and reviewers that
+// probe with HEAD get the same status and headers.
+for (const method of ['GET', 'HEAD']) route(method, WBA_DIRECTORY.replace(/\./g, '\\.'), (req, res) => {
+  let keys = [];
+  try { keys = JSON.parse(fs.readFileSync(WBA_KEYS, 'utf8')).keys || []; } catch {}
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!keys.length || !/^[a-z0-9.-]+(:\d+)?$/.test(host)) return json(res, 404, {error: 'not found'});
+  const {body, headers} = wbaDirectory({jwks: keys, authority: host});
+  res.writeHead(200, headers); res.end(body);
+});
+// The public page describing that agent (data/webbotauth/agent.html), which bot
+// directories link to. Static HTML; no scripts run on it.
+for (const method of ['GET', 'HEAD']) route(method, '/agent', (req, res) => {
+  let page;
+  try { page = fs.readFileSync(path.join(DATA_DIR, 'webbotauth', 'agent.html')); } catch { return json(res, 404, {error: 'not found'}); }
+  res.writeHead(200, {'content-type': 'text/html; charset=utf-8', 'cache-control': 'max-age=3600',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});
+  res.end(page);
+});
+// Signature self-test for that agent: reports whether this request's Web Bot Auth
+// signature arrived intact and verifies against the published keys, plus Cloudflare's
+// own verdict when a Cloudflare Transform Rule copies it into x-lumos-cf-bot /
+// x-lumos-cf-bot-category. Reports only facts about the request itself.
+route('GET', '/agent/check', (req, res) => {
+  let keys = [];
+  try { keys = JSON.parse(fs.readFileSync(WBA_KEYS, 'utf8')).keys || []; } catch {}
+  const host = String(req.headers.host || '').toLowerCase();
+  const signature = wbaVerify({headers: req.headers, authority: host, jwks: keys});
+  const header = name => { const v = req.headers[name]; return typeof v === 'string' && v ? v.slice(0, 80) : null; };
+  json(res, 200, {at: new Date().toISOString(), host, signature,
+    cloudflare: {knownBot: header('x-lumos-cf-bot'), category: header('x-lumos-cf-bot-category')}});
+});
 route('GET','/api/updates',(req,res,p,url)=>json(res,200,maintenance.status(url.searchParams.get('snapshotId')||undefined)));
 route('GET','/api/capabilities',(req,res)=>json(res,200,{fullCodexParity:false,capabilities,roleTools:roleToolCoverage(TEMPLATES),tools:coreTools.map(t=>({name:t.function.name,description:t.function.description}))}));
 registerQuestionRoutes({route,router:questionRouter,body,json,broadcast,
@@ -322,8 +362,16 @@ route('POST', '/api/admin/restart', (req, res) => {
 });
 
 // Bots
-function cleanBot(b) {
+// allow_paid_usage lets an agent spend beyond the subscription. Only the signed-in owner may set it;
+// callers other than the owner (the local admin token that scripts and agents can read) are refused.
+function cleanBot(b, { owner = false } = {}) {
   const out = {};
+  if (b.model_waterfall !== undefined) { let list; try { list = validateWaterfall(b.model_waterfall); } catch (error) { throw Object.assign(error, { statusCode: 400 }); } out.model_waterfall = list ? JSON.stringify(list) : null; }
+  if (b.allow_paid_usage !== undefined) {
+    if (!owner) throw Object.assign(new Error(AUTH_ON ? 'Only the signed-in owner can change paid usage' : 'Configure sign-in before allowing paid usage'), { statusCode: 403 });
+    if (![true, false, 0, 1].includes(b.allow_paid_usage)) throw new Error('allow_paid_usage must be true or false');
+    out.allow_paid_usage = b.allow_paid_usage ? 1 : 0;
+  }
   if(Object.hasOwn(b,'display_group'))out.display_group=validateDisplayGroup(b.display_group);
   for (const k of ['name', 'role', 'instructions', 'color', 'model', 'default_model', 'shape', 'runtime', 'template']) if (b[k] !== undefined) out[k] = String(b[k]);
   if(b.default_model!==undefined&&!['','local','luna','terra','sol','astra','claude-haiku','claude-sonnet','claude-opus','claude-fable'].includes(b.default_model))throw new Error('Invalid role model preference');
@@ -364,9 +412,10 @@ function saveBot(id, fields) {
 route('POST', '/api/bots', async (req, res) => {
   const b = await body(req);
   if (!b.name?.trim()) return json(res, 400, { error: 'name required' });
-  const fields=cleanBot(b);if(!Object.hasOwn(fields,'display_group'))fields.display_group=defaultDisplayGroup(fields.template);if(!Object.hasOwn(fields,'parent_bot_id')&&fields.template!=='orchestrator')fields.parent_bot_id=coordinatorParent();validateCoordinatorFields(null,fields);if(Object.hasOwn(fields,'parent_bot_id'))validateParentLink(null,fields.parent_bot_id,q('SELECT id,parent_bot_id FROM bots').all());
+  const fields=cleanBot(b,{owner:ownerRequest(req)});if(!Object.hasOwn(fields,'display_group'))fields.display_group=defaultDisplayGroup(fields.template);if(!Object.hasOwn(fields,'parent_bot_id')&&fields.template!=='orchestrator')fields.parent_bot_id=coordinatorParent();validateCoordinatorFields(null,fields);if(Object.hasOwn(fields,'parent_bot_id'))validateParentLink(null,fields.parent_bot_id,q('SELECT id,parent_bot_id FROM bots').all());
   const defaults = JSON.stringify(['shell(git push*)', 'shell(*Remove-Item*)', 'shell(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*','automation_schedule(enable)']);
   const r = q('INSERT INTO bots (name, approval_rules, tools,display_group) VALUES (?,?,?,?)').run(b.name.trim(), defaults,JSON.stringify(coreTools.map(t=>t.function.name).filter(n=>n!=='worker_result')),fields.display_group);
+  if(Object.hasOwn(b,'project_id')&&b.project_id!=null&&b.project_id!==''){const saved=saveBot(r.lastInsertRowid,fields);setBotProject(saved.id,b.project_id);return json(res,200,parseBot(q('SELECT * FROM bots WHERE id=?').get(saved.id)));}
   json(res, 200, saveBot(r.lastInsertRowid, fields));
 });
 route('PATCH', '/api/bots/:id', async (req, res, p) => {
@@ -377,9 +426,19 @@ route('PATCH', '/api/bots/:id', async (req, res, p) => {
     if(!current)return json(res,404,{error:'Worker not found'});
     if(current.parent_bot_id!==expected)return json(res,409,{error:'Worker parent changed; refresh the roster before applying this assignment'});
   }
-  return json(res,200,saveBot(Number(p.id),cleanBot(input)));
+  const fields=cleanBot(input,{owner:ownerRequest(req)});assertLeadChangeAllowed(p.id,fields);
+  if(Object.hasOwn(input,'project_id')){setBotProject(p.id,input.project_id);broadcast('state_changed',{});}
+  const saved=saveBot(Number(p.id),fields);
+  return json(res,200,Object.hasOwn(input,'project_id')?parseBot(q('SELECT * FROM bots WHERE id=?').get(saved.id)):saved);
+});
+route('GET', '/api/bots/:id/waterfall', async (req, res, p) => {
+  const row = q('SELECT * FROM bots WHERE id=?').get(Number(p.id));
+  if (!row) return json(res, 404, { error: 'Worker not found' });
+  const { custom, effective, status } = await waterfallStatus(parseBot(row));
+  json(res, 200, { custom, effective, status: status.map(({ tier, available, reason }) => ({ tier, available, reason })) });
 });
 route('DELETE', '/api/bots/:id', (req, res, p) => {
+  assertNotProjectLead(p.id);
   const coordinator=q("SELECT id FROM bots WHERE id=? AND template='orchestrator'").get(Number(p.id));
   if(coordinator&&q('SELECT id FROM bots WHERE parent_bot_id=? LIMIT 1').get(coordinator.id))return json(res,409,{error:'Reassign this coordinator’s team before deleting it'});
   q('UPDATE bots SET parent_bot_id=NULL WHERE parent_bot_id=?').run(p.id);
@@ -389,6 +448,20 @@ route('DELETE', '/api/bots/:id', (req, res, p) => {
   broadcast('state_changed', {});
   json(res, 200, { ok: true });
 });
+// ---------- agent projects (owner-facing folders; see runtime/projects.js) ----------
+route('POST','/api/projects',async(req,res)=>{
+  const input=await body(req);
+  const project=createProject(input,{createOrchestrator:(name,parentId)=>{
+    const t=TEMPLATES.find(x=>x.id==='orchestrator');if(!t)throw Object.assign(new Error('Orchestrator profile unavailable'),{statusCode:500});
+    validateCoordinatorFields(null,{template:t.id,parent_bot_id:parentId});
+    const id=insertTemplateBot(t,parentId);q('UPDATE bots SET name=? WHERE id=?').run(name,id);return id;
+  }});
+  broadcast('state_changed',{});json(res,200,project);
+});
+route('PATCH','/api/projects/:id',async(req,res,p)=>{const project=updateProject(p.id,await body(req));broadcast('state_changed',{});json(res,200,project);});
+route('POST','/api/projects/:id/members',async(req,res,p)=>{const project=addMembers(p.id,(await body(req)).bot_ids);broadcast('state_changed',{});json(res,200,project);});
+route('DELETE','/api/projects/:id/members/:botId',(req,res,p)=>{const project=removeMember(p.id,p.botId);broadcast('state_changed',{});json(res,200,project);});
+route('DELETE','/api/projects/:id',async(req,res,p)=>{const input=await body(req),result=deleteProject(p.id,{deleteOrchestrator:input.delete_orchestrator===undefined?false:input.delete_orchestrator});broadcast('state_changed',{});json(res,200,result);});
 // ---------- bot computers ----------
 const viewerUrl = (port) => { const u = new URL(agentConfig().url); return `http://${u.hostname}:${port}/`; };
 route('GET', '/api/bots/:id/files', (req,res,p) => {
@@ -432,15 +505,10 @@ route('GET', '/api/marketplace', (req,res) => {
   json(res,200,{templates:TEMPLATES.map(t=>({...t,display_group:defaultDisplayGroup(t.id),added:added.has(t.id)})),
     plugins:PLUGINS.map(p=>({...publicPlugin(p),installed:p.kind==='builtin'||installed.has(p.id)})),connectors:[]});
 });
-route('POST', '/api/templates/:id/add', async (req, res, p) => {
-  const t = TEMPLATES.find((x) => x.id === p.id);
-  if (!t) return json(res, 404, { error: 'not found' });
-  const input=await body(req),specified=Object.hasOwn(input,'parent_bot_id')?cleanBot({parent_bot_id:input.parent_bot_id}).parent_bot_id:undefined;
-  const parent=specified!==undefined?{id:specified}:t.parent_profile==='orchestrator'?{id:coordinatorParent()}:t.parent_profile?q('SELECT id FROM bots WHERE template=? ORDER BY id LIMIT 1').get(t.parent_profile):null;
-  validateParentLink(null,parent?.id??null,q('SELECT id,parent_bot_id FROM bots').all());
-  validateCoordinatorFields(null,{template:t.id,parent_bot_id:parent?.id||null});
+// Shared by the marketplace add route and project creation (a new Project Orchestrator).
+function insertTemplateBot(t, parentId) {
   const r = q('INSERT INTO bots (name, role, instructions, color, effort, shape, template, approval_rules, model, default_model, tools,parent_bot_id,display_group) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(t.name, t.role, t.instructions, t.color, t.effort, t.shape, t.id, JSON.stringify(t.approval_rules),t.model||'auto',t.default_model||'',JSON.stringify(t.tools),parent?.id||null,defaultDisplayGroup(t.id));
+    .run(t.name, t.role, t.instructions, t.color, t.effort, t.shape, t.id, JSON.stringify(t.approval_rules),t.model||'auto',t.default_model||'',JSON.stringify(t.tools),parentId,defaultDisplayGroup(t.id));
   const id = Number(r.lastInsertRowid);
   for (const rt of t.routines || []) q('INSERT INTO routines (bot_id, cron, prompt) VALUES (?,?,?)').run(id, rt.cron, rt.prompt);
   const installed = new Set(q('SELECT id FROM plugins').all().map((x) => x.id));
@@ -448,6 +516,16 @@ route('POST', '/api/templates/:id/add', async (req, res, p) => {
     const pl = PLUGINS.find((x) => x.id === pid);
     if (pl && (pl.kind === 'builtin' || installed.has(pid))) q('INSERT OR IGNORE INTO bot_plugins VALUES (?,?)').run(id, pid);
   }
+  return id;
+}
+route('POST', '/api/templates/:id/add', async (req, res, p) => {
+  const t = TEMPLATES.find((x) => x.id === p.id);
+  if (!t) return json(res, 404, { error: 'not found' });
+  const input=await body(req),specified=Object.hasOwn(input,'parent_bot_id')?cleanBot({parent_bot_id:input.parent_bot_id}).parent_bot_id:undefined;
+  const parent=specified!==undefined?{id:specified}:t.parent_profile==='orchestrator'?{id:coordinatorParent()}:t.parent_profile?q('SELECT id FROM bots WHERE template=? ORDER BY id LIMIT 1').get(t.parent_profile):null;
+  validateParentLink(null,parent?.id??null,q('SELECT id,parent_bot_id FROM bots').all());
+  validateCoordinatorFields(null,{template:t.id,parent_bot_id:parent?.id||null});
+  const id=insertTemplateBot(t,parent?.id||null);
   json(res, 200, saveBot(id, {}));
 });
 route('POST', '/api/plugins/:id', async (req, res, p) => {
@@ -887,7 +965,7 @@ function setupLumosWorker(){
   const home=JSON.parse(fs.readFileSync(pointer,'utf8')).path;
   const persona=fs.readFileSync(path.join(home,'persona','LUMOS.md'),'utf8');
   const tools=JSON.stringify([...new Set(['shell','exec_command','write_stdin','apply_patch','read_file','write_file','list_files','view_image','design_render','skills','update_plan','capabilities','request_tool','tool_request_status','browser','shared_note','ask_worker','memory_recall','openbubbles_operation','lumos_reminder','lumos_handoff','lumos_speak','code_search','research_search','research_fetch','scholar_search','knowledge_search','project_map','file_manifest'])].filter(n=>coreTools.some(t=>t.function.name===n)));
-  const role='Personal assistant for Jesse over iMessage: research, writing, scheduling, media and PC operations';
+  const role=`Personal assistant for ${config().lumos.ownerName||'the owner'} over iMessage: research, writing, scheduling, media and PC operations`;
   let id=config().lumos.botId;
   if(id&&q('SELECT id FROM bots WHERE id=?').get(id))q('UPDATE bots SET name=?,role=?,instructions=?,tools=?,approval_rules=?,default_model=? WHERE id=?').run('Lumos',role,persona,tools,'[]','claude-sonnet',id);
   else id=Number(q("INSERT INTO bots (name, role, instructions, color, effort, shape, approval_rules, model, default_model, tools) VALUES (?,?,?,?,?,?,?,?,?,?)").run('Lumos',role,persona,'#c9b2e8','medium','blob','[]','auto','claude-sonnet',tools).lastInsertRowid);
@@ -997,6 +1075,9 @@ function cookieToken(req) {
   const t = cookie(req, isHttps(req)?'__Host-nimbus_session':'nimbus_session');
   return t && /^[a-f0-9]{64}$/.test(t) ? t : null;
 }
+// The signed-in owner, as opposed to a script or agent using the local admin token. With no
+// sign-in configured, loggedIn() trusts any local process, so nobody counts as the owner.
+function ownerRequest(req) { return AUTH_ON && !adminAuth(req) && loggedIn(req); }
 function loggedIn(req) {
   if (!AUTH_ON) return directLocal(req);
   const t = cookieToken(req);
@@ -1091,7 +1172,9 @@ route('POST', '/api/login', async (req, res) => {
   res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': newSessionCookie(req, email) });
   res.end('{"ok":true}');
 });
-route('GET', '/api/auth-methods', (req, res) => json(res, 200, { password: !!PASSWORD&&!ACCOUNTS, accounts: ACCOUNTS,signup:false,username:OWNER_MODE,passkeyRequired:OWNER_MODE,passkeyOrigin:OWNER_MODE?PASSKEY_ORIGIN:null }));
+// Server setting auth.passkeyOnlySignIn (default on): allow usernameless sign-in with only a user-verified passkey.
+function passkeyOnlySignInEnabled(){return!/^(false|0|off|no)$/i.test(getSetting('auth.passkeyOnlySignIn').trim());}
+route('GET', '/api/auth-methods', (req, res) => json(res, 200, { password: !!PASSWORD&&!ACCOUNTS, accounts: ACCOUNTS,signup:false,username:OWNER_MODE,passkeyRequired:OWNER_MODE,passkeyOrigin:OWNER_MODE?PASSKEY_ORIGIN:null,passkeySignIn:OWNER_MODE&&passkeyOnlySignInEnabled()&&passkeys.count()>0 }));
 route('GET', '/api/https-port', (req, res) => json(res, 200, { port: HTTPS_PORT }));
 
 // Passkeys are the required second factor for the named owner. A password
@@ -1153,6 +1236,48 @@ for(const [kind,name] of [['authenticate','authentication'],['register','registr
     res.setHeader('set-cookie',[newSessionCookie(req,''),preauthCookie(req)]);json(res,200,{ok:true});
   });
 }
+// Usernameless sign-in: a discoverable passkey with required user verification (possession plus
+// biometric/PIN) replaces username, password and the separate passkey step. It applies the same origin
+// gate, request budgets and eight-attempt passkey lockout, and issues the same session as the full path.
+route('POST','/api/passkeys/login/options',async(req,res)=>{
+  if(passkeys&&!passkeyOnlySignInEnabled())return json(res,403,{error:'Sign in with passkey only is turned off. Use your username and password.'});
+  if(!passkeyCeremony(req,res))return;
+  await body(req,1024);
+  const browserToken=crypto.randomBytes(32).toString('hex'),ticket=passkeys.begin({kind:'discover',browserToken});
+  const options=await passkeys.discoverableOptions(ticket,browserToken);
+  res.setHeader('set-cookie',preauthCookie(req,browserToken));json(res,200,{ticket,options});
+});
+route('POST','/api/passkeys/login/verify',async(req,res)=>{
+  if(passkeys&&!passkeyOnlySignInEnabled())return json(res,403,{error:'Sign in with passkey only is turned off. Use your username and password.'});
+  if(!passkeyCeremony(req,res,'verify'))return;
+  const input=await body(req,65536);
+  if(!passkeyBodyValid(input)||!input.response||typeof input.response!=='object')return json(res,400,{error:'Invalid passkey response'});
+  const browserToken=cookie(req,preauthName(req)),beforeVersion=passkeys.version();
+  const result=await passkeys.verifyDiscoverable(input.ticket,browserToken,input.response);
+  if(!result?.verified)return json(res,401,{error:'Passkey verification failed'});
+  if(passkeys.version()!==beforeVersion)return json(res,401,{error:'Passkeys changed during sign-in. Start again.'});
+  revalidateClients();completeSignIn(req,'');
+  res.setHeader('set-cookie',[newSessionCookie(req,''),preauthCookie(req)]);json(res,200,{ok:true,method:'passkey'});
+});
+// The passkey-only switch weakens sign-in, so it is gated like passkey management rather than exposed through the
+// generic settings API: fresh session, current password, the same attempt budget, and never the local admin token.
+route('GET','/api/auth/passkey-only',(req,res)=>{
+  if(!passkeys)return json(res,404,{error:'Passkeys are not configured'});
+  if(adminAuth(req)||!loggedIn(req))return json(res,adminAuth(req)?403:401,{error:'Sign in as the owner to view this setting'});
+  json(res,200,{enabled:passkeyOnlySignInEnabled(),default:true,passkeys:passkeys.count()});
+});
+route('PUT','/api/auth/passkey-only',async(req,res)=>{
+  if(adminAuth(req))return json(res,403,{error:'Changing passkey-only sign-in requires the signed-in owner, not local administration'});
+  if(!passkeyCeremony(req,res,'password'))return;
+  const input=await body(req,16384);
+  if(!passkeySignedIn(req,res))return;
+  if(!passkeyPasswordValid(input))return json(res,401,{error:'Incorrect sign-in details'});
+  if(typeof input.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});
+  completePassword(req,'');
+  setSetting('auth.passkeyOnlySignIn',String(input.enabled));
+  broadcast('state_changed',{});
+  json(res,200,{enabled:passkeyOnlySignInEnabled(),default:true,passkeys:passkeys.count()});
+});
 route('DELETE','/api/passkeys/:id',async(req,res,p)=>{
   if(!passkeyCeremony(req,res,'password'))return;
   const input=await body(req,16384);
@@ -1306,7 +1431,7 @@ function adminAuth(req) {
     && directLocal(req);
 }
 
-const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css']);
+const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/login/options','/api/passkeys/login/verify','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', WBA_DIRECTORY, '/agent', '/agent/check']);
 function checkAuth(req, res, url) {
   if(!AUTH_ON&&!directLocal(req)){json(res,503,{error:'Authentication must be configured before remote access'});return false;}
   if(!directLocal(req)&&!secureRequest(req)){json(res,403,{error:'HTTPS is required'});return false;}

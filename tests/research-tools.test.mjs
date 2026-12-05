@@ -81,8 +81,13 @@ test('search wrapper does not bypass canonical connector approval rules',async t
   assert.equal(called,true);assert.equal(allowed.ok,true);assert.equal(allowed.requiresCanonicalApproval,undefined);
 });
 test('scholarly search encodes queries and preserves year-only publication precision without pretending full text was read',async t=>{
-  const {ctx}=fixture(t),base=await server(t,(req,res)=>{assert.match(req.url,/query=optics%26physics/);res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({message:{'total-results':1,items:[{DOI:'10.5555/fixture',title:['Fixture &amp; physics'],author:[{given:'A',family:'Writer'}],published:{'date-parts':[[2024]]},type:'journal-article'}]}}));});
-  const result=await execute('scholar_search',{query:'optics&physics',limit:1},{...ctx,fetchImpl:(url,options)=>fetch(base+new URL(url).search,options)});
+  const seen=[],{ctx}=fixture(t),base=await server(t,(req,res)=>{
+    seen.push({url:req.url,agent:req.headers['user-agent']});
+    // Like the real api.crossref.org, which has no robots.txt.
+    if(req.url==='/robots.txt'){res.writeHead(404);return res.end();}
+    assert.match(req.url,/query=optics%26physics/);res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({message:{'total-results':1,items:[{DOI:'10.5555/fixture',title:['Fixture &amp; physics'],author:[{given:'A',family:'Writer'}],published:{'date-parts':[[2024]]},type:'journal-article'}]}}));});
+  const result=await execute('scholar_search',{query:'optics&physics',limit:1},{...ctx,fetchImpl:(url,options)=>{const u=new URL(url);return fetch(base+u.pathname+u.search,options);}});
+  assert.equal(seen[0].url,'/robots.txt','robots.txt is read before the first request to a site');assert.match(seen[1].agent,/^Nimbus\/0\.2/);
   assert.equal(result.results[0].title,'Fixture & physics');assert.deepEqual(result.results[0].publicationDateParts,[2024]);assert.equal(result.results[0].url,'https://doi.org/10.5555/fixture');assert.equal(result.metadataOnly,true);assert.equal(result.fullTextRead,false);
 });
 test('source registers preserve review history and reject stale revisions and conflicting evidence',async t=>{

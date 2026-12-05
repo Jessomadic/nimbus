@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import {EventEmitter} from 'node:events';
-import {createLumos,bubbles} from '../runtime/lumos.js';
+import {createLumos,bubbles,failureReport} from '../runtime/lumos.js';
 import {createLumosSchedules,wakes,scriptEnvironment} from '../runtime/lumos-schedules.js';
 import {loadLumosRoute,validateLumosConfig,LUMOS_DEFAULTS} from '../runtime/lumos-config.js';
 import {LumosTopics} from '../runtime/lumos-topics.js';
@@ -16,7 +16,7 @@ const guid=n=>`aaaaaaaa-bbbb-4ccc-8ddd-${String(n).padStart(12,'0')}`;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 async function listen(handler){const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));return {server,url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(r=>server.close(r))};}
-async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false}={}){
+async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lumos-'));
   const db=new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,tools TEXT,template TEXT,model TEXT);
@@ -40,7 +40,7 @@ CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,b
   });
   const relay=await listen((req,res)=>{let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{completed.push({...JSON.parse(raw),token:req.headers['x-lumos-relay-token']});res.writeHead(200);res.end('{}');});});
   if(review){db.prepare("INSERT INTO bots VALUES(8,'Lumos memory reviewer','[]',NULL,'claude-sonnet')").run();db.prepare("INSERT INTO bots VALUES(9,'Lumos memory validator','[]',NULL,'terra')").run();}
-  const config={lumos:{...LUMOS_DEFAULTS,...(review?{reviewerBotId:8,validatorBotId:9}:{}),enabled,botId:7,homeDir:dir,ingressPort:0,bridgeUrl:bridge.url,completeUrl:relay.url+'/complete',topicTimeoutSeconds:2}};
+  const config={lumos:{...LUMOS_DEFAULTS,...(review?{reviewerBotId:8,validatorBotId:9}:{}),...(ownerName?{ownerName}:{}),enabled,botId:7,homeDir:dir,ingressPort:0,bridgeUrl:bridge.url,completeUrl:relay.url+'/complete',topicTimeoutSeconds:2}};
   const runs=[];let classify=async()=>JSON.stringify({target:'CURRENT'});
   const lumos=createLumos({db,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
     insertRun:a=>Number(db.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,origin_request_id) VALUES(?,?,?,'queued',?,?)").run(a.botId,a.thread,a.prompt,a.source,a.originRequestId).lastInsertRowid),
@@ -82,13 +82,47 @@ test('an owner message becomes one run in a topic room, the reply is sent as bub
   assert.equal(f.sent.length,2,'nothing is sent twice');assert.equal(f.completed.length,1);
 });
 
-test('failed and stopped runs report failure or cancelled to the relay without sending a reply',async t=>{
+test('a failed run is explained to the owner once; a stopped run is only reported cancelled',async t=>{
   const f=await fixture(t);
+  f.db.exec('CREATE TABLE tool_calls(id TEXT PRIMARY KEY,run_id INTEGER,name TEXT,args TEXT,state TEXT,result TEXT,started_at INTEGER,ended_at INTEGER)');
   f.post(f.webhook(1,'one'));f.post(f.webhook(2,'two'));await settle(f);
   const [a,b]=f.db.prepare('SELECT id FROM runs ORDER BY id').all();
-  f.finishRun(a.id,'error');f.finishRun(b.id,'stopped');await settle(f);
-  assert.equal(f.sent.length,0);
-  assert.deepEqual(f.completed.map(c=>c.outcome).sort(),['cancelled','failure']);
+  const call=(id,name,state,at)=>f.db.prepare('INSERT INTO tool_calls VALUES(?,?,?,?,?,?,?,?)').run(id,a.id,name,'{}',state,'{"secret":"never shown"}',at,at);
+  call('c1','read_file','done',1);call('c2','shell','uncertain',2);
+  f.db.prepare('UPDATE runs SET last_error=? WHERE id=?').run('Command timed out. Inspect effects before retrying. Output: KEY=abc123',a.id);
+  f.finishRun(a.id,'needs_review');f.finishRun(b.id,'stopped');await settle(f);
+  assert.equal(f.sent.length,1,'one explanation, nothing for the stopped run');
+  const text=f.sent[0].message;
+  assert.match(text,/^I stopped partway through that request\./);
+  assert.match(text,/Reason: a command took too long and was stopped\./);
+  assert.match(text,/It stopped during: a shell command\./);
+  assert.match(text,/may have changed something: a shell command \(result unknown\)/);
+  assert.doesNotMatch(text,/abc123|never shown|Inspect effects/,'command output and tool results are never sent');
+  assert.deepEqual(f.completed.map(c=>c.outcome).sort(),['cancelled','success'],'explained, so the relay adds no generic notice');
+  await settle(f);assert.equal(f.sent.length,1,'the explanation is not sent twice');
+});
+
+test('if the explanation cannot be sent the relay still reports the failure',async t=>{
+  const f=await fixture(t,{bridgeFails:true});
+  f.post(f.webhook(1,'one'));await settle(f);
+  const run=f.db.prepare('SELECT id FROM runs').get();
+  f.finishRun(run.id,'error');await settle(f);
+  assert.deepEqual(f.completed.map(c=>c.outcome),['failure']);
+});
+
+test('failure reports say plainly whether anything changed',()=>{
+  const read=n=>n==='read_file'||n==='mcp__lumos-radarr__radarr_find_movie';
+  const onlyReads=failureReport({status:'error',last_error:'Radarr returned HTTP 400 for PUT /api/v3/movie/9: Path is not a valid folder'},
+    [{name:'mcp__lumos-radarr__radarr_find_movie',state:'done'},{name:'read_file',state:'done'}],read);
+  assert.match(onlyReads,/^I couldn't finish that request\./);
+  assert.match(onlyReads,/Reason: Radarr returned HTTP 400 for PUT \/api\/v3\/movie\/9: Path is not a valid folder\./);
+  assert.match(onlyReads,/Nothing was changed/);
+  assert.match(onlyReads,/Ask me to retry/);
+  const changed=failureReport({status:'interrupted',last_error:''},[{name:'mcp__lumos-radarr__radarr_api_write',state:'done'},{name:'mcp__lumos-radarr__radarr_find_movie',state:'done'}],read);
+  assert.match(changed,/Nimbus restarted/);
+  assert.match(changed,/may have changed something: radarr_api_write \(lumos-radarr\)\./);
+  assert.match(changed,/won't repeat it on my own/);
+  assert.doesNotMatch(changed,/Reason:/);
 });
 
 test('/new and /stop are handled without a model run',async t=>{
@@ -157,6 +191,16 @@ test('unrelated requests get their own topic room; follow-ups stay; a broken cla
 test('bubble formatting strips Markdown, keeps links and splits paragraphs',()=>{
   assert.deepEqual(bubbles('# Title\n\n- **one**\n- `two`\n\n[a](http://x.test/a)'),['Title','• one\n• two','a (http://x.test/a)']);
   assert.deepEqual(bubbles(''),[]);
+});
+
+test('prompts name the configured owner, defaulting to "the owner"',async t=>{
+  const f=await fixture(t,{ownerName:'Sample',memory:{prefetch:async()=>['likes tea'],extract:async()=>{}}});
+  f.post(f.webhook(1,'Hello'));await settle(f);
+  const prompt=f.db.prepare('SELECT prompt FROM runs').get().prompt;
+  assert.match(prompt,/NOT part of Sample's message/);assert.doesNotMatch(prompt,/the owner/);
+  assert.throws(()=>validateLumosConfig({...LUMOS_DEFAULTS,ownerName:''}),/ownerName/);
+  assert.throws(()=>validateLumosConfig({...LUMOS_DEFAULTS,ownerName:'a\nb'}),/ownerName/);
+  assert.equal(validateLumosConfig({...LUMOS_DEFAULTS}).ownerName,'the owner');
 });
 
 test('config validation and the relay allowlist rules',()=>{
@@ -233,17 +277,17 @@ test('a reply to a scheduled message sees what Lumos sent (live 2026-11-26: a fo
   f.db.prepare("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES('cmd-x','Started a new conversation.','sent',?)").run(firstAt+6);
   f.post(f.webhook(2,'Does that count the ones from last week?'));await settle(f);
   const run=f.db.prepare('SELECT prompt FROM runs WHERE id<>? ORDER BY id DESC').get(first);
-  assert.match(run.prompt,/^Does that count the ones from last week\?\n\n<messages-you-sent>\nMessages you \(Lumos\) sent Jesse outside this conversation[^]*NOT part of his message[^]*12 alerts this month  ignore\n<\/messages-you-sent>$/);
+  assert.match(run.prompt,/^Does that count the ones from last week\?\n\n<messages-you-sent>\nMessages you \(Lumos\) sent the owner outside this conversation[^]*NOT part of their message[^]*12 alerts this month  ignore\n<\/messages-you-sent>$/);
   assert.doesNotMatch(run.prompt,/Old check|Started a new conversation/);
   assert.equal((run.prompt.match(/<\/messages-you-sent>/g)||[]).length,1,'the fence cannot be closed early');
 });
 
 test('each turn gets remembered facts and the owner message is offered for learning after the reply',async t=>{
   const extracted=[];
-  const f=await fixture(t,{memory:{prefetch:async text=>text.includes('coffee')?['Jesse drinks oat-milk lattes']:[],extract:async m=>extracted.push(m)}});
+  const f=await fixture(t,{memory:{prefetch:async text=>text.includes('coffee')?['The owner drinks oat-milk lattes']:[],extract:async m=>extracted.push(m)}});
   f.post(f.webhook(1,'Order my usual coffee'));await settle(f);
   const run=f.db.prepare('SELECT * FROM runs').get();
-  assert.match(run.prompt,/^Order my usual coffee\n\n<remembered-facts>\nRemembered facts that may be relevant[^]*NOT part of Jesse's message[^]*- Jesse drinks oat-milk lattes\n<\/remembered-facts>$/);
+  assert.match(run.prompt,/^Order my usual coffee\n\n<remembered-facts>\nRemembered facts that may be relevant[^]*NOT part of the owner's message[^]*- The owner drinks oat-milk lattes\n<\/remembered-facts>$/);
   f.finishRun(run.id,'done','Ordered.');await settle(f);
   assert.deepEqual(extracted,[[{role:'user',content:'Order my usual coffee'}]]);
 });
@@ -287,7 +331,7 @@ test('iMessage /model, /resume and /help run without a model and respect the pla
   assert.equal(f.runs.length,2,'commands never start runs');
 });
 
-test('every third reply starts a quiet review: proposals go to a validator on a different model, nothing goes to Jesse',async t=>{
+test('every third reply starts a quiet review: proposals go to a validator on a different model, nothing goes to the owner',async t=>{
   const f=await fixture(t,{review:true});
   for(let n=1;n<=3;n++){f.post(f.webhook(n,'I always want metric units, turn '+n));await settle(f);
     const run=f.db.prepare('SELECT id FROM runs WHERE bot_id=7 ORDER BY id DESC').get();f.finishRun(run.id,'done','Noted '+n);await settle(f);}
@@ -301,7 +345,7 @@ test('every third reply starts a quiet review: proposals go to a validator on a 
   assert.equal(f.db.prepare('SELECT model FROM bots WHERE id=9').get().model,'terra','validator pinned to a different model than the Claude reviewer');
   f.db.prepare("UPDATE runs SET actual_model='gpt-5.6-terra' WHERE id=?").run(validator.id);f.finishRun(validator.id,'done','accepted');await settle(f);
   assert.equal(f.db.prepare('SELECT state FROM lumos_reviews').get().state,'done');
-  assert.equal(f.sent.length,3,'review sends nothing to Jesse');
+  assert.equal(f.sent.length,3,'review sends nothing to the owner');
 });
 
 test('service-manual requests and their follow-ups run on Claude Opus at medium effort; research-only requests do not',async t=>{
@@ -325,12 +369,12 @@ test('voice replies: refused clearly without a voice server; with one, audio is 
   f.post(f.webhook(1,'say hi out loud'));await settle(f);
   const run=f.db.prepare('SELECT id FROM runs').get();
   assert.match((await f.lumos.speak({id:7,tools:JSON.stringify(['openbubbles_operation'])},{text:'Hi'},run.id)).error,/No voice server/);
-  const voice=await listen((req,res)=>{let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{assert.equal(JSON.parse(raw).input,'Hi Jesse');res.writeHead(200,{'content-type':'audio/wav'});res.end(Buffer.from('RIFFfakewav'));});});
+  const voice=await listen((req,res)=>{let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{assert.equal(JSON.parse(raw).input,'Hi there');res.writeHead(200,{'content-type':'audio/wav'});res.end(Buffer.from('RIFFfakewav'));});});
   t.after(()=>voice.close());
   f.config.lumos.voice={url:voice.url+'/v1/audio/speech',model:'',voice:'',ffmpeg:'ffmpeg'};
   let ffmpegArgs;
   const spawnProcess=(cmd,args)=>{ffmpegArgs=args;fs.writeFileSync(args.at(-1),Buffer.from('fake m4a'));const c=new EventEmitter();setImmediate(()=>c.emit('close',0));return c;};
-  const result=await f.lumos.speak({id:7,tools:JSON.stringify(['openbubbles_operation'])},{text:'Hi Jesse'},run.id,{spawnProcess});
+  const result=await f.lumos.speak({id:7,tools:JSON.stringify(['openbubbles_operation'])},{text:'Hi there'},run.id,{spawnProcess});
   assert.equal(result.results[0].state,'submitted');
   assert.equal(f.attachments.length,1);assert.ok(f.attachments[0].type.startsWith("multipart/form-data; boundary="));assert.ok(f.attachments[0].hasFile,'the .m4a file part was sent');
   assert.ok(ffmpegArgs.includes('aac')&&ffmpegArgs.at(-1).endsWith('.m4a'));
@@ -354,7 +398,7 @@ test('handoffs: Lumos hands work to the Orchestrator, replies at once, and relay
   assert.equal(child.bot_id,22);assert.equal(child.thread,'bot:22');assert.equal(child.parent_run,null,'independent of the Lumos turn');
   assert.match(child.prompt,/Build the weather dashboard\.[\s\S]*Tracker is in the Lumos home\./);
   assert.ok(f.runs.includes(h.runId),'the Orchestrator run is queued');
-  // Lumos answers Jesse right away; the handoff stays open while the Orchestrator works.
+  // Lumos answers the owner right away; the handoff stays open while the Orchestrator works.
   f.finishRun(origin.id,'done','On it: the Orchestrator is building it.');await settle(f);
   assert.equal(f.sent.at(-1).message,'On it: the Orchestrator is building it.');
   f.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(h.runId);f.lumos.checkHandoffs();

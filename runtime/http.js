@@ -14,10 +14,11 @@ import { events, event } from './journal.js';
 import { redact, encodeRedacted } from '../redact.js';
 import {toolRequestSummary} from './tool-development-view.js';
 import {createTaskSubmission,orchestratorStatus} from './orchestrator.js';
+import {localKeyStatus,saveLocalKey,removeLocalKey} from './local-key.js';
 import {getLumos} from './lumos-registry.js';
 const lumosState=()=>{try{return getLumos()?.status?.()||null;}catch{return null;}};
 
-export function registerRuntimeRoutes({ route, body, json, reviewAuthority }) {
+export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAdmin, ownerRequest = () => false, authConfigured = () => false }) {
   const submitTask=createTaskSubmission({db,query:q,runTask:runBot,getTask:taskResult});
   const submission=orchestratorOnly=>async(req,res)=>{try{const result=submitTask(await body(req),{orchestratorOnly});return json(res,result.status,result.body);}catch(error){if(error.statusCode)return json(res,error.statusCode,{error:error.message,code:error.code});throw error;}};
   route('GET','/api/orchestrator',(req,res)=>{try{return json(res,200,orchestratorStatus(q('SELECT id,name,template,parent_bot_id,model,default_model,effort FROM bots ORDER BY id').all(),{lumos:lumosState()}));}catch(error){if(error.statusCode)return json(res,error.statusCode,{error:error.message,code:error.code});throw error;}});
@@ -38,7 +39,10 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority }) {
   });
   route('GET','/api/runtime/config',(req,res)=>{const c=config();delete c.mcpServers;json(res,200,c);});
   route('PUT','/api/runtime/config',async(req,res)=>{
-    const patch=await body(req);if(patch.lumos)throw new Error('Lumos settings are changed by Switch-LumosBackend.ps1 or nimbus.config.json, not this endpoint.');if(patch.mcpServers)throw new Error('Configure MCP definitions in the local configuration file; credentials are not returned through this endpoint.');
+    const patch=await body(req);
+    // Paid usage is the owner's decision: the local admin token (readable by agents) and an unauthenticated local caller cannot change billing.
+    if(patch&&Object.hasOwn(patch,'billing')&&!ownerRequest(req))return json(res,403,{error:authConfigured()?'Only the signed-in owner can change paid usage':'Configure sign-in before allowing paid usage'});
+    if(patch.lumos)throw new Error('Lumos settings are changed by Switch-LumosBackend.ps1 or nimbus.config.json, not this endpoint.');if(patch.mcpServers)throw new Error('Configure MCP definitions in the local configuration file; credentials are not returned through this endpoint.');
     try{const c=await updateRuntimeConfig(patch);approvePendingPermissions();delete c.mcpServers;broadcast('state_changed',{});json(res,200,c);}
     catch(error){const c=config();delete c.mcpServers;json(res,error.statusCode||500,{error:error.message,config:c});}
   });
@@ -73,6 +77,19 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority }) {
     broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode,error:s.error});
   });
   route('DELETE','/api/claude/token',async(req,res)=>{await setClaudeToken('');broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode});});
+  // Unsloth Studio API key: DPAPI-encrypted file, never returned. Changing it is for the signed-in owner only,
+  // so the local admin token (held by agents) cannot swap the key.
+  const keyFailure=(res,error)=>json(res,error.statusCode||500,{error:error.statusCode?error.message:'Could not update the Unsloth API key'});
+  route('GET','/api/local/key',async(req,res)=>json(res,200,await localKeyStatus()));
+  route('POST','/api/local/key',async(req,res)=>{
+    if(isAdmin?.(req))return json(res,403,{error:'Changing the Unsloth API key requires the signed-in owner, not local administration'});
+    const input=await body(req,4096);
+    try{const s=await saveLocalKey(input.key);broadcast('state_changed',{});json(res,200,s);}catch(error){keyFailure(res,error);}
+  });
+  route('DELETE','/api/local/key',async(req,res)=>{
+    if(isAdmin?.(req))return json(res,403,{error:'Changing the Unsloth API key requires the signed-in owner, not local administration'});
+    try{const s=await removeLocalKey();broadcast('state_changed',{});json(res,200,s);}catch(error){keyFailure(res,error);}
+  });
   let login=null;
   route('POST','/api/openai/login',async(req,res)=>{
     if(login)return json(res,409,{error:'A sign-in is already in progress'});
