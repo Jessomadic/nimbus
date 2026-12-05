@@ -1,6 +1,6 @@
 # Username, password and required passkey
 
-The owner is **Jessomadic**. The existing password remains unchanged. Named-owner mode requires both the username/password and a verified passkey; a correct password alone never issues an app session. The first passkey is created directly on the sign-in device after verifying the username/password. Once enrolled, a password alone cannot register another key.
+The owner signs in with the configured owner username (`NIMBUS_USERNAME`). The existing password remains unchanged. Named-owner mode offers two sign-in paths: the username/password plus a verified passkey, or a verified passkey alone (see [Passkey-only sign-in](#passkey-only-sign-in)). A correct password alone never issues an app session. The first passkey is created directly on the sign-in device after verifying the username/password. Once enrolled, a password alone cannot register another key.
 
 ## First enrollment
 
@@ -11,6 +11,14 @@ The device must perform user verification. Nimbus stores only the public credent
 Automatic first enrollment is allowed only while both the credential count and the durable owner credential version are zero. The first completed registration increments that version and invalidates other pending first-enrollment challenges. Losing keys or deleting database credential rows later does not reopen automatic enrollment.
 
 For later sign-ins, enter the username/password and choose **Continue**. Nimbus automatically opens the passkey verification prompt; a **Verify passkey** button remains available for retry. Passkeys are bound to this exact HTTPS origin and `nimbus.jessecopas.com` relying-party ID. A key registered here is not a localhost key; localhost login shows the canonical sign-in address.
+
+## Passkey-only sign-in
+
+The sign-in page also offers **Sign in with passkey**. It runs a discoverable-credential ceremony with user verification required, so the passkey provides possession and the device's biometric or PIN, with no username or password. It uses the same exact-origin gate, request budgets and eight-attempt lockout as the passkey step above, and produces the same session. The button appears only on the passkey origin and once a passkey is registered.
+
+This path is **on by default**. To turn it off (or back on), sign in with username, password and passkey, then within five minutes send `PUT /api/auth/passkey-only` with `{"enabled":false,"password":"<current password>"}` from that session; `GET /api/auth/passkey-only` returns `{enabled, default, passkeys}` with the effective value. The request is gated like adding or removing a passkey (fresh session, current password, same attempt budget) and is refused for the local administrator token and the generic settings API. A toggle in the interface will come in a later change. When it is off, the button is hidden and the passwordless routes return 403.
+
+Residual risk: because no password is checked, a **synced** passkey is only as strong as the passkey provider account that syncs it (iCloud Keychain, Google Password Manager or a password manager). Protect that account, prefer a device-bound or hardware key, or turn the setting off.
 
 ## Owner recovery
 

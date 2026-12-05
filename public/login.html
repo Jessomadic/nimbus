@@ -34,6 +34,10 @@ body { display: grid; place-items: center; min-height: 100dvh; padding: 16px; }
   <img src="/nimbus.webp" alt="Nimbus" width="200" height="200" style="align-self:center;width:200px;height:200px;border-radius:14px;image-rendering:pixelated">
   <div><h1>Sign in to Nimbus</h1><p class="hint-text" id="signin-help">Loading sign-in methods…</p></div>
   <div id="origin-notice" class="stack" hidden><p class="hint-text">Passkeys work at the Nimbus sign-in address. Open it to continue:</p><a class="linkish" id="origin-link" hidden></a></div>
+  <div id="passkeysignin" hidden class="stack">
+    <button class="btn dark big" type="button" id="passkey-signin">Sign in with passkey</button>
+    <div class="or">or sign in with your username and password</div>
+  </div>
   <div id="userbox" hidden class="stack">
     <label class="field">Username<input id="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
     <label class="field">Password<input id="upw" type="password" autocomplete="current-password"></label>
