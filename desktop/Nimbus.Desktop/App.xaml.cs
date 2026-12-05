@@ -8,7 +8,9 @@ namespace Nimbus.Desktop;
 
 public partial class App : Application
 {
-    public static readonly Uri Origin = new("http://127.0.0.1:8787/");
+    public const int Port = 8787;
+    /// <summary>Loopback address for health checks, supervision and the /api/events stream. Never used for the web UI sign-in.</summary>
+    public static readonly Uri LoopbackOrigin = WebOrigin.Loopback(Port);
     public static App Instance { get; private set; } = null!;
 
     private readonly SettingsStore _store = new(SettingsStore.DefaultPath);
@@ -28,7 +30,9 @@ public partial class App : Application
     internal ServerLayout? Layout { get; private set; }
     internal NimbusController? Controller { get; private set; }
     internal MainWindow? Window { get; private set; }
-    internal OriginPolicy Policy { get; } = new(Origin);
+    internal WebOrigin.Resolved Web { get; private set; } = new(WebOrigin.Loopback(Port), WebOrigin.Source.LoopbackFallback);
+    internal Uri WebUri => Web.Origin;
+    internal OriginPolicy Policy { get; private set; } = new(WebOrigin.Loopback(Port));
     public bool HasServerFolder => Layout is not null;
     internal string ExePath => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Nimbus.exe");
 
@@ -55,6 +59,7 @@ public partial class App : Application
 
         _interpreter = new LiveEventInterpreter(id => _bots.Name(id));
         AttachServer(ServerRootLocator.Find(Settings.ServerRoot, AppContext.BaseDirectory));
+        ResolveWebOrigin();
 
         Window = new MainWindow();
         Window.PrepareWindow(Settings);
@@ -101,19 +106,39 @@ public partial class App : Application
         if (Controller is not null) { Controller.StatusChanged -= OnStatus; Controller.StoppedUnexpectedly -= OnUnexpectedStop; }
         if (root is null) { Layout = null; Controller = null; return; }
         Layout = new ServerLayout(root);
-        Controller = new NimbusController(Layout, new HttpHealthProbe(Origin), _inspector, _runner);
+        Controller = new NimbusController(Layout, new HttpHealthProbe(LoopbackOrigin), _inspector, _runner);
         Controller.StatusChanged += OnStatus;
         Controller.StoppedUnexpectedly += OnUnexpectedStop;
-        var client = new LiveEventClient(Origin, Layout);
+        var client = new LiveEventClient(LoopbackOrigin, Layout);
         client.EventReceived += ev => OnLiveEvent(client, ev);
         var ct = _live.Token;
         _ = Task.Run(() => client.RunAsync(ct));
+    }
+
+    /// <summary>Re-reads the web origin (settings, then the server's .env, then loopback) and re-pins navigation to it.</summary>
+    internal void ResolveWebOrigin()
+    {
+        Web = WebOrigin.Resolve(Settings.WebOrigin, Layout?.Root, Port);
+        Policy = new OriginPolicy(Web.Origin);
+        Diag.Log($"Web origin: {Web.Origin.GetLeftPart(UriPartial.Authority)} (from {Web.From})");
+    }
+
+    /// <summary>Saves the settings value (blank = use .env) and reloads the web view at the new origin. False if the value is not acceptable.</summary>
+    internal bool SetWebOrigin(string? value)
+    {
+        var v = value?.Trim();
+        if (!string.IsNullOrEmpty(v) && !WebOrigin.TryNormalize(v, out _)) return false;
+        Settings.WebOrigin = string.IsNullOrEmpty(v) ? null : v; SaveSettings();
+        ResolveWebOrigin();
+        Window?.OnWebOriginChanged();
+        return true;
     }
 
     internal async Task ChangeServerRootAsync(string root)
     {
         Settings.ServerRoot = root; SaveSettings();
         AttachServer(root);
+        ResolveWebOrigin();
         Window?.OnServerFolderChanged();
         UpdateTray(Controller?.Status ?? new NimbusStatus(NimbusState.Unknown, null, null));
         await EnsureServerAsync(false);

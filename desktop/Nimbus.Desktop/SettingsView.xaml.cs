@@ -35,6 +35,13 @@ public sealed partial class SettingsView : UserControl
 
             FolderBox.Text = app.Layout?.Root ?? "(not found)";
             FolderNote.Text = app.Layout is null ? "No folder containing server.js was found. Choose one." : "Auto-detected from the folder containing server.js; stored in " + SettingsStore.DefaultPath;
+            OriginBox.Text = app.Settings.WebOrigin ?? "";
+            OriginNote.Text = app.Web.From switch
+            {
+                WebOrigin.Source.Settings => "Using the address above.",
+                WebOrigin.Source.EnvFile => $"Blank: using {WebOrigin.EnvKey} from the server's .env ({app.WebUri.GetLeftPart(UriPartial.Authority)}).",
+                _ => WebOrigin.MissingBanner + ". Until then the app shows the local address, where passkeys do not work.",
+            };
             SignInToggle.IsOn = StartupRegistration.IsEnabled();
             TrayToggle.IsOn = app.Settings.CloseToTray;
             ToastToggle.IsOn = app.Settings.Notifications;
@@ -62,12 +69,25 @@ public sealed partial class SettingsView : UserControl
     private async void OnStop(object s, RoutedEventArgs e) => await App.Instance.StopNimbusAsync();
     private void OnOpenData(object s, RoutedEventArgs e) { if (App.Instance.Layout is { } l) App.OpenPath(l.DataDir); }
     private void OnOpenLogs(object s, RoutedEventArgs e) => App.Instance.OpenLogs();
-    private void OnBrowser(object s, RoutedEventArgs e) => App.OpenExternal(App.Origin.ToString());
+    private void OnBrowser(object s, RoutedEventArgs e) => App.OpenExternal(App.Instance.WebUri.ToString());
 
     private void OnSignInToggled(object s, RoutedEventArgs e) { if (!_loading) App.Instance.SetStartAtSignIn(SignInToggle.IsOn); }
     private void OnTrayToggled(object s, RoutedEventArgs e) { if (_loading) return; App.Instance.Settings.CloseToTray = TrayToggle.IsOn; App.Instance.SaveSettings(); }
     private void OnToastToggled(object s, RoutedEventArgs e) { if (_loading) return; App.Instance.Settings.Notifications = ToastToggle.IsOn; App.Instance.SaveSettings(); }
     private void OnTestToast(object s, RoutedEventArgs e) => ToastResult.Text = App.Instance.SendTestToast();
+
+    private void OnSaveOrigin(object s, RoutedEventArgs e)
+    {
+        if (!App.Instance.SetWebOrigin(OriginBox.Text)) { OriginNote.Text = "Enter an https address such as https://nimbus.example.test (http is accepted only for localhost)."; return; }
+        Refresh();
+    }
+
+    private async void OnSignOut(object s, RoutedEventArgs e)
+    {
+        if (App.Instance.Window is not { } w) return;
+        var n = await w.SignOutAsync();
+        SignOutResult.Text = n > 0 ? $"Signed out ({n} cookie{(n == 1 ? "" : "s")} removed)." : "No session cookies were stored.";
+    }
 
     private async void OnChangeFolder(object s, RoutedEventArgs e)
     {

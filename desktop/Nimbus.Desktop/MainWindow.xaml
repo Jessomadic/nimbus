@@ -8,6 +8,7 @@
     <Grid x:Name="Root">
         <Grid.RowDefinitions>
             <RowDefinition Height="40" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -34,7 +35,14 @@
             </StackPanel>
         </Grid>
 
-        <Grid x:Name="Body" Grid.Row="1">
+        <InfoBar x:Name="OriginBanner" Grid.Row="1" Severity="Warning" IsOpen="False" IsClosable="False"
+                 Title="Passkey sign-in needs the public address" Message="Set your Nimbus public address in Desktop settings to sign in with a passkey">
+            <InfoBar.ActionButton>
+                <Button Content="Desktop settings" Click="OnSettingsClick" />
+            </InfoBar.ActionButton>
+        </InfoBar>
+
+        <Grid x:Name="Body" Grid.Row="2">
             <controls:WebView2 x:Name="Web" Visibility="Collapsed" />
 
             <!-- Starting / stopping -->

@@ -231,7 +231,6 @@ public sealed partial class MainWindow : Window
             {
                 Diag.Log($"WebView navigation completed: success={e.IsSuccess} status={e.WebErrorStatus} url={core.Source}");
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) _needsReload = true;
-                if (e.IsSuccess && Uri.TryCreate(core.Source, UriKind.Absolute, out var landed) && landed.AbsolutePath == "/login") _ = TryLocalSignInAsync();
             };
             _webReady = true;
             Diag.Log("WebView2 ready, runtime " + CoreWebView2Environment.GetAvailableBrowserVersionString());
@@ -245,17 +244,28 @@ public sealed partial class MainWindow : Window
     }
 
     private bool _needsReload, _navigatedOnce;
-    private DateTime _lastTicketAttempt = DateTime.MinValue;
-    private static readonly HttpClient TicketHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
 
-    /// <summary>On the login page, ask the server for a same-user local sign-in link (existing admin-token mechanism).</summary>
-    private async Task TryLocalSignInAsync()
+    /// <summary>Called after the web origin setting or server folder changes: reload at the newly resolved origin.</summary>
+    internal void OnWebOriginChanged()
     {
-        if (App.Instance.Layout is not { } layout || DateTime.UtcNow - _lastTicketAttempt < TimeSpan.FromSeconds(60)) return;
-        _lastTicketAttempt = DateTime.UtcNow;
-        var r = await LocalSignIn.RequestAsync(App.Origin, layout, TicketHttp, CancellationToken.None);
-        Diag.Log("Local sign-in: " + (r.Url is null ? r.Reason : "ticket issued, navigating"));
-        if (r.Url is not null) Web.CoreWebView2.Navigate(r.Url.ToString());
+        _navigatedOnce = false; _pendingThread = null;
+        Settings.Refresh();
+        UpdateOriginBanner();
+    }
+
+    private void UpdateOriginBanner() => OriginBanner.IsOpen = App.Instance.Web.IsFallback;
+
+    /// <summary>Deletes the web view's cookies for the web origin, so the next load shows the sign-in page.</summary>
+    internal async Task<int> SignOutAsync()
+    {
+        if (!_webReady) return 0;
+        var cm = Web.CoreWebView2.CookieManager;
+        var cookies = await cm.GetCookiesAsync(App.Instance.WebUri.ToString());
+        foreach (var c in cookies) cm.DeleteCookie(c);
+        Diag.Log($"Signed out of the app: removed {cookies.Count} cookie(s) for {App.Instance.WebUri.Host}");
+        _navigatedOnce = false;
+        UpdateBodyForState();
+        return cookies.Count;
     }
 
     private void NavigateIfNeeded()
@@ -271,14 +281,15 @@ public sealed partial class MainWindow : Window
         if (!_navigatedOnce || _needsReload)
         {
             _navigatedOnce = true; _needsReload = false;
-            core.Navigate(App.Origin.ToString());
+            core.Navigate(App.Instance.WebUri.ToString());
+            UpdateOriginBanner();
         }
     }
 
     internal void OpenThread(string thread)
     {
         _pendingThread = thread;
-        if (_webReady && _navigatedOnce && Web.CoreWebView2.Source.StartsWith(App.Origin.ToString().TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
+        if (_webReady && _navigatedOnce && Web.CoreWebView2.Source.StartsWith(App.Instance.WebUri.ToString().TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
             && App.Instance.Policy.ThreadUrl(thread) is not null && !_needsReload)
         {
             // Same origin already loaded: change the hash; app.js opens the thread on hashchange.
@@ -323,6 +334,8 @@ public sealed partial class MainWindow : Window
     private void OnPermission(CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs e)
     {
         // Native toasts replace web Notifications, so the page's own notification prompt is declined.
+        // Nothing else is intercepted: WebAuthn (Windows Hello, security keys, hybrid/phone) has no CoreWebView2 permission
+        // kind, so the default handling lets navigator.credentials reach the platform authenticator.
         if (e.PermissionKind == CoreWebView2PermissionKind.Notifications) e.State = CoreWebView2PermissionState.Deny;
     }
 
@@ -349,7 +362,7 @@ public sealed partial class MainWindow : Window
         if (Settings.Visibility == Visibility.Visible) HideSettings(); else ShowSettings();
     }
 
-    private void OnOpenInBrowser(object sender, RoutedEventArgs e) => App.OpenExternal(App.Origin.ToString());
+    private void OnOpenInBrowser(object sender, RoutedEventArgs e) => App.OpenExternal(App.Instance.WebUri.ToString());
     private async void OnStartClick(object sender, RoutedEventArgs e) => await App.Instance.StartNimbusAsync();
     private void OnOpenLogs(object sender, RoutedEventArgs e) => App.Instance.OpenLogs();
 

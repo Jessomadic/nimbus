@@ -46,14 +46,22 @@ download. Choose More info, then Run anyway. A locally built copy normally does 
   Windows notifications for approvals waiting, questions for you, failed or paused runs (the server's own message
   text) and an unexpected Nimbus stop. Clicking one opens the window at that thread. A setting turns them off.
   Notifications are skipped while the window is in the foreground.
-- **Sign-in.** The app first tries the server's existing local sign-in: `POST /api/admin/login-ticket` with the
-  `data\admin.token` header, then opens the returned single-use `/local-login` link. The server refuses that
-  when an owner username or accounts are configured ("Sign in with the account credentials and required factors"),
-  and then the normal login page is shown. A passkey bound to the public origin cannot be used at `127.0.0.1`;
-  the server change that would remove this limit is to let `adminAuth` callers use `/api/admin/login-ticket` in
-  owner mode (see `server.js`, the `login-ticket` route).
-- **Settings.** `%LOCALAPPDATA%\Nimbus\Desktop\settings.json` (server folder, close-to-tray, notifications,
-  window geometry). WebView data lives in `%LOCALAPPDATA%\Nimbus\Desktop\WebView2`; the app log is
+- **Sign-in (Windows Hello).** The web view loads Nimbus at its public HTTPS address, because passkeys are bound
+  to that origin and cannot be used at `127.0.0.1`. Sign in once with your passkey (Windows Hello); the session
+  cookie is kept in the app's own WebView2 profile. The address is the `webOrigin` value in `settings.json`
+  (editable under Desktop settings, Sign-in; for example `https://nimbus.example.test`), else `NIMBUS_PUBLIC_ORIGIN`
+  from the server folder's `.env` (only that key is read), else the app falls back to `http://127.0.0.1:8787/`
+  and shows "Set your Nimbus public address in Desktop settings to sign in with a passkey". Navigation is pinned
+  to that origin (https only for non-loopback hosts); other links open in the default browser. There is no
+  admin-token sign-in: the app never requests a local sign-in ticket. "Sign out of the app" in Desktop settings
+  deletes the web view's cookies for the web origin. Health checks, supervision and the notification stream
+  (`/api/events`) stay on `127.0.0.1:8787`.
+- **WebAuthn.** WebView2 needs no setting for passkeys: the installed Microsoft.Web.WebView2 1.0.3719.77 API
+  surface (its `Microsoft.Web.WebView2.Core.xml` and `WebView2.idl`) has no WebAuthn option or permission kind, and
+  the app only declines the Notifications permission, so `navigator.credentials` reaches Windows Hello, security
+  keys and phone (hybrid) sign-in.
+- **Settings.** `%LOCALAPPDATA%\Nimbus\Desktop\settings.json` (server folder, web origin, close-to-tray,
+  notifications, window geometry). WebView data lives in `%LOCALAPPDATA%\Nimbus\Desktop\WebView2`; the app log is
   `%LOCALAPPDATA%\Nimbus\Desktop\desktop.log`.
 - **Command line.** `--background` starts hidden in the tray; `--test-toast` raises a test notification;
   `--settings` opens Desktop settings; `--exit` asks a running copy to exit (Nimbus keeps running). Only one copy runs; a second launch focuses the first.
@@ -74,5 +82,5 @@ dotnet test desktop\Nimbus.Desktop.Tests
 ```
 
 They cover health parsing, the supervisor-lock and "no second supervisor" rules, stop-request handling, the start
-and stop flows, unexpected-stop detection, origin pinning, event-to-toast mapping and local sign-in parsing, all
+and stop flows, unexpected-stop detection, web-origin resolution, `.env` parsing, origin pinning and event-to-toast mapping, all
 against fakes and temporary folders. They never start or stop the real supervisor.

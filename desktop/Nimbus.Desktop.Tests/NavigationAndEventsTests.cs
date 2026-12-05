@@ -25,6 +25,87 @@ public class OriginPolicyTests
     public void ThreadUrlsAreValidated(string? thread, string? expected) => Assert.Equal(expected, Policy.ThreadUrl(thread)?.ToString());
 }
 
+public class PublicOriginPolicyTests
+{
+    private static readonly OriginPolicy Policy = new(new Uri("https://nimbus.example.test/"));
+
+    [Theory]
+    [InlineData("https://nimbus.example.test/")] [InlineData("https://nimbus.example.test/login")] [InlineData("https://NIMBUS.example.test/#bot:3")] [InlineData("about:blank")]
+    public void ResolvedOriginIsInternal(string url) => Assert.True(Policy.IsInternal(url));
+
+    [Theory]
+    [InlineData("http://nimbus.example.test/")] [InlineData("https://nimbus.example.test:8443/")] [InlineData("https://other.example.test/")]
+    [InlineData("https://nimbus.example.test.evil.example/")] [InlineData("https://nimbus.example.test@evil.example/")] [InlineData("http://127.0.0.1:8787/")]
+    public void OtherOriginsIncludingLoopbackAreExternal(string url) => Assert.False(Policy.IsInternal(url));
+
+    [Theory] [InlineData("bot:12", "https://nimbus.example.test/#bot:12")] [InlineData("room:3", "https://nimbus.example.test/#room:3")] [InlineData("bot:x", null)]
+    public void ToastUrlIsWebOriginHashThread(string thread, string? expected) => Assert.Equal(expected, Policy.ThreadUrl(thread)?.ToString());
+}
+
+public class WebOriginTests
+{
+    private sealed class TempDir : IDisposable
+    {
+        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nimbus-origin-" + Guid.NewGuid().ToString("N"));
+        public TempDir(string? env) { Directory.CreateDirectory(Path); if (env is not null) File.WriteAllText(System.IO.Path.Combine(Path, ".env"), env); }
+        public void Dispose() { try { Directory.Delete(Path, true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public void SettingsWinsOverEnv()
+    {
+        using var d = new TempDir("NIMBUS_PUBLIC_ORIGIN=https://env.example.test\n");
+        var r = WebOrigin.Resolve("https://settings.example.test/", d.Path, 8787);
+        Assert.Equal("https://settings.example.test/", r.Origin.ToString()); Assert.Equal(WebOrigin.Source.Settings, r.From);
+    }
+
+    [Fact]
+    public void EnvIsUsedWhenSettingsAreBlankOrInvalid()
+    {
+        using var d = new TempDir("PORT=1\nNIMBUS_PUBLIC_ORIGIN=\"https://env.example.test\"\n");
+        foreach (var bad in new string?[] { null, "", "  ", "http://nimbus.example.test", "not a url" })
+        {
+            var r = WebOrigin.Resolve(bad, d.Path, 8787);
+            Assert.Equal("https://env.example.test/", r.Origin.ToString()); Assert.Equal(WebOrigin.Source.EnvFile, r.From);
+        }
+    }
+
+    [Fact]
+    public void FallsBackToLoopbackWithBannerFlag()
+    {
+        using var d = new TempDir("SOMETHING=1\n");
+        var r = WebOrigin.Resolve(null, d.Path, 8787);
+        Assert.Equal("http://127.0.0.1:8787/", r.Origin.ToString()); Assert.True(r.IsFallback);
+        Assert.True(WebOrigin.Resolve(null, null, 8787).IsFallback);
+        Assert.True(WebOrigin.Resolve(null, Path.Combine(d.Path, "missing"), 8787).IsFallback);
+    }
+
+    [Fact]
+    public void EnvParsingReadsOnlyThePublicOriginKey()
+    {
+        using var d = new TempDir("ADMIN_SECRET=hunter2\n# NIMBUS_PUBLIC_ORIGIN=https://commented.example.test\nOTHER_NIMBUS_PUBLIC_ORIGIN=https://wrong.example.test\nexport NIMBUS_PUBLIC_ORIGIN='https://nimbus.example.test'  \nLAST=2\n");
+        Assert.Equal("https://nimbus.example.test", WebOrigin.ReadEnvOrigin(Path.Combine(d.Path, ".env")));
+        // A line for any other key never yields a value, even if it looks like an origin.
+        Assert.Null(WebOrigin.ParseEnvLine("ADMIN_SECRET=https://x.example.test", WebOrigin.EnvKey));
+        Assert.Null(WebOrigin.ParseEnvLine("# NIMBUS_PUBLIC_ORIGIN=https://x.example.test", WebOrigin.EnvKey));
+        Assert.Equal("https://x.example.test", WebOrigin.ParseEnvLine("NIMBUS_PUBLIC_ORIGIN=https://x.example.test # note", WebOrigin.EnvKey));
+    }
+
+    [Theory]
+    [InlineData("https://nimbus.example.test", "https://nimbus.example.test/")]
+    [InlineData("https://nimbus.example.test:8443/some/path?x=1", "https://nimbus.example.test:8443/")]
+    [InlineData("http://127.0.0.1:9000", "http://127.0.0.1:9000/")]
+    [InlineData("http://localhost:8787/", "http://localhost:8787/")]
+    public void AcceptedOriginsAreReducedToSchemeHostPort(string input, string expected)
+    {
+        Assert.True(WebOrigin.TryNormalize(input, out var o)); Assert.Equal(expected, o.ToString());
+    }
+
+    [Theory]
+    [InlineData("http://nimbus.example.test")] [InlineData("ftp://nimbus.example.test")] [InlineData("https://user:pw@nimbus.example.test")] [InlineData("nimbus.example.test")] [InlineData("")] [InlineData(null)]
+    public void NonHttpsRemoteOriginsAreRejected(string? input) => Assert.False(WebOrigin.TryNormalize(input, out _));
+}
+
 public class LiveEventTests
 {
     private static LiveEventInterpreter Make() => new(id => id == "3" ? "Claude Opus" : null);
@@ -96,13 +177,6 @@ public class LiveEventTests
 
 public class MiscTests
 {
-    private static readonly Uri Origin = new("http://127.0.0.1:8787/");
-
-    [Fact] public void TicketUrlOnTheOriginIsAccepted() => Assert.NotNull(LocalSignIn.ParseTicketUrl("{\"url\":\"http://127.0.0.1:8787/local-login?ticket=abc\"}", Origin));
-    [Theory]
-    [InlineData("{\"url\":\"http://evil.example/local-login?ticket=abc\"}")] [InlineData("{\"url\":\"http://127.0.0.1:8787/other\"}")] [InlineData("{\"error\":\"nope\"}")] [InlineData("junk")] [InlineData("")]
-    public void AnythingElseIsRejected(string body) => Assert.Null(LocalSignIn.ParseTicketUrl(body, Origin));
-
     [Fact]
     public void ServerRootLocatorPrefersTheConfiguredFolderThenWalksUp()
     {
@@ -144,4 +218,21 @@ public class MiscTests
     }
 
     private static int FreePort() { var t = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); t.Start(); var p = ((System.Net.IPEndPoint)t.LocalEndpoint).Port; t.Stop(); return p; }
+}
+
+public class WebOriginSettingsTests
+{
+    [Fact]
+    public void SettingsFileUsesTheWebOriginKey()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "nimbus-settings-" + Guid.NewGuid().ToString("N"), "settings.json");
+        try
+        {
+            var store = new SettingsStore(path);
+            store.Save(new AppSettings { WebOrigin = "https://nimbus.example.test" });
+            Assert.Contains("\"webOrigin\": \"https://nimbus.example.test\"", File.ReadAllText(path));
+            Assert.Equal("https://nimbus.example.test", store.Load().WebOrigin);
+        }
+        finally { try { Directory.Delete(Path.GetDirectoryName(path)!, true); } catch (IOException) { } }
+    }
 }

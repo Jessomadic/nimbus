@@ -5,6 +5,9 @@ namespace Nimbus.Desktop.Core;
 public sealed class AppSettings
 {
     public string? ServerRoot { get; set; }
+    /// <summary>Public https origin of Nimbus for the web UI (passkey sign-in); empty means read it from the server's .env.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("webOrigin")]
+    public string? WebOrigin { get; set; }
     public bool CloseToTray { get; set; } = true;
     public bool Notifications { get; set; } = true;
     public bool TrayHintShown { get; set; }

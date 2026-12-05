@@ -40,6 +40,24 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Text="Sign-in" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Nimbus public address (https)" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBox x:Name="OriginBox" PlaceholderText="https://nimbus.example.test" />
+                        <Button Grid.Column="1" Content="Save" Click="OnSaveOrigin" />
+                    </Grid>
+                    <TextBlock x:Name="OriginNote" Opacity="0.75" TextWrapping="Wrap" />
+                    <TextBlock Text="Sign in with a passkey (Windows Hello) at this address. The session is kept in this app's own profile, so you sign in once." Opacity="0.7" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Sign out of the app" Click="OnSignOut" />
+                        <TextBlock x:Name="SignOutResult" VerticalAlignment="Center" Opacity="0.75" TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="Behaviour" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0" />
             <Border Style="{StaticResource CardBorder}">
                 <StackPanel Spacing="10">
