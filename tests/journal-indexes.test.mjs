@@ -7,9 +7,9 @@ test('journal recovery lookups use indexes and migration preserves retained stat
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(`
-      CREATE TABLE runs(id INTEGER PRIMARY KEY,status TEXT,parent_run INTEGER,checkpoint TEXT);
+      CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,status TEXT,parent_run INTEGER,started_at INTEGER,checkpoint TEXT);
       CREATE TABLE tool_calls(id TEXT PRIMARY KEY,run_id INTEGER,name TEXT,state TEXT,args TEXT,result TEXT);
-      INSERT INTO runs VALUES(1206,'needs_review',1169,'retained checkpoint');
+      INSERT INTO runs VALUES(1206,22,'needs_review',1169,1796400000,'retained checkpoint');
       INSERT INTO tool_calls VALUES('held',1206,'git_diff','uncertain','exact arguments','exact error');
       INSERT INTO tool_calls VALUES('finished',1206,'read_file','done','retained arguments','retained result');
     `);
@@ -23,6 +23,7 @@ test('journal recovery lookups use indexes and migration preserves retained stat
       ["SELECT id FROM tool_calls WHERE run_id=1206 AND name='project_recovery' AND state='running'",'tool_calls_run_state'],
       ["SELECT id,status FROM runs WHERE status IN ('queued','running','waiting_input') ORDER BY id LIMIT 100",'runs_status_id'],
       ['SELECT id FROM runs WHERE parent_run=1169','runs_parent_id'],
+      ['SELECT bot_id, COUNT(*) FROM runs WHERE started_at >= 1796300000 GROUP BY bot_id','runs_started_bot'],
     ];
     for(const [sql,index] of checks) {
       const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all().map(row=>row.detail).join('\n');
