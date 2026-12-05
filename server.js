@@ -44,6 +44,7 @@ import { events as taskEvents, event as taskEvent } from './runtime/journal.js';
 import { registerRuntimeRoutes } from './runtime/http.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
+import {listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
 import {resolveOrchestrator} from './runtime/orchestrator.js';
 import {directLocal,secureRequest,requestIp,sameOriginRequest} from './runtime/network.js';
 import {SessionStore,LoginThrottle} from './runtime/auth.js';
@@ -135,7 +136,7 @@ function state(req) {
   for (const b of bots) b.plugins = botPlugins[b.id] || [];
   const installed = q('SELECT id FROM plugins').all().map((r) => r.id);
   const sideOrder = JSON.parse(getSetting('side_order') || 'null'); // custom sidebar order, or null = most recent first
-  return { sideOrder, sidebarLayout:readSidebarLayout(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+  return { sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
 
 function postToThread(thread, text, files = [], mode='context') {
@@ -414,6 +415,7 @@ route('POST', '/api/bots', async (req, res) => {
   const fields=cleanBot(b,{owner:ownerRequest(req)});if(!Object.hasOwn(fields,'display_group'))fields.display_group=defaultDisplayGroup(fields.template);if(!Object.hasOwn(fields,'parent_bot_id')&&fields.template!=='orchestrator')fields.parent_bot_id=coordinatorParent();validateCoordinatorFields(null,fields);if(Object.hasOwn(fields,'parent_bot_id'))validateParentLink(null,fields.parent_bot_id,q('SELECT id,parent_bot_id FROM bots').all());
   const defaults = JSON.stringify(['shell(git push*)', 'shell(*Remove-Item*)', 'shell(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*','automation_schedule(enable)']);
   const r = q('INSERT INTO bots (name, approval_rules, tools,display_group) VALUES (?,?,?,?)').run(b.name.trim(), defaults,JSON.stringify(coreTools.map(t=>t.function.name).filter(n=>n!=='worker_result')),fields.display_group);
+  if(Object.hasOwn(b,'project_id')&&b.project_id!=null&&b.project_id!==''){const saved=saveBot(r.lastInsertRowid,fields);setBotProject(saved.id,b.project_id);return json(res,200,parseBot(q('SELECT * FROM bots WHERE id=?').get(saved.id)));}
   json(res, 200, saveBot(r.lastInsertRowid, fields));
 });
 route('PATCH', '/api/bots/:id', async (req, res, p) => {
@@ -424,7 +426,10 @@ route('PATCH', '/api/bots/:id', async (req, res, p) => {
     if(!current)return json(res,404,{error:'Worker not found'});
     if(current.parent_bot_id!==expected)return json(res,409,{error:'Worker parent changed; refresh the roster before applying this assignment'});
   }
-  return json(res,200,saveBot(Number(p.id),cleanBot(input,{owner:ownerRequest(req)})));
+  const fields=cleanBot(input,{owner:ownerRequest(req)});assertLeadChangeAllowed(p.id,fields);
+  if(Object.hasOwn(input,'project_id')){setBotProject(p.id,input.project_id);broadcast('state_changed',{});}
+  const saved=saveBot(Number(p.id),fields);
+  return json(res,200,Object.hasOwn(input,'project_id')?parseBot(q('SELECT * FROM bots WHERE id=?').get(saved.id)):saved);
 });
 route('GET', '/api/bots/:id/waterfall', async (req, res, p) => {
   const row = q('SELECT * FROM bots WHERE id=?').get(Number(p.id));
@@ -433,6 +438,7 @@ route('GET', '/api/bots/:id/waterfall', async (req, res, p) => {
   json(res, 200, { custom, effective, status: status.map(({ tier, available, reason }) => ({ tier, available, reason })) });
 });
 route('DELETE', '/api/bots/:id', (req, res, p) => {
+  assertNotProjectLead(p.id);
   const coordinator=q("SELECT id FROM bots WHERE id=? AND template='orchestrator'").get(Number(p.id));
   if(coordinator&&q('SELECT id FROM bots WHERE parent_bot_id=? LIMIT 1').get(coordinator.id))return json(res,409,{error:'Reassign this coordinator’s team before deleting it'});
   q('UPDATE bots SET parent_bot_id=NULL WHERE parent_bot_id=?').run(p.id);
@@ -442,6 +448,20 @@ route('DELETE', '/api/bots/:id', (req, res, p) => {
   broadcast('state_changed', {});
   json(res, 200, { ok: true });
 });
+// ---------- agent projects (owner-facing folders; see runtime/projects.js) ----------
+route('POST','/api/projects',async(req,res)=>{
+  const input=await body(req);
+  const project=createProject(input,{createOrchestrator:(name,parentId)=>{
+    const t=TEMPLATES.find(x=>x.id==='orchestrator');if(!t)throw Object.assign(new Error('Orchestrator profile unavailable'),{statusCode:500});
+    validateCoordinatorFields(null,{template:t.id,parent_bot_id:parentId});
+    const id=insertTemplateBot(t,parentId);q('UPDATE bots SET name=? WHERE id=?').run(name,id);return id;
+  }});
+  broadcast('state_changed',{});json(res,200,project);
+});
+route('PATCH','/api/projects/:id',async(req,res,p)=>{const project=updateProject(p.id,await body(req));broadcast('state_changed',{});json(res,200,project);});
+route('POST','/api/projects/:id/members',async(req,res,p)=>{const project=addMembers(p.id,(await body(req)).bot_ids);broadcast('state_changed',{});json(res,200,project);});
+route('DELETE','/api/projects/:id/members/:botId',(req,res,p)=>{const project=removeMember(p.id,p.botId);broadcast('state_changed',{});json(res,200,project);});
+route('DELETE','/api/projects/:id',async(req,res,p)=>{const input=await body(req),result=deleteProject(p.id,{deleteOrchestrator:input.delete_orchestrator===undefined?false:input.delete_orchestrator});broadcast('state_changed',{});json(res,200,result);});
 // ---------- bot computers ----------
 const viewerUrl = (port) => { const u = new URL(agentConfig().url); return `http://${u.hostname}:${port}/`; };
 route('GET', '/api/bots/:id/files', (req,res,p) => {
@@ -485,15 +505,10 @@ route('GET', '/api/marketplace', (req,res) => {
   json(res,200,{templates:TEMPLATES.map(t=>({...t,display_group:defaultDisplayGroup(t.id),added:added.has(t.id)})),
     plugins:PLUGINS.map(p=>({...publicPlugin(p),installed:p.kind==='builtin'||installed.has(p.id)})),connectors:[]});
 });
-route('POST', '/api/templates/:id/add', async (req, res, p) => {
-  const t = TEMPLATES.find((x) => x.id === p.id);
-  if (!t) return json(res, 404, { error: 'not found' });
-  const input=await body(req),specified=Object.hasOwn(input,'parent_bot_id')?cleanBot({parent_bot_id:input.parent_bot_id}).parent_bot_id:undefined;
-  const parent=specified!==undefined?{id:specified}:t.parent_profile==='orchestrator'?{id:coordinatorParent()}:t.parent_profile?q('SELECT id FROM bots WHERE template=? ORDER BY id LIMIT 1').get(t.parent_profile):null;
-  validateParentLink(null,parent?.id??null,q('SELECT id,parent_bot_id FROM bots').all());
-  validateCoordinatorFields(null,{template:t.id,parent_bot_id:parent?.id||null});
+// Shared by the marketplace add route and project creation (a new Project Orchestrator).
+function insertTemplateBot(t, parentId) {
   const r = q('INSERT INTO bots (name, role, instructions, color, effort, shape, template, approval_rules, model, default_model, tools,parent_bot_id,display_group) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(t.name, t.role, t.instructions, t.color, t.effort, t.shape, t.id, JSON.stringify(t.approval_rules),t.model||'auto',t.default_model||'',JSON.stringify(t.tools),parent?.id||null,defaultDisplayGroup(t.id));
+    .run(t.name, t.role, t.instructions, t.color, t.effort, t.shape, t.id, JSON.stringify(t.approval_rules),t.model||'auto',t.default_model||'',JSON.stringify(t.tools),parentId,defaultDisplayGroup(t.id));
   const id = Number(r.lastInsertRowid);
   for (const rt of t.routines || []) q('INSERT INTO routines (bot_id, cron, prompt) VALUES (?,?,?)').run(id, rt.cron, rt.prompt);
   const installed = new Set(q('SELECT id FROM plugins').all().map((x) => x.id));
@@ -501,6 +516,16 @@ route('POST', '/api/templates/:id/add', async (req, res, p) => {
     const pl = PLUGINS.find((x) => x.id === pid);
     if (pl && (pl.kind === 'builtin' || installed.has(pid))) q('INSERT OR IGNORE INTO bot_plugins VALUES (?,?)').run(id, pid);
   }
+  return id;
+}
+route('POST', '/api/templates/:id/add', async (req, res, p) => {
+  const t = TEMPLATES.find((x) => x.id === p.id);
+  if (!t) return json(res, 404, { error: 'not found' });
+  const input=await body(req),specified=Object.hasOwn(input,'parent_bot_id')?cleanBot({parent_bot_id:input.parent_bot_id}).parent_bot_id:undefined;
+  const parent=specified!==undefined?{id:specified}:t.parent_profile==='orchestrator'?{id:coordinatorParent()}:t.parent_profile?q('SELECT id FROM bots WHERE template=? ORDER BY id LIMIT 1').get(t.parent_profile):null;
+  validateParentLink(null,parent?.id??null,q('SELECT id,parent_bot_id FROM bots').all());
+  validateCoordinatorFields(null,{template:t.id,parent_bot_id:parent?.id||null});
+  const id=insertTemplateBot(t,parent?.id||null);
   json(res, 200, saveBot(id, {}));
 });
 route('POST', '/api/plugins/:id', async (req, res, p) => {

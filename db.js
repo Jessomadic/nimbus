@@ -105,8 +105,22 @@ export function writeBotBrief(bot) {
   if (!fs.existsSync(mem)) fs.writeFileSync(mem, `# What ${bot.name} has learned\n\n`);
   const team=q('SELECT id,name,role,parent_bot_id FROM bots WHERE id != ? ORDER BY id').all(bot.id);
   let sharedFacts='';try{sharedFacts=fs.readFileSync(path.join(DATA_DIR,'shared','HOMELAB.md'),'utf8').trim();}catch{}
-  fs.writeFileSync(path.join(dir,'AGENTS.md'),buildWorkerBrief({bot,team,sharedFacts,workspace:dir,permissionMode:config().workers.permissionMode}));
+  fs.writeFileSync(path.join(dir,'AGENTS.md'),buildWorkerBrief({bot,team,sharedFacts,workspace:dir,permissionMode:config().workers.permissionMode})+projectBriefSection(bot.id));
   return dir;
+}
+// The owner's project folder this agent belongs to, appended to its standing brief.
+// The working folder is informational and grants no file access.
+function projectBriefSection(botId){
+  let row;try{row=q('SELECT p.id,p.name,p.brief,p.working_dir,p.orchestrator_bot_id FROM bots b JOIN agent_projects p ON p.id=b.project_id WHERE b.id=?').get(botId);}catch{return '';}
+  if(!row)return '';
+  const members=q('SELECT id,name,role FROM bots WHERE project_id=? ORDER BY id').all(row.id),lead=members.find(m=>m.id===row.orchestrator_bot_id);
+  const isLead=row.orchestrator_bot_id===botId,list=members.filter(m=>m.id!==botId).map(m=>`- ${m.name} (id ${m.id})${m.role?': '+m.role:''}${m.id===row.orchestrator_bot_id?' [Project Orchestrator]':''}`).join('\n')||'- (no other members yet)';
+  return `\n## Project: ${row.name}\n\n`
+    +(row.brief?`Project brief:\n${row.brief}\n\n`:'')
+    +(row.working_dir?`Project working folder: ${row.working_dir}\nThis is the folder the project is about. It does not widen your file access or tool permissions.\n\n`:'')
+    +(isLead?`You are the Project Orchestrator for ${row.name}. You coordinate this project's members, and the owner talks to you about this project. Delegate to the members below and report back; the main Orchestrator can still hand you work.\n\n`
+      :`Project Orchestrator: ${lead?`${lead.name} (id ${lead.id})`:'(none)'}. Report project work to it.\n\n`)
+    +`Project members${isLead?'':' (besides you)'}:\n${list}\n`;
 }
 
 // Server settings edited in the app (Settings → Server). Values here override the matching env vars.
@@ -141,6 +155,12 @@ if(!q('PRAGMA table_info(bots)').all().some(column=>column.name==='display_group
     db.exec('RELEASE add_display_group');
   }catch(error){db.exec('ROLLBACK TO add_display_group');db.exec('RELEASE add_display_group');throw error;}
 }
+// Owner-facing project folders for agents. Unrelated to the project_* task-recovery tables.
+db.exec(`CREATE TABLE IF NOT EXISTS agent_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', working_dir TEXT,
+  orchestrator_bot_id INTEGER, color TEXT, sort INTEGER, archived_at INTEGER, created_at INTEGER NOT NULL
+)`);
+addColumns('bots', [['project_id', 'INTEGER']]);
 addColumns('runs', [['requested_model', 'TEXT'], ['actual_model', 'TEXT'], ['route_reason', 'TEXT'], ['fallback_reason', 'TEXT'],
   ['backend', 'TEXT'], ['input_tokens', 'INTEGER DEFAULT 0'], ['output_tokens', 'INTEGER DEFAULT 0'], ['checkpoint', 'TEXT'],
   ['last_error', 'TEXT'], ['source', "TEXT DEFAULT 'user'"], ['quiet', 'INTEGER DEFAULT 0'], ['depth', 'INTEGER DEFAULT 0']]);
