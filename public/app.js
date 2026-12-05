@@ -52,6 +52,7 @@ let runtimeUI;
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'content-type': 'application/json' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   if (res.status === 401) { location.href = '/login'; throw new Error('Logged out'); }
+  opts.meta?.(res);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status });
   return data;
@@ -572,8 +573,10 @@ async function refreshThreadMessages(key) {
   const seq = ++threadLoadSeq;
   // Only live replacements/additions since this fetch may override server history.
   const before = new Map(S.messages.map(m => [m.id, m]));
-  const rows = await api('/api/threads/' + encodeURIComponent(key) + '/messages');
+  let loadedAt = null;
+  const rows = await api('/api/threads/' + encodeURIComponent(key) + '/messages', { meta: res => { loadedAt = res.headers.get('x-nimbus-seq'); } });
   if (seq !== threadLoadSeq || threadKey() !== key) return;
+  S.threadSeq = loadedAt;
   const merged = new Map(rows.map(m => [m.id, m]));
   for (const m of S.messages) if (before.get(m.id) !== m) merged.set(m.id, m);
   const th = $('#thread'), previousTop = th?.scrollTop || 0;
@@ -585,6 +588,9 @@ async function refreshThreadMessages(key) {
     if (followLatest) threadScroll.bottom();
     else th.scrollTop = previousTop;
   }
+  // A load answered before the live stream opened can miss what was posted in between.
+  // Only within one server run: after a restart the next hello decides.
+  if (S.helloSeq && S.threadSeq && S.helloSeq.split(':')[0] === S.threadSeq.split(':')[0] && missedEvents(S.threadSeq, S.helloSeq)) refreshThreadMessages(key).catch(e => toast(e.message));
 }
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(200, ta.scrollHeight) + 'px'; }
 
@@ -871,9 +877,20 @@ function traceStats(t) {
   return bits.length ? ' · ' + bits.join(' · ') : '';
 }
 
+// Trace labels only need which agent ran each task. Lookups asked for while rendering one
+// conversation go out together as one request instead of one request per task.
+let ownerBatch=null;
+function runOwner(id){
+  if(!ownerBatch||ownerBatch.ids.size>=200){
+    const batch=ownerBatch={ids:new Set()};
+    batch.done=new Promise(resolve=>setTimeout(resolve,0)).then(()=>{if(ownerBatch===batch)ownerBatch=null;return api('/api/run-owners?ids='+[...batch.ids].join(','));});
+  }
+  ownerBatch.ids.add(Number(id));
+  return ownerBatch.done.then(owners=>{if(!(id in owners))throw new Error('Task not found');return {bot_id:owners[id]};});
+}
 const traceWorkerLabel=createTraceWorkerLabels({
   worker:identity=>S.data?.bots.find(worker=>String(worker.id)===String(identity)||worker.name===String(identity)),
-  loadRun:id=>api(`/api/runs/${id}`),loadTools:async id=>(await api(`/api/runs/${id}/events`)).tools,
+  loadRun:runOwner,loadTools:async id=>(await api(`/api/runs/${id}/events`)).tools,
   changed:()=>{
     for(const span of document.querySelectorAll('[data-trace-worker]')){
       const message=S.messages.find(message=>String(message.id)===span.dataset.traceWorker);
@@ -964,12 +981,22 @@ async function openThread(key) {
   await refreshThreadMessages(key);
 }
 
-let stateSeq = 0;
-async function refreshState() {
-  // Overlapping refreshes can finish out of order; only the newest one wins.
-  const seq = ++stateSeq;
+// One state request at a time. A refresh asked for while one is in flight may follow a change
+// that request predates, so exactly one more runs after it, shared by everyone who asked meanwhile.
+let stateRun = null, stateNext = null;
+function refreshState() {
+  if (!stateRun) return stateRun = loadState().finally(() => { stateRun = null; });
+  return stateNext ||= stateRun.catch(() => {}).then(() => { stateNext = null; return refreshState(); });
+}
+// Event numbers look like "<server run>:<count>". A snapshot is out of date when the server
+// restarted since, or when an event was sent after it was built.
+function missedEvents(snapshot, now) {
+  if (!snapshot || !now) return true;
+  const [a, n] = String(snapshot).split(':'), [b, m] = String(now).split(':');
+  return a !== b || Number(m) > Number(n);
+}
+async function loadState() {
   const data = await api('/api/state');
-  if (seq !== stateSeq) return;
   S.data = data;
   const focused = document.activeElement?.id === 'side-search';
   renderSide(); renderAside();
@@ -1019,8 +1046,16 @@ function connect() {
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
-  es.onerror = () => { connectionStatus(navigator.onLine?'Reconnecting…':'Offline — instructions stay on this device');fetch('/api/state').then((r) => { if (r.status === 401) location.href = '/login'; }).catch(() => {}); };
-  es.onopen = () => { connectionStatus('Live · connected');refreshState(); if (S.current) refreshThreadMessages(threadKey()).catch(e => toast(e.message)); };
+  es.onerror = () => { connectionStatus(navigator.onLine?'Reconnecting…':'Offline — instructions stay on this device');fetch('/api/session').then((r) => { if (r.status === 401) location.href = '/login'; }).catch(() => {}); };
+  es.onopen = () => connectionStatus('Live · connected');
+  // The server says hello with its current event number as the stream opens. Reload only what
+  // changed while the page had no stream: on a quiet workspace a page load or reconnect costs nothing more.
+  es.addEventListener('hello', (e) => {
+    const { seq } = JSON.parse(e.data);
+    S.helloSeq = seq;
+    if (missedEvents(S.data?.event_seq, seq)) refreshState().catch(() => {});
+    if (S.current && !S.loadingThread && missedEvents(S.threadSeq, seq)) refreshThreadMessages(threadKey()).catch(e => toast(e.message));
+  });
 }
 window.addEventListener('offline',()=>connectionStatus('Offline — instructions stay on this device'));
 window.addEventListener('online',()=>{connectionStatus('Reconnecting…');connect();});

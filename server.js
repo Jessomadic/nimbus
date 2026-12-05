@@ -14,7 +14,7 @@ import {normalizeSidebarLayout,moveSidebarGroup,normalizeSidebarOrder,moveSideba
 import https from 'node:https';
 import os from 'node:os';
 import { redact, encodeRedacted } from './redact.js';
-import { addClient, broadcast, revokeClients, revalidateClients } from './events.js';
+import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, helloLine } from './events.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
 import { config, saveConfig, ROOT } from './runtime/config.js';
@@ -141,7 +141,7 @@ function state(req) {
   for (const b of bots) b.plugins = botPlugins[b.id] || [];
   const installed = q('SELECT id FROM plugins').all().map((r) => r.id);
   const sideOrder = JSON.parse(getSetting('side_order') || 'null'); // custom sidebar order, or null = most recent first
-  return { sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+  return { event_seq: eventSequence(), sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
 
 function postToThread(thread, text, files = [], mode='context') {
@@ -270,10 +270,12 @@ route('POST','/api/admin/login-ticket',(req,res)=>{if(!adminAuth(req))return jso
 route('GET','/local-login',(req,res,p,url)=>{if(!directLocal(req))return json(res,403,{error:'This sign-in method is local to the Nimbus PC'});const ticket=url.searchParams.get('ticket'),until=localTickets.get(ticket);localTickets.delete(ticket);if(!until||until<Date.now())return json(res,403,{error:'Local sign-in link expired'});res.writeHead(302,{'set-cookie':newSessionCookie(req),location:'/', 'cache-control':'no-store','referrer-policy':'no-referrer'});res.end();});
 
 route('GET', '/api/state', (req, res) => json(res, 200, state(req)));
+// A cheap signed-in check for a page whose live stream dropped (401 when signed out).
+route('GET', '/api/session', (req, res) => json(res, 200, { ok: true }));
 
 route('GET', '/api/events', (req, res) => {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-  res.write('retry: 3000\n\n');
+  res.write('retry: 3000\n\n' + helloLine());
   const sessionToken=cookieToken(req);
   addClient(res,{sessionToken,authorized:()=>adminAuth(req)||(!AUTH_ON&&directLocal(req))||Boolean(sessions.authenticate(sessionToken,{touch:false}))});
 });
@@ -281,6 +283,7 @@ route('GET', '/api/events', (req, res) => {
 route('GET', '/api/threads/:thread/messages', (req, res, p, url) => {
   const before = Number(url.searchParams.get('before') || 1e15);
   const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(decodeURIComponent(p.thread), before).reverse();
+  res.setHeader('x-nimbus-seq', String(eventSequence()));
   json(res, 200, rows);
 });
 
