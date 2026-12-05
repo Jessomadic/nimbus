@@ -52,7 +52,7 @@ async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'content-type': 'application/json' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   if (res.status === 401) { location.href = '/login'; throw new Error('Logged out'); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Request failed');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status });
   return data;
 }
 function toast(text) {
@@ -497,7 +497,7 @@ function renderMain() {
         <img class="logo-art" src="/nimbus.webp" alt="Nimbus" width="160" height="160">
         <h2>${none ? 'Build your team' : 'Pick a bot to talk to'}</h2>
         <p>${none ? 'Workers share local inference and use your OpenAI subscription when the task needs it. Each has its own workspace and browser group.' : 'Hand off a task. You’ll see each step, and it’ll check with you before sending, paying, deleting or merging.'}</p>
-        ${!none ? `<div class="row"><button class="btn primary" data-act="menu">${ICON.menu} Open conversations</button><button class="btn" data-act="team">${ICON.grid} Team activity</button></div>` : ''}
+        ${!none ? `<div class="row"><button class="btn primary" data-act="menu">${ICON.menu} Open conversations</button></div>` : ''}
         ${none ? `<div class="row"><button class="btn primary" data-act="market">${ICON.grid} Browse Marketplace</button><button class="btn" data-act="new-bot">${ICON.plus} New bot</button></div>` : ''}
       </div></div>`;
     return;
@@ -511,10 +511,11 @@ function renderMain() {
   main.innerHTML = `
     <header class="head">
       <button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-      <button class="title" data-act="${isBot ? 'edit-bot' : 'edit-room'}">
+      <button class="title" data-act="${isBot ? 'edit-bot' : 'edit-room'}" title="${isBot ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name : r.name)}: ${isBot ? 'agent settings' : 'chat settings'}">
         ${isBot ? avatar(b, 24) : roomAvatar(r, 24)}
         <b>${esc(isBot ? b.name : r.name)}</b>
         ${isBot && b.status.state !== 'idle' ? `<span class="status ${b.status.state}">${esc(b.status.label)}</span>` : ''}
+        <span class="title-chevron" aria-hidden="true">${ICON.chevron}</span>
       </button>
       <div class="actions">
         ${isBot ? `
@@ -525,9 +526,8 @@ function renderMain() {
           ${b.computer && S.data.computers ? `<button class="icon-btn" data-act="computer" title="${esc(b.name)}’s computer" aria-label="Computer">${ICON.monitor}</button>` : ''}
           <button class="icon-btn" data-act="plugins" title="Plugins" aria-label="Plugins">${ICON.plug}${b.plugins.length ? `<i class="count">${b.plugins.length}</i>` : ''}</button>
           <button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>
-          <button class="icon-btn" data-act="reset" title="New chat (memory is kept)" aria-label="New chat">${ICON.compose}</button>
-          <button class="icon-btn" data-act="edit-bot" title="Settings" aria-label="Settings">${ICON.gear}</button>`
-        : `<button class="icon-btn" data-act="edit-room" title="Settings" aria-label="Settings">${ICON.gear}</button>`}
+          <button class="icon-btn" data-act="reset" title="New chat (memory is kept)" aria-label="New chat">${ICON.compose}</button>`
+        : ''}
         <button class="icon-btn" data-act="panel" title="Activity" aria-label="Activity">${ICON.bell}${pending ? `<i class="count hot">${pending}</i>` : ''}</button>
       </div>
     </header>
@@ -536,7 +536,6 @@ function renderMain() {
       <div class="composer-context"><label>Send as <select id="message-mode" aria-label="Message mode"><option value="context">Add context</option><option value="task">New task</option></select></label><span id="context-hint">While a task runs, context joins it at the next model step.</span></div>
       <div class="attach-list" id="attach-list"></div>
       <form id="composer">
-        <button type="button" class="plus" data-act="${isBot ? 'plugins' : 'edit-room'}" aria-label="${isBot ? 'Plugins' : 'Chat settings'}">${ICON.plus}</button>
         <button type="button" class="plus" data-act="attach" aria-label="Attach files">${ICON.clip}</button>
         <button type="button" class="plus mic" data-act="dictate" aria-label="Dictate" title="Dictate (tap to start, tap to stop)">${ICON.mic}</button>
         <input type="file" id="file-pick" multiple hidden>
@@ -663,21 +662,33 @@ document.addEventListener('contextmenu', (e) => {
 });
 
 // ---------- slash commands in the message box ----------
+// Mirrors SLASH_COMMANDS in runtime/slash.js, plus /compact (server) and /new (handled in this page).
 const SLASH = [['/new', 'Start a fresh chat with this bot (memory is kept)'],['/compact','Compress context and archive full history; keep instructions and memory'],
   ['/help','List the local commands'],['/model','Show or set the model (auto, local, OpenAI or Claude tier)'],['/effort','Show or set reasoning effort'],
+  ['/waterfall','Show or set this agent’s model fallback order'],
   ['/providers','Evidence-ranked models for this role, best first'],['/usage','OpenAI and Claude subscription status'],['/context','What is using this chat’s context'],
   ['/stop','Stop the running task in this chat'],['/rename','Rename this worker']];
+const TIER_NAME = { 'claude-haiku': 'Claude Haiku', 'claude-sonnet': 'Claude Sonnet', 'claude-opus': 'Claude Opus', 'claude-fable': 'Claude Fable', luna: 'GPT Luna', terra: 'GPT Terra', sol: 'GPT Sol', astra: 'GPT Astra', local: 'Unsloth', auto: 'Auto' };
+// The live value shown beside commands that read a setting.
+function slashCurrent(c) {
+  const b = S.current?.type === 'bot' ? bot(S.current.id) : null;
+  if (!b) return '';
+  if (c === '/effort') return EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium';
+  if (c === '/model') return TIER_NAME[b.model || 'auto'] || b.model;
+  if (c === '/waterfall') return Array.isArray(b.model_waterfall) && b.model_waterfall.length ? b.model_waterfall.map((t) => TIER_NAME[t] || t).join(' → ') : 'default order';
+  return '';
+}
 function slashHint(v) {
   let box = $('#slash-hint');
   const show = S.current?.type === 'bot' && /^\/\w*$/.test(v);
   const items = show ? SLASH.filter(([c]) => c.startsWith(v.toLowerCase())) : [];
   if (!items.length) return box?.remove();
   if (!box) { box = document.createElement('div'); box.id = 'slash-hint'; box.className = 'slash-hint'; $('.composer').prepend(box); }
-  box.innerHTML = items.map(([c, d]) => `<button type="button" data-slash="${c}"><b>${c}</b><span>${d}</span></button>`).join('');
+  box.innerHTML = items.map(([c, d]) => { const cur = slashCurrent(c); return `<button type="button" data-slash="${c}"><b>${c}</b><span>${esc(d)}${cur ? ` <em class="slash-current">— current: ${esc(cur)}</em>` : ''}</span></button>`; }).join('');
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-slash]'); if (!b) return;
-  const ta = $('#msg'); $('#slash-hint')?.remove(); if (['/model','/effort','/rename'].includes(b.dataset.slash)) { ta.value = b.dataset.slash + ' '; ta.focus(); return; } ta.value = b.dataset.slash; $('#composer').requestSubmit();
+  const ta = $('#msg'); $('#slash-hint')?.remove(); if (['/model','/effort','/rename','/waterfall'].includes(b.dataset.slash)) { ta.value = b.dataset.slash + ' '; ta.focus(); return; } ta.value = b.dataset.slash; $('#composer').requestSubmit();
 });
 
 // ---------- read aloud ----------
@@ -1033,8 +1044,80 @@ setInterval(() => { // tick live timers and rotate phrases in place, so animatio
   });
 }, 1000);
 
+// ---------- account menu state ----------
+// Notification state combines the browser permission with Nimbus' own on/off switch.
+const NOTIFY_KEY = 'nimbus.notifications';
+const NOTIFY_LABEL = { unsupported: 'Not supported', insecure: 'Needs HTTPS', blocked: 'Blocked by browser', default: 'Off', on: 'On', off: 'Off' };
+function notifyState() {
+  if (!('Notification' in window)) return 'unsupported';
+  if (!window.isSecureContext) return 'insecure';
+  if (Notification.permission === 'denied') return 'blocked';
+  if (Notification.permission === 'default') return 'default';
+  let off = false; try { off = localStorage.getItem(NOTIFY_KEY) === 'off'; } catch {}
+  return off ? 'off' : 'on';
+}
+function notifyModal() {
+  const state = notifyState();
+  const head = `<div class="modal-head"><h2>Notifications</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>`;
+  const done = '<div class="modal-foot"><button class="btn primary" data-close>Done</button></div>';
+  const show = (body, foot = done) => { const el = modal(head + body + foot); el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); }); return el; };
+  if (state === 'unsupported') return show('<p>This browser doesn’t support notifications.</p>');
+  if (state === 'insecure') return show('<p>Notifications need HTTPS. See the README for how to add it.</p>');
+  if (state === 'blocked') return show(`<p><span class="off-pill">Blocked by browser</span> Your browser is blocking notifications from this site, so Nimbus can’t ask again.</p>
+    <p class="muted">To allow them, open the site settings (the icon at the left of the address bar, or your browser’s Settings, then Privacy and security, then Site settings, then Notifications), set Notifications for this site to Allow, and reload this page.</p>`);
+  if (state === 'default') {
+    const el = show('<p>Get a desktop notification when a bot needs your approval and this tab isn’t in front.</p>',
+      '<div class="modal-foot"><button class="btn" data-close>Not now</button><button class="btn primary" id="nt-allow">Turn on notifications</button></div>');
+    $('#nt-allow', el).onclick = async () => {
+      const r = await Notification.requestPermission().catch(() => 'default');
+      if (r === 'granted') { try { localStorage.removeItem(NOTIFY_KEY); } catch {} }
+      closeModal(); toast(r === 'granted' ? 'You’ll get a notification when a bot needs approval' : r === 'denied' ? 'Notifications are blocked by the browser' : 'Notifications are off');
+    };
+    return el;
+  }
+  const on = state === 'on';
+  const el = show(`<p><span class="${on ? 'on-pill' : 'off-pill'}">${on ? 'On' : 'Off'}</span> ${on ? 'You’ll get a notification when a bot needs approval and this tab isn’t in front.' : 'Nimbus notifications are turned off on this device.'}</p>`,
+    `<div class="modal-foot"><button class="btn" data-close>Done</button><button class="btn ${on ? 'danger' : 'primary'}" id="nt-toggle">${on ? 'Turn off' : 'Turn on'}</button></div>`);
+  $('#nt-toggle', el).onclick = () => { try { on ? localStorage.setItem(NOTIFY_KEY, 'off') : localStorage.removeItem(NOTIFY_KEY); } catch {} closeModal(); toast(on ? 'Notifications are off' : 'Notifications are on'); };
+  return el;
+}
+function themeLabel() {
+  const p = getPrefs();
+  return p.theme === 'system' ? `System (${resolveTheme(p, matchMedia('(prefers-color-scheme: dark)').matches).name})` : (THEMES[p.theme]?.name || THEMES.dark.name);
+}
+// pk: GET /api/passkeys, mfa: GET /api/mfa (either may be null if the request failed).
+function signinState(pk, mfa) {
+  const parts = [];
+  if (pk?.available) parts.push(`${pk.passkeys.length} passkey${pk.passkeys.length === 1 ? '' : 's'}`);
+  if (mfa?.available) parts.push(mfa.enabled ? '2FA on' : '2FA off');
+  return parts.join(' · ');
+}
+// One entry for everything about signing in. Two-factor only exists for email accounts,
+// and passkeys only for the owner login, so each row appears only where it applies.
+async function signinModal() {
+  const [pk, mfa] = await Promise.all([api('/api/passkeys').catch(() => null), api('/api/mfa').catch(() => null)]);
+  const hasPk = !!pk?.available, hasMfa = !!mfa?.available;
+  if (hasPk && !hasMfa) return passkeysModal();
+  if (hasMfa && !hasPk) return mfaModal();
+  if (!hasPk && !hasMfa) {
+    const el = modal(`<div class="modal-head"><h2>Sign-in &amp; security</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><p>You’re signed in with the shared password. Passkeys and authenticator codes aren’t available for this login.</p><div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
+    return el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); });
+  }
+  const n = pk.passkeys.length;
+  const el = modal(`<div class="modal-head"><h2>Sign-in &amp; security</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <div class="stack-list"><button class="btn" data-go="passkeys">Passkeys · ${n} registered</button><button class="btn" data-go="mfa">Two-factor authentication · ${mfa.enabled ? 'On' : 'Off'}</button></div>
+    <div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
+  el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) return closeModal(); const go = e.target.closest('[data-go]')?.dataset.go; if (go === 'passkeys') passkeysModal(); if (go === 'mfa') mfaModal(); });
+}
+// Shared by the header "New chat" button and the /new slash command.
+async function newChat(b) {
+  if (!b) return;
+  if (!confirm(`Start a new chat with ${b.name}? Its memory is kept.`)) return;
+  await api(`/api/bots/${b.id}/reset`, { method: 'POST' });
+}
+
 function notify(m) {
-  if (!('Notification' in window) || Notification.permission !== 'granted' || document.visibilityState === 'visible') return;
+  if (notifyState() !== 'on' || document.visibilityState === 'visible') return;
   const a = JSON.parse(m.body);
   const n = new Notification(`${bot(m.author)?.name || 'A bot'} needs approval`, { body: describeTool(a.tool, a.input), icon: '/icon.svg', tag: 'approval-' + a.approvalId });
   n.onclick = () => { window.focus(); openThread(m.thread); };
@@ -1046,7 +1129,7 @@ function popover(anchor, items) {
   const r = anchor.getBoundingClientRect();
   const el = document.createElement('div');
   el.className = 'popover';
-  el.innerHTML = items.map(([act, label, icon]) => `<button data-act="${act}">${icon || ''}<span>${label}</span></button>`).join('');
+  el.innerHTML = items.map(([act, label, icon, hint]) => `<button data-act="${act}">${icon || ''}<span>${label}</span>${hint ? `<em class="pop-state">${esc(hint)}</em>` : ''}</button>`).join('');
   document.body.append(el);
   const below = r.bottom + el.offsetHeight + 8 < innerHeight;
   el.style.top = (below ? r.bottom + 6 : r.top - el.offsetHeight - 6) + 'px';
@@ -1098,11 +1181,8 @@ function botModal(b) {
     ${fixedRoot?`<div class="field">Sidebar position<input type="hidden" id="f-display-group" value="${esc(displayGroup(b))}"><span class="hint">The root Orchestrator stays first, above the display groups. Its position is fixed and its chat is separate from the team disclosure.</span></div>`:`<label class="field">Display group<select id="f-display-group">${DISPLAY_GROUPS.map(group=>`<option value="${esc(group.id)}" ${displayGroup(b)===group.id?'selected':''}>${esc(group.label)}</option>`).join('')}</select><span class="hint">Organizes the sidebar only. Agent communication, delegation, permissions and the parent agent stay unchanged.</span></label>`}
     <label class="field">Parent agent<select id="f-parent" ${fixedRoot?'disabled':''}><option value="">Independent agent</option>${S.data.bots.filter(p=>p.id!==b.id).map(p=>`<option value="${p.id}" ${Number(b.parent_bot_id)===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><span class="hint">${fixedRoot?'The root Orchestrator has no parent. Root setup manages this relationship.':'Register this worker as a subagent. Delegated tasks have their own checkpoints and results; cycles are blocked.'}</span></label>
     <label class="field">Specialist instructions<textarea id="f-instr" rows="10" placeholder="What this bot is for, how it should work, what tools or folders to use…">${esc(b.instructions)}</textarea><span class="hint">Combined with Nimbus’s shared system instructions for evidence, Windows tools, browser ownership, handoffs, recovery and truthful completion.</span></label>
-    <div class="two">
-      <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan.</span></label>
-      <label class="field">Role model preference<select id="f-default-model">${[['','No preference'],['local','Shared local model'],['luna','Luna'],['terra','Terra'],['sol','Sol'],['astra','Astra']].map(([v,n])=>`<option value="${v}" ${(b.default_model||'')===v?'selected':''}>${n}</option>`).join('')}</select><span class="hint">The local router uses this starting point and chooses the model suited to each task.</span></label>
-    </div>
-    <label class="field">Model override<select id="f-model">${[['auto','Automatic — best model for the role across OpenAI and Claude, then next best'],['local','Use shared local model'],['luna','Use Luna'],['terra','Use Terra'],['sol','Use Sol'],['astra','Use Astra'],['claude-haiku','Use Claude Haiku'],['claude-sonnet','Use Claude Sonnet'],['claude-opus','Use Claude Opus'],['claude-fable','Use Claude Fable']].map(([v,n])=>`<option value="${v}" ${(b.model||'auto')===v?'selected':''}>${n}</option>`).join('')}</select><span class="hint">An explicit choice overrides automatic routing. Local and OpenAI outages can fall back to the other backend. Workers share local capacity.</span></label>
+    <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan. Also available from the Effort button in the chat header.</span></label>
+    <div class="field model-order" id="f-model-order"><span>Model order</span><div class="mo-body muted">${isNew ? 'The default order (role ranking, Unsloth last) applies. You can change it after the bot is created.' : 'Loading…'}</div></div>
     <details class="adv"><summary>Worker tools · ${toolOptions.length} available</summary><label class="field">Find a tool<input data-tool-filter placeholder="Search names and descriptions"></label><div class="tool-picks specialist-picks">${toolOptions.map(tool=>`<label data-tool-option data-search="${esc((tool.name+' '+tool.description).toLowerCase())}" title="${esc(tool.description)}"><input type="checkbox" data-worker-tool="${esc(tool.name)}" ${(!b.tools||JSON.parse(b.tools).includes(tool.name))?'checked':''}><span><b>${esc(tool.name.replaceAll('_',' '))}</b><small>${esc(tool.description)}</small></span></label>`).join('')}</div><p class="hint">Each specialist receives tools for its role. Connector tools are configured in Plugins. Tool descriptions report supported workflows and limits.</p></details>
     <details class="adv"><summary>Approval rules</summary>
       <label class="field">Ask me before (one rule per line)<textarea id="f-rules" class="code" rows="5">${esc(b.approval_rules.join('\n'))}</textarea>
@@ -1115,19 +1195,11 @@ function botModal(b) {
       <button class="btn" data-close>Cancel</button>
       <button class="btn primary" id="f-save">${isNew ? 'Create bot' : 'Save'}</button>
     </div>`, { wide: true });
-  // Mark models the connected plans do not include, so a worker is never pinned
-  // to one (the server enforces this too and falls back to the next best).
-  api('/api/runtime').then(r=>{
-    const allowed=new Set(['auto','','local',...(r.cloud?.tiers||[]),...(r.claude?.allowedTiers||[])]);
-    for(const id of ['#f-model','#f-default-model'])for(const option of el.querySelector(id)?.options||[]){
-      if(allowed.has(option.value))continue;
-      option.disabled=!option.selected;option.textContent=option.textContent.replace(/ — not in your plan$/,'')+' — not in your plan';
-    }
-  }).catch(()=>{});
+  const modelOrder = isNew ? null : modelOrderEditor($('#f-model-order', el), b);
   const botFormValue=()=>{
     const lines=id=>$(id,el).value.split('\n').map(value=>value.trim()).filter(Boolean),selected=[...el.querySelectorAll('[data-worker-tool]:checked')].map(input=>input.dataset.workerTool),selectedSet=new Set(selected),advertised=new Set(toolOptions.map(tool=>tool.name)),existing=b.tools?JSON.parse(b.tools):[];
     const tools=[...existing.filter(name=>!advertised.has(name)||selectedSet.has(name)),...selected.filter(name=>!existing.includes(name))];
-    return {name:$('#f-name',el).value.trim(),role:$('#f-role',el).value.trim(),instructions:$('#f-instr',el).value,color,shape:lookShape(look),display_group:$('#f-display-group',el).value,parent_bot_id:$('#f-parent',el).value?Number($('#f-parent',el).value):null,effort:$('#f-effort',el).value,default_model:$('#f-default-model',el).value,tools,model:$('#f-model',el).value.trim(),approval_rules:lines('#f-rules'),allow_rules:lines('#f-allow')};
+    return {name:$('#f-name',el).value.trim(),role:$('#f-role',el).value.trim(),instructions:$('#f-instr',el).value,color,shape:lookShape(look),display_group:$('#f-display-group',el).value,parent_bot_id:$('#f-parent',el).value?Number($('#f-parent',el).value):null,effort:$('#f-effort',el).value,tools,approval_rules:lines('#f-rules'),allow_rules:lines('#f-allow')};
   };
   // Compare editor values with their opening values, not stale server fields.
   // A display-only change must not resend or reorder runtime configuration.
@@ -1167,6 +1239,7 @@ function botModal(b) {
     }
     if (e.target.id === 'f-save') {
       const values=botFormValue(),payload=isNew?values:Object.fromEntries(Object.entries(values).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(initialBotForm[key])));
+      if (modelOrder) Object.assign(payload, modelOrder.changes());
       if (!values.name) return toast('Give the bot a name');
       try {
         const saved=isNew?await api('/api/bots',{method:'POST',body:payload}):Object.keys(payload).length?await api(`/api/bots/${b.id}`,{method:'PATCH',body:payload}):b;
@@ -1178,6 +1251,80 @@ function botModal(b) {
   el.querySelector('[data-tool-filter]')?.addEventListener('input',event=>{
     const query=event.target.value.trim().toLowerCase();for(const label of el.querySelectorAll('[data-tool-option]'))label.hidden=!label.dataset.search.includes(query);
   });
+}
+
+// ---------- per-agent model order (waterfall) editor ----------
+// Server contract: GET /api/bots/:id/waterfall -> {custom, effective, status:[{tier,available,reason}]};
+// PATCH /api/bots/:id accepts model_waterfall (array | null = default order) and allow_paid_usage.
+const WATERFALL_TIERS = ['claude-haiku', 'claude-sonnet', 'claude-opus', 'claude-fable', 'luna', 'terra', 'sol', 'astra', 'local'];
+function modelOrderEditor(host, b) {
+  const body = $('.mo-body', host);
+  let info = null, list = [], useDefault = false, edited = false, plan = null, paid = !!Number(b.allow_paid_usage), paidInitial = paid;
+  const statusOf = (t) => info?.status?.find((x) => x.tier === t);
+  const inPlan = (t) => !plan || t === 'local' || (WATERFALL_TIERS.indexOf(t) < 4 ? plan.claude.has(t) : plan.openai.has(t));
+  const touch = () => { edited = true; useDefault = false; draw(); };
+  const move = (from, to) => { if (to < 0 || to >= list.length || from === to) return; const [x] = list.splice(from, 1); list.splice(to, 0, x); touch(); };
+  function draw(focus) {
+    const rows = list.map((t, i) => {
+      const st = statusOf(t), ok = !st || st.available;
+      return `<li class="mo-row" draggable="false" data-tier="${t}" data-i="${i}">
+        <span class="mo-handle" draggable="true" title="Drag to reorder" aria-hidden="true">⋮⋮</span><span class="mo-num">${i + 1}.</span>
+        <span class="mo-name">${esc(TIER_NAME[t] || t)}<small>${t === 'local' ? 'Unsloth (local)' : WATERFALL_TIERS.indexOf(t) < 4 ? 'Claude' : 'OpenAI'}</small></span>
+        <span class="mo-state ${ok ? 'ok' : 'warn'}" title="${esc(st?.reason || '')}"><i class="mo-dot"></i>${ok ? 'Available' : esc(st?.reason || 'Unavailable')}</span>
+        <button type="button" class="icon-btn" data-mo="up" aria-label="Move ${esc(TIER_NAME[t] || t)} up" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="icon-btn" data-mo="down" aria-label="Move ${esc(TIER_NAME[t] || t)} down" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" class="icon-btn" data-mo="remove" aria-label="Remove ${esc(TIER_NAME[t] || t)}">${ICON.close}</button></li>`;
+    }).join('');
+    const addable = WATERFALL_TIERS.filter((t) => !list.includes(t));
+    const addOptions = addable.map((t) => { const ok = inPlan(t), st = statusOf(t); return `<option value="${t}" ${ok ? '' : 'disabled'}>${esc(TIER_NAME[t])}${ok ? '' : ' — ' + esc(st?.reason || 'not in your plan')}</option>`; }).join('');
+    body.classList.remove('muted');
+    body.innerHTML = `<p class="hint">Nimbus tries these top to bottom and moves down when one is unavailable, at its limit or not in your plan. ${info?.custom ? '' : 'This is the default order for the role.'}</p>
+      ${useDefault ? '<p class="mo-note">The default order (role ranking, Unsloth last) will be restored when you save.</p>' : `<ol class="mo-list" aria-label="Model order">${rows || '<li class="mo-empty">No models. Add one below.</li>'}</ol>`}
+      <div class="mo-add"><select id="f-mo-add" aria-label="Add model"><option value="">Add model…</option>${addOptions}</select>
+        <button type="button" class="btn small" data-mo="reset" ${!info?.custom && !edited ? 'disabled' : ''}>Use default order (role ranking, Unsloth last)</button></div>
+      <label class="toggle-row"><span>Allow paid usage for this agent<br><small class="muted">Off by default. When on, this agent may spend Claude extra usage, purchased Codex credits or API keys once subscription limits are reached.</small></span><input id="f-allow-paid" class="switch" role="switch" type="checkbox" ${paid ? 'checked' : ''}></label>`;
+    if (focus) body.querySelector(focus)?.focus();
+  }
+  body.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mo]'); if (!btn) return;
+    const li = btn.closest('.mo-row'), i = li ? Number(li.dataset.i) : -1;
+    if (btn.dataset.mo === 'up') { move(i, i - 1); body.querySelector(`.mo-row[data-i="${Math.max(0, i - 1)}"] [data-mo="up"]`)?.focus(); }
+    if (btn.dataset.mo === 'down') { move(i, i + 1); body.querySelector(`.mo-row[data-i="${Math.min(list.length - 1, i + 1)}"] [data-mo="down"]`)?.focus(); }
+    if (btn.dataset.mo === 'remove') { list.splice(i, 1); touch(); }
+    if (btn.dataset.mo === 'reset') { useDefault = true; edited = true; list = [...(info?.effective || [])]; draw(); }
+  });
+  body.addEventListener('change', (e) => {
+    if (e.target.id === 'f-mo-add' && e.target.value) { list.push(e.target.value); touch(); body.querySelector('#f-mo-add')?.focus(); }
+    if (e.target.id === 'f-allow-paid') paid = e.target.checked;
+  });
+  // Pointer drag-and-drop (mouse); the arrow buttons cover keyboard and touch.
+  let dragFrom = -1;
+  body.addEventListener('dragstart', (e) => { const li = e.target.closest?.('.mo-row'); if (!li || !e.target.closest('.mo-handle')) return e.preventDefault(); dragFrom = Number(li.dataset.i); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', li.dataset.tier); li.classList.add('dragging'); });
+  body.addEventListener('dragover', (e) => { if (dragFrom >= 0 && e.target.closest?.('.mo-row')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } });
+  body.addEventListener('drop', (e) => { const li = e.target.closest?.('.mo-row'); if (dragFrom < 0 || !li) return; e.preventDefault(); const to = Number(li.dataset.i), from = dragFrom; dragFrom = -1; move(from, to); });
+  body.addEventListener('dragend', () => { dragFrom = -1; body.querySelectorAll('.dragging').forEach((x) => x.classList.remove('dragging')); });
+  Promise.all([
+    api(`/api/bots/${b.id}/waterfall`).then((r) => ({ r }), (err) => ({ err })),
+    api('/api/runtime').catch(() => null),
+  ]).then(([res, rt]) => {
+    if (rt) plan = { openai: new Set(rt.cloud?.ok ? rt.cloud.tiers || [] : []), claude: new Set(rt.claude?.ok ? rt.claude.allowedTiers || [] : []) };
+    if (res.err) {
+      body.innerHTML = res.err.status === 404
+        ? '<p class="mo-note">Model order is unavailable until the server is restarted with the new version.</p>'
+        : `<p class="mo-note">Model order could not be loaded: ${esc(res.err.message || 'unknown error')}</p>`;
+      return;
+    }
+    info = res.r; list = [...(info.custom || info.effective || [])]; draw();
+  });
+  return {
+    // Only fields the user actually changed are sent.
+    changes() {
+      const out = {};
+      if (info && edited) out.model_waterfall = useDefault ? null : [...list];
+      if (info && paid !== paidInitial) out.allow_paid_usage = paid;
+      return out;
+    },
+  };
 }
 
 function roomModal(r) {
@@ -1299,11 +1446,13 @@ async function marketModal(focus = '') {
       <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
     </div><div class="market-body" id="mk-body"><div class="muted">Loading…</div></div>`, { wide: true, cls: 'market' });
   S.market = await api('/api/marketplace');
+  // Built-in tools have nothing to connect; show their real configured state instead of a button.
+  const runtimeConfig = await api('/api/runtime/config').catch(() => null);
   let query = '';
   const row = (p, kind) => {
     const isBot = kind === 'bot';
     const btn = isBot ? `<button class="btn pill" data-add-bot="${p.id}">${p.added ? 'Add again' : 'Add'}</button>`
-      : p.kind === 'builtin' ? `<button class="btn pill ${p.installed ? 'ghost' : ''}" data-connect="${p.id}">${p.installed ? 'Connected' : 'Connect'}</button>`
+      : p.kind === 'builtin' ? (() => { const off = p.id === 'browser' && runtimeConfig?.browser?.enabled === false; return `<span class="m-status ${off ? 'off' : 'on'}" title="Built into Nimbus. Enable the browser tool in a worker’s settings to give it its own tabs and sign-ins.">${off ? 'Disabled in configuration' : 'Built in'}</span>`; })()
       : p.installed ? `<button class="btn pill ghost" data-manage="${p.id}">Installed</button>`
       : `<button class="btn pill" data-install="${p.id}">Add</button>`;
     return `<div class="m-row">${isBot ? avatar(p, 40) : pluginIcon(p)}
@@ -1332,16 +1481,10 @@ async function marketModal(focus = '') {
         closeModal(); await refreshState(); await openThread('bot:' + saved.id);
         toast(`${saved.name} joined your team`);
       }
-      if (t.dataset.connect) return connectModal(S.market.plugins.find((p) => p.id === t.dataset.connect));
       if (t.dataset.install) return installModal(S.market.plugins.find((p) => p.id === t.dataset.install));
       if (t.dataset.manage) return installModal(S.market.plugins.find((p) => p.id === t.dataset.manage));
     } catch (err) { toast(err.message); }
   });
-}
-
-function connectModal(p) {
-  const el=modal(`<div class="modal-head"><h2>${esc(p.name)}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><p>${esc(p.desc)}</p><p>Browser groups are built into Nimbus. Enable the browser tool in a worker’s settings to give it its own tabs and sign-ins.</p>`);
-  el.addEventListener('click',e=>{if(e.target.closest('[data-close]'))closeModal();});
 }
 
 function installModal(p) {
@@ -1379,7 +1522,7 @@ function installModal(p) {
 
 async function botPluginsModal(b) {
   const market=await api('/api/marketplace'),on=new Set(b.plugins||[]),usable=market.plugins.filter(p=>p.installed&&p.kind==='mcp');
-  const el=modal(`<div class="modal-head"><h2>${esc(b.name)}’s connectors</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><p>These Nimbus connectors are available to the worker on local and OpenAI model routes. Credentials are configured independently.</p><div class="stack-list">${usable.map(p=>`<label class="toggle-row">${pluginIcon(p,34)}<span class="m-text"><b>${esc(p.name)}</b><span>${esc(p.desc)}</span></span><input type="checkbox" class="switch" data-plugin="${p.id}" ${on.has(p.id)?'checked':''}></label>`).join('')||'<p class="muted">No connectors configured yet. Add one from the Marketplace.</p>'}</div><div class="modal-foot"><button class="btn left" data-browse>Browse connectors</button><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`,{wide:true});
+  const el=modal(`<div class="modal-head"><h2>${esc(b.name)}’s connectors</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><p>These Nimbus connectors are available to the worker on every model route: OpenAI, Claude (through the Nimbus tool bridge) and the local model. Credentials are configured independently.</p><div class="stack-list">${usable.map(p=>`<label class="toggle-row">${pluginIcon(p,34)}<span class="m-text"><b>${esc(p.name)}</b><span>${esc(p.desc)}</span></span><input type="checkbox" class="switch" data-plugin="${p.id}" ${on.has(p.id)?'checked':''}></label>`).join('')||'<p class="muted">No connectors configured yet. Add one from the Marketplace.</p>'}</div><div class="modal-foot"><button class="btn left" data-browse>Browse connectors</button><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`,{wide:true});
   el.addEventListener('click',async e=>{if(e.target.closest('[data-close]'))closeModal();if(e.target.closest('[data-browse]'))marketModal('plugins');if(e.target.closest('[data-save]')){try{await api(`/api/bots/${b.id}/plugins`,{method:'PUT',body:{plugins:[...el.querySelectorAll('[data-plugin]:checked')].map(i=>i.dataset.plugin)}});closeModal();await refreshState();toast('Connectors saved for the next task');}catch(err){toast(err.message);}}});
 }
 
@@ -1655,7 +1798,12 @@ document.addEventListener('click', async (e) => {
     case 'mark-all-read': return markAllThreadsRead();
     case 'team': return runtimeUI.overview();
     case 'new-menu': e.stopPropagation(); return popover(t, [['new-bot', 'New bot', ICON.plus], ['new-room', 'New group chat', ICON.compose], ['market', 'Browse Marketplace', ICON.grid]]);
-    case 'user-menu': e.stopPropagation(); return popover(t, [['appearance', 'Appearance', ICON.gear], ['server', 'Server settings', ICON.monitor], ['log', 'Activity log', ICON.clock], ['passkeys', 'Passkeys', ICON.lock], ['mfa', 'Two-factor authentication', ICON.lock], ['notify', 'Notifications', ICON.bell], ...(window.NimbusApp ? [['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
+    case 'user-menu': {
+      e.stopPropagation();
+      // Menu rows show live state, so read it first. Failures just omit the count.
+      const [pk, mfa] = await Promise.all([api('/api/passkeys').catch(() => null), api('/api/mfa').catch(() => null)]);
+      return popover(t, [['appearance', 'Appearance', ICON.gear, themeLabel()], ['server', 'Server settings', ICON.monitor], ['log', 'Activity log', ICON.clock], ...(pk?.available || mfa?.available ? [['signin', 'Sign-in & security', ICON.lock, signinState(pk, mfa)]] : []), ['notify', 'Notifications', ICON.bell, NOTIFY_LABEL[notifyState()]], ...(window.NimbusApp ? [['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
+    }
     case 'new-bot': return botModal();
     case 'edit-bot': return botModal(cur);
     case 'new-room': return roomModal();
@@ -1667,13 +1815,14 @@ document.addEventListener('click', async (e) => {
     case 'appearance': return appearanceModal();
     case 'attach': return $('#file-pick').click();
     case 'dictate': return toggleDictation(t);
+    case 'signin': return signinModal();
     case 'mfa': return mfaModal();
     case 'passkeys': return passkeysModal();
     case 'server': return serverModal();
     case 'log': return activityLogModal();
     case 'app-server': return window.NimbusApp?.changeServer();
     case 'computer': return computerModal(cur);
-    case 'reset': await api(`/api/bots/${cur.id}/reset`, { method: 'POST' }); return;
+    case 'reset': return newChat(cur);
     case 'side-recent': S.data.sideOrder = null; renderSide(); return api('/api/side-order', { method: 'PUT', body: { order: null } });
     case 'effort-menu': {
       e.stopPropagation(); closePopover();
@@ -1696,19 +1845,11 @@ document.addEventListener('click', async (e) => {
     case 'menu': e.stopPropagation(); {const open=$('#side').classList.toggle('open');if(open&&threadKey())revealSidebarThread(threadKey());return open;}
     case 'panel': e.stopPropagation(); $('#side').classList.remove('open'); return $('#aside').classList.toggle('open');
     case 'logout': await api('/api/logout', { method: 'POST' }); location.href = '/login'; return;
-    case 'notify':
-      if (!('Notification' in window)) return toast('This browser doesn’t support notifications');
-      if (!window.isSecureContext) return toast('Notifications need HTTPS. See the README for how to add it.');
-      return Notification.requestPermission().then((r) => toast(r === 'granted' ? 'You’ll get a notification when a bot needs approval' : 'Notifications are off'));
+    case 'notify': return notifyModal();
   }
 });
 document.addEventListener('change', async (e) => {
   if (e.target.id === 'file-pick') { addFiles(e.target.files); e.target.value = ''; return; }
-  if (!e.target.matches('[data-effort-select]')) return;
-  const cur = bot(S.current?.id);
-  await api(`/api/bots/${cur.id}`, { method: 'PATCH', body: { effort: e.target.value } });
-  await refreshState();
-  toast(`${cur.name} will use ${e.target.selectedOptions[0].text.toLowerCase()} effort from the next task`);
 });
 document.addEventListener('toggle', (e) => {
   if(e.target.matches?.('details[data-trace-call]')){const key=e.target.dataset.traceCall;e.target.open?openTraceCalls.add(key):openTraceCalls.delete(key);}
@@ -1746,7 +1887,11 @@ document.addEventListener('submit', async (e) => {
   if (e.target.id !== 'composer') return;
   e.preventDefault();
   const ta = $('#msg'); const text = ta.value.trim();
-  if (/^\/(new|clear)$/i.test(text)) { ta.value = ''; autosize(ta); await api(`/api/bots/${S.current.id}/reset`, { method: 'POST' }); return; }
+  if (/^\/(new|clear)$/i.test(text)) { // client-side only: never sent to the model
+    if (S.current?.type !== 'bot') return toast('/new works in a bot chat');
+    ta.value = ''; autosize(ta); $('#slash-hint')?.remove(); sessionDraft.delete(threadKey());
+    return newChat(bot(S.current.id));
+  }
   if (attachments.some((a) => !a.id && !a.error)) return toast('Still uploading…');
   const files = attachments.filter((a) => a.id).map((a) => a.id);
   if (!text && !files.length) return;

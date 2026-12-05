@@ -21,6 +21,7 @@ export function installMobileShell() {
   window.addEventListener('resize', size);
   const side = document.getElementById('side');
   if (!side) return;
+  // PHONE_QUERY: keep identical to the phone @media blocks in styles.css and mobile.css.
   const narrow = window.matchMedia('(max-width: 760px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape)');
   const backdrop = document.createElement('button');
   backdrop.className = 'mobile-backdrop';
@@ -75,27 +76,43 @@ export function installMobileShell() {
   dock.className = 'phone-dock';
   dock.setAttribute('aria-label', 'Phone navigation');
   dock.innerHTML = '<button type="button" data-phone="team"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Team</button><button type="button" data-phone="activity"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Activity</button><button type="button" data-phone="settings"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg>Settings</button>';
+  // Header actions live in exactly one place: inline on desktop, inside the
+  // "Conversation actions" menu on phones. Placement is derived from the same
+  // media query as the CSS (PHONE_QUERY) each time this runs, so a stale menu
+  // state or a CSS/JS breakpoint mismatch can never strand the buttons.
+  const placeActions = () => {
+    const actions = document.querySelector('.head .actions');
+    if (!actions) return;
+    let details = actions.querySelector(':scope > .phone-context');
+    if (!details) {
+      details = document.createElement('details');
+      details.className = 'phone-context';
+      details.innerHTML = '<summary aria-label="Conversation actions"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></summary><div class="phone-context-items"></div>';
+      actions.append(details);
+      details.lastElementChild.addEventListener('click', () => { details.open = false; });
+    }
+    const items = details.lastElementChild;
+    if (narrow.matches) {
+      details.hidden = false;
+      [...actions.querySelectorAll(':scope > .icon-btn')].forEach(button => items.append(button));
+    } else {
+      details.open = false;
+      details.hidden = true;
+      [...items.querySelectorAll(':scope > .icon-btn')].forEach(button => actions.insertBefore(button, details));
+    }
+  };
   // Unique mobile selectors are forwarded by the shared application dispatcher.
   const mount = () => {
     const composer = document.querySelector('.composer');
     const host = composer || document.getElementById('main');
     if (dock.parentElement !== host) host.append(dock);
-    const actions = document.querySelector('.head .actions');
-    if (actions && !actions.querySelector('.phone-context')) {
-      const details = document.createElement('details');
-      details.className = 'phone-context';
-      details.open = !narrow.matches;
-      details.innerHTML = '<summary aria-label="Conversation actions"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></summary><div class="phone-context-items"></div>';
-      [...actions.querySelectorAll(':scope > .icon-btn')].forEach(button => details.lastElementChild.append(button));
-      actions.append(details);
-      details.lastElementChild.addEventListener('click', () => { details.open = false; });
-    }
+    placeActions();
     sync();
   };
   new MutationObserver(mount).observe(document.getElementById('main'), {childList:true});
   for (const panel of [side, document.getElementById('aside')]) new MutationObserver(mount).observe(panel, {attributes:true, attributeFilter:['class']});
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') document.querySelectorAll('.phone-context[open]').forEach(el => { el.open = false; el.querySelector('summary').focus(); });
+    if (event.key === 'Escape') document.querySelectorAll('.phone-context[open]').forEach(el => { el.open = false; if (narrow.matches) el.querySelector('summary').focus(); });
   });
   dock.addEventListener('click', event => {
     const button = event.target.closest('[data-phone]');
@@ -104,7 +121,7 @@ export function installMobileShell() {
     document.getElementById('aside')?.classList.remove('open');
     mount();
   });
-  narrow.addEventListener('change', () => { const details = document.querySelector('.phone-context'); if (details) details.open = !narrow.matches; mount(); });
+  narrow.addEventListener('change', () => { const details = document.querySelector('.phone-context'); if (details) details.open = false; mount(); });
   mount();
   installPanelGestures({ narrow, closeNavigation: close });
   installMobileInteractions(narrow);

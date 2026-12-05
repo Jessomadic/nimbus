@@ -133,6 +133,8 @@ body:has([data-nimbus-login]) { height: auto; padding: max(16px, env(safe-area-i
 .phone-context { display: contents; }
 .phone-context > summary { display: none; }
 .phone-context-items { display: contents; }
+/* JS (mobile-shell placeActions) owns which side of the breakpoint we are on. */
+.phone-context[hidden] { display: none !important; }
 @media (max-width: 760px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
  .app { padding-bottom: 0; }
  .phone-dock { position: relative; inset: auto; margin: 8px -12px -10px; width: auto; order: 0; flex-direction: row; height: 56px; padding: 4px 8px; border-right: 0; border-top: 1px solid var(--line); }
