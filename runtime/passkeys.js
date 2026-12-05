@@ -47,9 +47,9 @@ export class PasskeyStore{
   }
   begin({kind,browserToken,label='',authorized=()=>true}){
     this.#prune();
-    if(!['authenticate','register'].includes(kind)||typeof browserToken!=='string'||!browserToken||browserToken.length>1024||typeof label!=='string'||label.length>80||/[\x00-\x1f\x7f]/.test(label)||typeof authorized!=='function')throw failure(400);
+    if(!['authenticate','discover','register'].includes(kind)||typeof browserToken!=='string'||!browserToken||browserToken.length>1024||typeof label!=='string'||label.length>80||/[\x00-\x1f\x7f]/.test(label)||typeof authorized!=='function')throw failure(400);
     const binding=this.#binding();if(!binding)throw failure();
-    if(kind==='authenticate'&&!this.count())throw failure();
+    if(kind!=='register'&&!this.count())throw failure();
     const value=token(),item={kind,browser:hash(browserToken),binding,version:this.version(),label:label.trim()||'Passkey',until:this.now()+5*60_000,challenge:null,options:null,generating:null,authorized};
     this.#snapshot(item);this.#pending.set(hash(value),item);return value;
   }
@@ -66,8 +66,9 @@ export class PasskeyStore{
     if(item.generating)return structuredClone(await item.generating);
     item.generating=(async()=>{
       const credentials=this.db.prepare('SELECT id,transports FROM passkey_credentials').all().map(row=>({id:row.id,transports:transportList(JSON.parse(row.transports))}));
-      const options=kind==='authenticate'
-        ?await this.webAuthn.generateAuthenticationOptions({rpID:this.rpID,allowCredentials:credentials,userVerification:'required',challenge:randomBytes(32),timeout:5*60_000})
+      const options=kind==='authenticate'||kind==='discover'
+        // A discoverable (usernameless) ceremony sends an empty allow-list so the authenticator offers its own Nimbus passkeys.
+        ?await this.webAuthn.generateAuthenticationOptions({rpID:this.rpID,allowCredentials:kind==='discover'?[]:credentials,userVerification:'required',challenge:randomBytes(32),timeout:5*60_000})
         :await this.webAuthn.generateRegistrationOptions({rpName:'Nimbus',rpID:this.rpID,userName:this.username,userDisplayName:this.username,userID:new Uint8Array(this.#owner().user_handle),attestationType:'none',excludeCredentials:credentials,authenticatorSelection:{residentKey:'required',userVerification:'required'},supportedAlgorithmIDs:[-7,-257],challenge:randomBytes(32),timeout:5*60_000});
       this.#snapshot(item);
       if(this.#pending.get(tokenKey(value))!==item||typeof options.challenge!=='string'||!options.challenge)throw failure();
@@ -76,6 +77,7 @@ export class PasskeyStore{
     try{return structuredClone(await item.generating);}catch(error){this.#pending.delete(tokenKey(value));throw error.statusCode?error:failure(400);}
   }
   authenticationOptions(ticket,browserToken){return this.#options(ticket,browserToken,'authenticate');}
+  discoverableOptions(ticket,browserToken){return this.#options(ticket,browserToken,'discover');}
   registrationOptions(ticket,browserToken){return this.#options(ticket,browserToken,'register');}
   #response(response){
     if(!response||response.type!=='public-key'||!canonicalID(response.id)||response.rawId!==response.id||!response.response||typeof response.response!=='object')throw failure(400);
@@ -84,10 +86,13 @@ export class PasskeyStore{
     this.db.exec('SAVEPOINT nimbus_passkey_write');
     try{const result=action();this.db.exec('RELEASE nimbus_passkey_write');return result;}catch(error){this.db.exec('ROLLBACK TO nimbus_passkey_write; RELEASE nimbus_passkey_write');throw error;}
   }
-  async verifyAuthentication(ticket,browserToken,response){
-    const item=this.#ticket(ticket,browserToken,'authenticate',{consume:true});this.#response(response);
+  verifyDiscoverable(ticket,browserToken,response){return this.verifyAuthentication(ticket,browserToken,response,{kind:'discover'});}
+  async verifyAuthentication(ticket,browserToken,response,{kind='authenticate'}={}){
+    const item=this.#ticket(ticket,browserToken,kind,{consume:true});this.#response(response);
     const stored=this.db.prepare('SELECT * FROM passkey_credentials WHERE id=?').get(response.id);if(!stored)throw failure();
     const handle=response.response.userHandle;
+    // A usernameless response must name the owner; the credential ID alone is not enough.
+    if(kind==='discover'&&handle==null)throw failure();
     if(handle!=null&&(!canonicalID(handle)||!same(handle,Buffer.from(this.#owner().user_handle).toString('base64url'))))throw failure();
     const publicKey=Buffer.from(stored.public_key),counter=stored.counter;
     let result;
