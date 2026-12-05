@@ -68,3 +68,27 @@ test('manual compact archives exact history and paused checkpoints and refuses t
   db.prepare("UPDATE runs SET status='running'").run();assert.throws(()=>compactConversation(args),/current task/);
   assert.throws(()=>compactConversation({...args,thread:'bot:2'}),/worker chat/);
 });
+test('a long task with hundreds of actions and per-action budget notices still fits; real user text is untouched',()=>{
+  const messages=[{role:'user',content:'Original goal.'}];
+  for(let i=0;i<700;i++){
+    if(i%50===0)messages.push({role:'user',content:'User clarification '+i+' '+'u'.repeat(300)});
+    messages.push({role:'assistant',content:null,tool_calls:[{id:'call-'+i,type:'function',function:{name:i%3?'read_file':'ask_worker',arguments:'{"path":"x"}'}}]},{role:'tool',tool_call_id:'call-'+i,content:JSON.stringify(i%7?{ok:true}:{error:'failed'})});
+    if(i%2===0)messages.push({role:'user',content:'Nimbus host budget notice: Tool budget: '+(700-i)+' attempts remain. '+'n'.repeat(500)});
+  }
+  messages.push({role:'user',content:'LATEST'});
+  const before=JSON.stringify(messages);
+  assert.throws(()=>fitInferenceMessages(messages.filter(m=>!String(m.content).startsWith('Nimbus host budget notice')).concat(Array.from({length:60},(_,i)=>({role:'user',content:'Real instruction '+i+' '+'r'.repeat(600)}))),{maxChars:24000}),/exceed model context/,'real user text is never dropped to fit');
+  const view=fitInferenceMessages(messages,{maxChars:24000});
+  assert.equal(JSON.stringify(messages),before,'the canonical history is not changed');
+  assert.ok(JSON.stringify(view).length<=24000);
+  const real=m=>m.role==='user'&&!m.content.startsWith('Nimbus host budget notice');
+  assert.deepEqual(view.filter(real),messages.filter(real));
+  const kept=view.filter(m=>m.role==='user'&&m.content.startsWith('Nimbus host budget notice'));
+  assert.equal(kept.length,1);assert.match(kept[0].content,/Tool budget: 2 attempts remain/,'only the latest notice remains');
+  const index=view.find(m=>m.content?.startsWith('Partial inference history')).content;
+  const parsed=JSON.parse(index.slice(index.indexOf('\n')+1));
+  assert.equal(parsed.recent.length,40);assert.equal(parsed.earlier.find(e=>e.tool==='ask_worker').firstId,'call-0');
+  const total=parsed.earlier.reduce((n,e)=>n+e.returned+e.error,0)+parsed.recent.length;
+  assert.ok(total>600,'every dropped action is counted');
+  for(const m of view.filter(m=>m.role==='tool'))assert.ok(view.some(a=>a.tool_calls?.some(call=>call.id===m.tool_call_id)));
+});
