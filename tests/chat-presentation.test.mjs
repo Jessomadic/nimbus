@@ -43,7 +43,7 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
           reads.push(url.pathname);
           const thread = decodeURIComponent(url.pathname).match(/^\/api\/threads\/bot:(\d+)\/messages$/);
           if (thread) { await gate; return route.fulfill({json: histories[thread[1]]}); }
-          return route.fulfill({json: url.pathname === '/api/state' ? state : url.pathname === '/api/runs/353' ? {id: 353, bot_id: 3} : {}});
+          return route.fulfill({json: url.pathname === '/api/state' ? state : url.pathname === '/api/run-owners' ? (url.searchParams.get('ids').split(',').includes('353') ? {353: 3} : {}) : {}});
         }
         try {
           const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1), data = await readFile(new URL(file, publicRoot));
@@ -98,7 +98,7 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       await settled(page);
       assert.ok(Math.abs(await page.locator('#thread').evaluate(el => el.scrollTop) - readerTop) < 2, 'live update preserves the reader position');
       histories[1].push({id: 1401, thread: 'bot:1', author: 1, kind: 'text', body: 'History refreshed after reconnect', created_at: 1793210043});
-      await page.evaluate(() => window.nimbusTestEvents.onopen?.());
+      await page.evaluate(() => window.nimbusTestEvents.dispatchEvent(new MessageEvent('hello', {data: JSON.stringify({seq: 'fixture:9'})})));
       await page.getByText('History refreshed after reconnect', {exact: true}).waitFor({state: 'attached'});
       await settled(page);
       assert.ok(Math.abs(await page.locator('#thread').evaluate(el => el.scrollTop) - readerTop) < 2, 'reconnect preserves the reader position');
@@ -108,7 +108,8 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
         await atBottom(page);
       }
       if (artifacts) await page.screenshot({path: artifacts + '/chat-bottom-' + name + '-' + width + '.png'});
-      assert.equal(reads.filter(path => path === '/api/runs/353').length, 1, 'worker lookup remains deduplicated');
+      assert.equal(reads.filter(path => path === '/api/run-owners').length, 1, 'worker lookup remains deduplicated and batched');
+      assert.equal(reads.filter(path => path.startsWith('/api/runs/')).length, 0, 'no per-task lookups');
       assert.deepEqual(mutations, []);
       assert.deepEqual(errors, []);
       await page.close();

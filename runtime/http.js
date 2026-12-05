@@ -49,6 +49,13 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   route('GET','/api/tasks',(req,res)=>json(res,200,q('SELECT id,bot_id,thread,status,source,requested_model,actual_model,route_reason,fallback_reason,backend,input_tokens,output_tokens,started_at,ended_at,last_error,parent_run FROM runs ORDER BY id DESC LIMIT 200').all()));
   route('POST','/api/tasks',submission(false));
   route('GET','/api/runs/:id',(req,res,p)=>json(res,200,taskResult(p.id)));
+  // Which agent ran each task, for many tasks at once: a long conversation names dozens of them.
+  route('GET','/api/run-owners',(req,res,p,url)=>{
+    const ids=[...new Set(String(url.searchParams.get('ids')||'').split(',').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))].slice(0,200);
+    const owners={};
+    if(ids.length)for(const r of q(`SELECT id,bot_id FROM runs WHERE id IN (${ids.map(()=>'?').join(',')})`).all(...ids))owners[r.id]=r.bot_id;
+    json(res,200,owners);
+  });
   route('GET','/api/runs/:id/events',(req,res,p)=>json(res,200,{events:events(Number(p.id)),tools:q('SELECT * FROM tool_calls WHERE run_id=? ORDER BY started_at,id').all(Number(p.id))}));
   route('POST','/api/runs/:id/resume',async(req,res,p)=>json(res,200,{runId:resumeRun(p.id,await body(req))}));
   route('POST','/api/tool-calls/:id/resolve',async(req,res,p)=>{

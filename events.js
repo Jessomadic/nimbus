@@ -8,8 +8,17 @@ export function addClient(res,{authorized=()=>true,sessionToken=null}={}) {
 export function revokeClients(sessionToken){for(const [res,client] of clients)if(client.sessionToken===sessionToken){clients.delete(res);res.end();}}
 export function revalidateClients(){for(const [res,client] of clients)if(!client.authorized()){clients.delete(res);res.end();}}
 
+// Every broadcast carries the next number as its event id. A page compares the number its
+// snapshot was built at with the hello sent when its live stream opens, and reloads the
+// snapshot only when something happened in between.
+// The numbers restart with the server, so each run also has its own id.
+let sequence = 0;
+const run = Math.random().toString(36).slice(2, 10);
+export const eventSequence = () => run + ':' + sequence;
+export const helloLine = () => `event: hello\ndata: ${JSON.stringify({ seq: eventSequence() })}\n\n`;
+
 export function broadcast(type, data) {
-  const line = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  const line = `id: ${++sequence}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   revalidateClients();for (const res of clients.keys()) res.write(line);
 }
 
