@@ -1439,7 +1439,7 @@ function adminAuth(req) {
     && directLocal(req);
 }
 
-const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/login/options','/api/passkeys/login/verify','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', WBA_DIRECTORY, '/agent', '/agent/check']);
+const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/login/options','/api/passkeys/login/verify','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', '/mobile.css', WBA_DIRECTORY, '/agent', '/agent/check']);
 function checkAuth(req, res, url) {
   if(!AUTH_ON&&!directLocal(req)){json(res,503,{error:'Authentication must be configured before remote access'});return false;}
   if(!directLocal(req)&&!secureRequest(req)){json(res,403,{error:'HTTPS is required'});return false;}
