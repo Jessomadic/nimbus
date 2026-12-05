@@ -13,6 +13,8 @@ export const LUMOS_DEFAULTS={
   completeUrl:'http://127.0.0.1:12436/complete',
   botId:null,
   homeDir:'',
+  // How prompts refer to the person Lumos serves ("the owner's message"); set a first name in nimbus.config.json.
+  ownerName:'the owner',
   schedulesEnabled:false,
   python:'',
   topicTimeoutSeconds:12,
@@ -32,6 +34,7 @@ export function validateLumosConfig(l){
   loopback(l.bridgeUrl,'bridge URL');loopback(l.completeUrl,'completion URL');
   if(l.botId!==null&&(!Number.isSafeInteger(l.botId)||l.botId<1))throw new Error('Invalid Lumos worker id');
   for(const key of ['bridgeConfigPath','ownerConfigPath','homeDir','python'])if(typeof l[key]!=='string')throw new Error(`Invalid Lumos ${key}`);
+  if(typeof l.ownerName!=='string'||!/^[^\x00-\x1f\x7f<>]{1,40}$/.test(l.ownerName.trim()))throw new Error('Invalid Lumos ownerName');
   if(!Number.isFinite(l.topicTimeoutSeconds)||l.topicTimeoutSeconds<2||l.topicTimeoutSeconds>20)throw new Error('Invalid Lumos topic timeout');
   if(!l.voice||typeof l.voice!=='object'||['url','model','voice','ffmpeg'].some(k=>typeof l.voice[k]!=='string'))throw new Error('Invalid Lumos voice settings');
   if(l.voice.url){let u;try{u=new URL(l.voice.url);}catch{throw new Error('Invalid Lumos voice server URL');}if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw new Error('Lumos voice server URL must be http(s) without credentials');}

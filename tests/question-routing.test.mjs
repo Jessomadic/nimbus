@@ -19,12 +19,12 @@ function fixture(t,{disk=false}={}){
     CREATE TABLE project_continuations(run_id INTEGER PRIMARY KEY,project TEXT,stopped INTEGER);
     INSERT INTO project_continuations VALUES(930,'parity',0);`);
   const events=[],state={get db(){return db;},get q(){return sql=>db.prepare(sql);},events};
-  state.service=new QuestionRouter({db,emit:(event,payload)=>events.push({event,payload}),humanOwner:'jesse'});
+  state.service=new QuestionRouter({db,emit:(event,payload)=>events.push({event,payload}),humanOwner:'owner'});
   state.create=()=>{const value=state.service.create({runId:956,callId:'956:ask',questions:[{question:'Use the private fail-closed registry?',options:['Implement it','Use the existing adapter']} ]});state.q("UPDATE runs SET status='waiting_input' WHERE id=956").run();return value;};
   state.actor={runId:930,botId:22,callId:'930:answer'};
-  state.host={authenticated:true,principal:'jesse'};
+  state.host={authenticated:true,principal:'owner'};
   state.close=()=>db.close();
-  state.reopen=()=>{db.close();db=new DatabaseSync(path.join(dir,'questions.db'));state.service=new QuestionRouter({db,humanOwner:'jesse'});};
+  state.reopen=()=>{db.close();db=new DatabaseSync(path.join(dir,'questions.db'));state.service=new QuestionRouter({db,humanOwner:'owner'});};
   t.after(()=>{db.close();if(dir){assert.equal(path.dirname(dir),os.tmpdir());assert.match(path.basename(dir),/^nimbus-question-test-/);fs.rmSync(dir,{recursive:true,force:true});}});
   return state;
 }
@@ -139,7 +139,7 @@ test('all child questions route to coordinator even when asking for human consen
   assert.equal(escalated.audience,'human');assert.equal(escalated.thread,'bot:22');assert.equal(s.service.listHuman().length,1);assert.equal(escalated.transportStatus,'not_sent_disabled');
   assert.throws(()=>s.service.answer(answer(escalated),s.actor),/requires the human/);
   const result=s.service.answerHuman(q.id,['Owner supplies the missing choice.'],{...s.host,expectedVersion:escalated.version});
-  assert.equal(result.answerActor.kind,'human');assert.equal(result.answerActor.principal,'jesse');
+  assert.equal(result.answerActor.kind,'human');assert.equal(result.answerActor.principal,'owner');
   assert.equal(s.q('SELECT count(*) AS n FROM approvals').get().n,0);
 });
 
@@ -237,8 +237,8 @@ test('future messaging is disabled; linked mock correlates same question and rej
   const input={correlationId:e.correlationId,expectedVersion:e.version,answers:['Mock owner answer'],idempotencyKey:'transport:1'};
   assert.throws(()=>s.service.acceptTransportReply(input,s.host),/disabled/);
   assert.throws(()=>s.service.acceptTransportReply(input,{...s.host,transport:'mock',linkedOwner:'someone'}),/disabled/);
-  assert.throws(()=>s.service.acceptTransportReply({...input,expectedVersion:1},{...s.host,transport:'mock',linkedOwner:'jesse'}),/version changed/);
-  const actor={...s.host,transport:'mock',linkedOwner:'jesse'},result=s.service.acceptTransportReply(input,actor);
+  assert.throws(()=>s.service.acceptTransportReply({...input,expectedVersion:1},{...s.host,transport:'mock',linkedOwner:'owner'}),/version changed/);
+  const actor={...s.host,transport:'mock',linkedOwner:'owner'},result=s.service.acceptTransportReply(input,actor);
   assert.equal(result.id,q.id);assert.deepEqual(s.service.acceptTransportReply(input,actor),result);
   assert.throws(()=>s.service.acceptTransportReply({...input,idempotencyKey:'transport:2'},actor),/no longer pending/);
   assert.equal(s.service.transportOutbox()[0].state,'resolved');
@@ -331,7 +331,7 @@ test('human escalation correlation is superseded when authoritative owner change
   runId=1100;s.service.reconcile();const updated=s.service.get(q.id);
   assert.notEqual(updated.correlationId,e.correlationId);assert.equal(updated.audience,'human');assert.equal(updated.version,e.version+1);
   const out=s.service.transportOutbox();assert.equal(out.find(x=>x.correlationId===e.correlationId).state,'superseded');assert.equal(out.filter(x=>x.state==='disabled').length,1);
-  assert.throws(()=>s.service.acceptTransportReply({correlationId:e.correlationId,expectedVersion:e.version,answers:['stale']},{...s.host,transport:'mock',linkedOwner:'jesse'}),/version changed/);
+  assert.throws(()=>s.service.acceptTransportReply({correlationId:e.correlationId,expectedVersion:e.version,answers:['stale']},{...s.host,transport:'mock',linkedOwner:'owner'}),/version changed/);
 });
 
 test('parked adopted owner gets question-only attention without changing waiting-tool dependency',t=>{

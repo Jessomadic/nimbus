@@ -20,11 +20,11 @@ The sidebar starts with the Orchestrator. Its disclosure control collapses the w
 
 Group layout and agent placement are saved on the server across devices. Moving a displayed parent agent carries its visible subagents; delegation parents, instructions, memory, histories and tool permissions stay intact. **Settings → Display group** remains available for moving a single agent. Collapse preferences stay in your browser, and parent-group badges include nested activity and attention indicators. The root Orchestrator stays fixed above the groups; Group chats retains its own chat membership.
 
-This installation exposes remote iPhone access through a Cloudflare Tunnel at [nimbus.jessecopas.com](https://nimbus.jessecopas.com). A new installation needs its own tunnel or reverse proxy. See [remote access](docs/REMOTE-ACCESS.md) for home-screen installation, live updates, authentication and network verification.
+Remote iPhone access is exposed through a Cloudflare Tunnel at your own public address (`NIMBUS_PUBLIC_ORIGIN`). A new installation needs its own tunnel or reverse proxy. See [remote access](docs/REMOTE-ACCESS.md) for home-screen installation, live updates, authentication and network verification.
 
 ## Changes from the base project
 
-Version **0.2.0** builds on base commit [`c373399`](https://github.com/Jessomadic/nimbus/commit/c373399). Development changes are published in separate `feat`, `fix` and documentation commits so each area can be reviewed in Git history.
+Version **0.2.0** builds on base commit `c373399` of the original Nimbus repository. Development changes are published in separate `feat`, `fix` and documentation commits so each area can be reviewed in Git history.
 
 | Feature area | What changed |
 | --- | --- |
@@ -48,7 +48,7 @@ External connectors, desktop control, generated media, the Hermes/Lumos bridge a
 .\Start-Nimbus.ps1
 ```
 
-Open `http://127.0.0.1:8787` for a fresh local installation, or the configured HTTPS address for remote access. This installation's owner login is **Jessomadic + the existing password + a required passkey**; passkey enrollment requires the configured canonical HTTPS origin. Follow [passkey setup](docs/PASSKEYS.md) for first enrollment, additional keys and owner recovery. To display the generated dashboard password locally:
+Open `http://127.0.0.1:8787` for a fresh local installation, or the configured HTTPS address for remote access. The owner login is **the configured owner username (`NIMBUS_USERNAME`) + the existing password + a required passkey**; passkey enrollment requires the configured canonical HTTPS origin. Follow [passkey setup](docs/PASSKEYS.md) for first enrollment, additional keys and owner recovery. To display the generated dashboard password locally:
 
 ```powershell
 node bin/ui-password.mjs
@@ -163,4 +163,5 @@ The optional cancellation check deliberately leaves its worker task held for rev
 
 ## Attribution
 
-This Windows port builds on [Jessomadic/nimbus](https://github.com/Jessomadic/nimbus), whose original documentation credits [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history and interface identity are preserved.
+This Windows port builds on the original Nimbus project (the repository this one was forked from), whose original documentation credits [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history and interface identity are preserved.
+

@@ -3,7 +3,8 @@
 // the owner's actual passkey. Real signatures are exercised by isolated tests.
 import fs from 'node:fs';import path from 'node:path';import https from 'node:https';import assert from 'node:assert/strict';
 import {unprotect} from '../runtime/credentials.js';
-const origin=new URL(process.env.NIMBUS_PUBLIC_ORIGIN||'https://nimbus.jessecopas.com');
+const originText=process.env.NIMBUS_PUBLIC_ORIGIN;if(!originText){console.error('Set NIMBUS_PUBLIC_ORIGIN to your public https address');process.exit(2);}
+const origin=new URL(originText);
 assert.equal(origin.protocol,'https:');assert.ok(!origin.username&&!origin.password);
 const data=path.resolve(process.env.NIMBUS_DATA||'data'),file=path.join(data,'verification',`owner-auth-${Date.now()}.json`),receipt={origin:origin.origin,at:new Date().toISOString(),checks:[]};
 fs.mkdirSync(path.dirname(file),{recursive:true});const save=()=>fs.writeFileSync(file,JSON.stringify(receipt,null,2)+'\n');

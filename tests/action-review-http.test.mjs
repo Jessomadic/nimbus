@@ -184,7 +184,7 @@ async function fixture(t, { accounts = false, noPassword = false, startupMayRefu
     NIMBUS_ALLOWED_EMAILS: accounts ? accountEmail : '',
     NIMBUS_ALLOW_NO_PASSWORD: noPassword ? '1' : '0',
     NIMBUS_PUBLIC_ORIGIN: 'https://nimbus.fixture.invalid',
-    NIMBUS_USERNAME: username?'Jessomadic':'',
+    NIMBUS_USERNAME: username?'owner-example':'',
   });
   const child = spawn(process.execPath, ['--no-warnings', 'server.js'], {
     cwd: repository, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],

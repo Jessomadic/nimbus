@@ -1,16 +1,16 @@
 # Username, password and required passkey
 
-The owner signs in with the configured owner username (`NIMBUS_USERNAME`). The existing password remains unchanged. Named-owner mode offers two sign-in paths: the username/password plus a verified passkey, or a verified passkey alone (see [Passkey-only sign-in](#passkey-only-sign-in)). A correct password alone never issues an app session. The first passkey is created directly on the sign-in device after verifying the username/password. Once enrolled, a password alone cannot register another key.
+The owner is the account named by `NIMBUS_USERNAME`. The existing password remains unchanged. Named-owner mode offers two sign-in paths: the username/password plus a verified passkey, or a verified passkey alone (see [Passkey-only sign-in](#passkey-only-sign-in)). A correct password alone never issues an app session. The first passkey is created directly on the sign-in device after verifying the username/password. Once enrolled, a password alone cannot register another key.
 
 ## First enrollment
 
-Open **https://nimbus.jessecopas.com** in Safari on the iPhone or a passkey-capable browser on the PC. Enter **Jessomadic** and the existing password, then choose **Continue**. Nimbus opens the device's passkey creation prompt automatically. Approve on the device or security key to finish signing in. No enrollment link is needed.
+Open your public address (`NIMBUS_PUBLIC_ORIGIN`, for example `https://nimbus.example.test`) in Safari on the iPhone or a passkey-capable browser on the PC. Enter the owner username and the existing password, then choose **Continue**. Nimbus opens the device's passkey creation prompt automatically. Approve on the device or security key to finish signing in. No enrollment link is needed.
 
 The device must perform user verification. Nimbus stores only the public credential; its server never generates or saves the device's private key. This final physical-device step must be completed by the owner. If the native prompt is cancelled or the browser requires another gesture, choose **Create passkey** on the displayed step to retry. No app access is granted until verification succeeds.
 
 Automatic first enrollment is allowed only while both the credential count and the durable owner credential version are zero. The first completed registration increments that version and invalidates other pending first-enrollment challenges. Losing keys or deleting database credential rows later does not reopen automatic enrollment.
 
-For later sign-ins, enter the username/password and choose **Continue**. Nimbus automatically opens the passkey verification prompt; a **Verify passkey** button remains available for retry. Passkeys are bound to this exact HTTPS origin and `nimbus.jessecopas.com` relying-party ID. A key registered here is not a localhost key; localhost login shows the canonical sign-in address.
+For later sign-ins, enter the username/password and choose **Continue**. Nimbus automatically opens the passkey verification prompt; a **Verify passkey** button remains available for retry. Passkeys are bound to this exact HTTPS origin and relying-party ID (the hostname of `NIMBUS_PUBLIC_ORIGIN`). A key registered here is not a localhost key; localhost login shows the canonical sign-in address.
 
 ## Passkey-only sign-in
 
@@ -28,7 +28,7 @@ If every registered device/key is lost, run this on the trusted Nimbus PC:
 node --no-warnings --env-file-if-exists=.env bin/passkeys.mjs enroll
 ```
 
-Open the resulting **one-time, 15-minute HTTPS recovery link**, enter **Jessomadic** and the existing password, then approve creation on the replacement device. The local administration interface is required to issue this recovery link. The normal public sign-in page cannot replace an already enrolled key using just the password.
+Open the resulting **one-time, 15-minute HTTPS recovery link**, enter the owner username and the existing password, then approve creation on the replacement device. The local administration interface is required to issue this recovery link. The normal public sign-in page cannot replace an already enrolled key using just the password.
 
 The recovery link is consumed when the correct username/password starts registration. Cancelling the native prompt can retry that short-lived challenge. If recovery is reloaded or restarted, generate a fresh link. The browser removes the recovery secret from its address bar and keeps it only in the login module's closure. No recovery link is involved in ordinary first enrollment.
 
@@ -42,7 +42,7 @@ If all devices are lost, the Windows owner can generate another one-time enrollm
 
 ## Implementation and verification
 
-- Fixed `NIMBUS_USERNAME=Jessomadic` and `NIMBUS_PUBLIC_ORIGIN=https://nimbus.jessecopas.com` in the ignored local `.env`. Username matching is case-insensitive; username-only or password-only sign-in is rejected.
+- Fixed `NIMBUS_USERNAME` (the owner username) and `NIMBUS_PUBLIC_ORIGIN` (for example `https://nimbus.example.test`) in the ignored local `.env`. Username matching is case-insensitive; username-only or password-only sign-in is rejected.
 - Standards verification uses pinned `@simplewebauthn/server` and a locally bundled `@simplewebauthn/browser`. Registration uses resident credentials, user verification required and no identifying attestation. Authentication requires user presence/verification, the exact origin/RP ID, the saved credential key and valid counter behavior.
 - Five-minute, single-use challenges are bound to the password credential version, passkey version, ceremony kind and a separate HttpOnly/Secure host-only browser cookie. Pending registration has no access to private APIs. Management also binds to its originating authenticated session before and after cryptographic verification.
 - SQLite retains public keys, random owner user handle, counters, labels and timestamps. The normal encrypted backup includes this public credential state. Restores discard browser sessions and require a new sign-in; using the same hostname/RP ID preserves the registered key relationship. Changing hostname requires an explicit new enrollment plan.

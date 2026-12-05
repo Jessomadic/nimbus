@@ -1,6 +1,6 @@
 # Nimbus access security
 
-The public deployment accepts two sign-in paths: **the owner username (`NIMBUS_USERNAME`), the existing password and a passkey**, or a **passkey alone** (on by default; see below). Either path is followed by a valid server-issued session for worker state, chats, tasks, files, browsers, terminals, tools, settings, updates and activity streams. First physical passkey enrollment is an owner action; see [setup and recovery](PASSKEYS.md). The login page, minimal `{ "ok": true }` health response and public branding/offline assets are intentionally public. The tunnel stays on HTTP `127.0.0.1:8787`; browsers connect through your public address (`NIMBUS_PUBLIC_ORIGIN`).
+The public deployment accepts two sign-in paths: **the owner username (`NIMBUS_USERNAME`), the existing password and a passkey**, or a **passkey alone** (on by default; see below). Either path is followed by a valid server-issued session for worker state, chats, tasks, files, browsers, terminals, tools, settings, updates and activity streams. First physical passkey enrollment is an owner action; see [setup and recovery](PASSKEYS.md). The login page, minimal `{ "ok": true }` health response and public branding/offline assets are intentionally public. The tunnel stays on HTTP `127.0.0.1:8787`; browsers connect through the public HTTPS address (`NIMBUS_PUBLIC_ORIGIN`).
 
 ## Authentication and sessions
 
