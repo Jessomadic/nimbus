@@ -1,0 +1,74 @@
+<UserControl
+    x:Class="Nimbus.Desktop.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="760" Margin="32,12,32,32" Spacing="12" HorizontalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <Button Click="OnBack" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Back to Nimbus">
+                    <FontIcon Glyph="&#xE72B;" FontSize="14" />
+                </Button>
+                <TextBlock Text="Desktop settings" FontSize="28" FontWeight="SemiBold" />
+            </StackPanel>
+
+            <TextBlock Text="Server" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel Spacing="6">
+                    <TextBlock x:Name="StatusLine" FontSize="16" />
+                    <TextBlock x:Name="HealthLine" Opacity="0.75" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+                        <Button x:Name="StartBtn" Content="Start" Click="OnStart" />
+                        <Button x:Name="RestartBtn" Content="Restart" Click="OnRestart" />
+                        <Button x:Name="StopBtn" Content="Stop" Click="OnStop" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Nimbus server folder" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBox x:Name="FolderBox" IsReadOnly="True" />
+                        <Button Grid.Column="1" Content="Change…" Click="OnChangeFolder" />
+                    </Grid>
+                    <TextBlock x:Name="FolderNote" Opacity="0.75" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Open data folder" Click="OnOpenData" />
+                        <Button Content="Open logs" Click="OnOpenLogs" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="Behaviour" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel Spacing="10">
+                    <ToggleSwitch x:Name="SignInToggle" Header="Start Nimbus when I sign in" OnContent="On" OffContent="Off" Toggled="OnSignInToggled" />
+                    <TextBlock Text="Starts this app minimised to the tray with --background; it makes sure the server is running." Opacity="0.7" TextWrapping="Wrap" />
+                    <ToggleSwitch x:Name="TrayToggle" Header="Closing the window keeps Nimbus in the tray" OnContent="On" OffContent="Off" Toggled="OnTrayToggled" />
+                    <ToggleSwitch x:Name="ToastToggle" Header="Desktop notifications (approvals, questions, failed or paused runs, unexpected stops)" OnContent="On" OffContent="Off" Toggled="OnToastToggled" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Send test notification" Click="OnTestToast" />
+                        <TextBlock x:Name="ToastResult" VerticalAlignment="Center" Opacity="0.75" TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="LegacyCard" Style="{StaticResource CardBorder}" Visibility="Collapsed">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="LegacyText" TextWrapping="Wrap" />
+                    <TextBlock Text="That task starts Nimbus on its own. You can keep it, or disable it if this app should handle sign-in startup instead." Opacity="0.7" TextWrapping="Wrap" />
+                    <Button x:Name="LegacyButton" Content="Disable the older startup task" Click="OnDisableLegacy" HorizontalAlignment="Left" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="Other" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel Spacing="8">
+                    <Button Content="Open Nimbus in the browser" Click="OnBrowser" />
+                    <TextBlock x:Name="VersionText" Opacity="0.75" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

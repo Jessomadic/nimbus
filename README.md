@@ -164,3 +164,7 @@ The optional cancellation check deliberately leaves its worker task held for rev
 ## Attribution
 
 This Windows port builds on [Jessomadic/nimbus](https://github.com/Jessomadic/nimbus), whose original documentation credits [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history and interface identity are preserved.
+
+## Desktop app
+
+A native Windows app (WinUI 3 with the web UI in WebView2, tray icon, Windows notifications, start at sign-in) lives in [`desktop/`](desktop/README.md). Build it with `desktop\build.ps1` and install it per user with `desktop\install.ps1`. It supervises the same server through `Start-Nimbus.ps1` and `Stop-Nimbus.ps1` and does not change the remote listener. The build is unsigned, so SmartScreen may warn on first run.

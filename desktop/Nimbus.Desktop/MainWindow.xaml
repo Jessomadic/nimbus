@@ -1,0 +1,65 @@
+<Window
+    x:Class="Nimbus.Desktop.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Nimbus.Desktop"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+    Title="Nimbus">
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Custom title bar. DragRegion is the only drag area, so the buttons stay clickable. -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="RightInset" Width="0" />
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="DragRegion" Grid.Column="0" Orientation="Horizontal" Spacing="10" Padding="12,0,0,0" Background="Transparent">
+                <Image Source="Assets/Nimbus.png" Width="18" Height="18" VerticalAlignment="Center" />
+                <TextBlock Text="Nimbus" VerticalAlignment="Center" FontSize="12" />
+                <Ellipse x:Name="StatusDot" Width="8" Height="8" VerticalAlignment="Center" Fill="Gray" />
+                <TextBlock x:Name="StatusText" Text="Checking" VerticalAlignment="Center" FontSize="12" Opacity="0.75" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="0,0,6,0">
+                <Button x:Name="BrowserButton" Style="{StaticResource SubtleButtonStyle}" Height="32" Click="OnOpenInBrowser" ToolTipService.ToolTip="Open in browser">
+                    <FontIcon Glyph="&#xE774;" FontSize="14" />
+                </Button>
+                <Button x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Height="32" Click="OnSettingsClick" ToolTipService.ToolTip="Desktop settings">
+                    <FontIcon Glyph="&#xE713;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <Grid x:Name="Body" Grid.Row="1">
+            <controls:WebView2 x:Name="Web" Visibility="Collapsed" />
+
+            <!-- Starting / stopping -->
+            <StackPanel x:Name="BusyPanel" Visibility="Visible" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16">
+                <ProgressRing IsActive="True" Width="48" Height="48" />
+                <TextBlock x:Name="BusyText" Text="Starting Nimbus…" FontSize="20" HorizontalAlignment="Center" />
+                <TextBlock x:Name="BusySub" Text="Checking the server." Opacity="0.7" HorizontalAlignment="Center" />
+            </StackPanel>
+
+            <!-- Stopped / error -->
+            <ScrollViewer x:Name="ProblemPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="720" Margin="32" Spacing="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <FontIcon x:Name="ProblemIcon" Glyph="&#xE7BA;" FontSize="36" HorizontalAlignment="Left" />
+                    <TextBlock x:Name="ProblemTitle" FontSize="24" FontWeight="SemiBold" Text="Nimbus is not running" TextWrapping="Wrap" />
+                    <TextBox x:Name="ProblemDetail" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" MaxHeight="320" FontFamily="Consolas" FontSize="12" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="StartButton" Style="{StaticResource AccentButtonStyle}" Content="Start Nimbus" Click="OnStartClick" />
+                        <Button Content="Open logs" Click="OnOpenLogs" />
+                        <Button Content="Open in browser" Click="OnOpenInBrowser" />
+                        <Button Content="Desktop settings" Click="OnSettingsClick" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <local:SettingsView x:Name="Settings" Visibility="Collapsed" />
+        </Grid>
+    </Grid>
+</Window>
