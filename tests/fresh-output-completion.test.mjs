@@ -5,13 +5,14 @@ const own=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-fresh-'));
 const hash=b=>createHash('sha256').update(b).digest('hex'),hp=p=>hash(fs.readFileSync(p));
 const fixture=own,report={tests:[],modules:[],fixture,provenance:'Portable repository regression; scripted inference, real host execution'};
 process.env.NIMBUS_DATA=fixture+'/data';process.env.NIMBUS_CONFIG=fixture+'/config.json';
-fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({cloud:{enabled:false},local:{enabled:true,autoStart:false,model:'fixture'},browser:{enabled:false},workers:{maxConcurrent:1,permissionMode:'all'},connectors:[]}));
+fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({claude:{enabled:false},cloud:{enabled:false},local:{enabled:true,autoStart:false,model:'fixture'},browser:{enabled:false},workers:{maxConcurrent:1,permissionMode:'all'},connectors:[]}));
 const urlFor=rel=>new URL('../'+rel,import.meta.url).href;
 const mocked=new Map(['runtime/local.js','runtime/router.js','runtime/codex.js','runner.js'].map(r=>[urlFor(r),r]));
 registerHooks({load(url,ctx,next){
  const rel=mocked.get(url);if(!rel)return next(url,ctx);
  let source=fs.readFileSync(fileURLToPath(url),'utf8');
  if(rel==='runtime/local.js')source=source.replace('export async function localChat(', 'async function unusedLocalChat(')+'\nexport async function localChat(messages,options){return globalThis.fixtureProvider(messages,options);}\n';
+ if(rel==='runtime/local.js')source=source.replace('export async function localAvailability(', 'async function unusedLocalAvailability(')+'\nexport async function localAvailability(){return {available:true,reason:"portable fixture"};}\n';
  if(rel==='runtime/router.js')source=source.replace('export async function chooseRoute(', 'async function unusedChooseRoute(')+'\nexport async function chooseRoute(){return {tier:"local",effort:"low",reason:"portable fixture"};}\n';
  if(rel==='runtime/codex.js')source=source.replace('export async function cloudStatus(', 'async function unusedCloudStatus(')+'\nexport async function cloudStatus(){return {available:false};}\n';
  if(rel==='runner.js')source+='\nexport {askFromWorker as fixtureAsk};\n';

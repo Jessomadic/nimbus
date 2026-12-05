@@ -6,7 +6,7 @@ const candidate=fileURLToPath(new URL('../../',import.meta.url));
 const url=p=>pathToFileURL(path.join(candidate,p)).href;
 const data=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-scheduled-quiet-'));
 process.env.NIMBUS_DATA=data;process.env.NIMBUS_CONFIG=path.join(data,'fixture-config.json');
-fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({local:{enabled:true,managed:{enabled:false}},cloud:{enabled:false},routing:{maxAttempts:1},workers:{maxConcurrent:1,maxSteps:8}}));
+fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({claude:{enabled:false},local:{enabled:true,managed:{enabled:false}},cloud:{enabled:false},routing:{maxAttempts:1},workers:{maxConcurrent:1,maxSteps:8}}));
 let behavior,seen=[],effects=0,network=0;
 globalThis.fetch=async()=>{network++;throw Error('network forbidden in independent fixture')};
 const digest=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');

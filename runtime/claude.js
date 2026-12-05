@@ -20,6 +20,7 @@ import {dynamicToolNames} from './tool-names.js';
 import {protect,unprotect} from './credentials.js';
 import {DATA_DIR} from './data-dir.js';
 import {claudePlanTiers} from './plan-models.js';
+import {classifyClaudeError,formatReset} from './provider-limits.js';
 
 const BRIDGE=path.join(path.dirname(fileURLToPath(import.meta.url)),'claude-bridge.mjs');
 export const claudeSlots=new Slots(2);
@@ -96,13 +97,54 @@ async function readClaudeStatus(c){
       excludedTiers:Object.keys(CLAUDE_TIERS).filter(tier=>!allowedTiers.includes(tier)),
       models:allowedTiers.map(tier=>({id:tier,model:resolveClaudeModel(tier,c),name:'Claude '+tier.slice(7)[0].toUpperCase()+tier.slice(8)}))};
   }catch(error){data={ok:false,enabled:true,subscription:false,mode:hasToken?'token':'none',models:[],allowedTiers:[],error:/ENOENT/.test(error.message)?`Claude Code was not found (tried ${bin}). Install it or set claude.bin.`:error.message};}
-  if(data.ok&&claudeLimitedUntil>Date.now())data={...data,ok:false,limited:true,limitedUntil:claudeLimitedUntil};
+  const limit=claudeLimitState();
+  if(data.ok&&limit)data={...data,ok:false,limited:true,limitedUntil:limit.until,limitReason:limit.reason,limitedPaidOnly:limit.paidOnly};
   statusCache={at:Date.now(),data};return data;
 }
 // A usage-limit result marks Claude unavailable so routing moves to the next best
 // provider instead of retrying a blocked subscription.
-let claudeLimitedUntil=0;
-export function markClaudeLimited(ms=15*60000){claudeLimitedUntil=Date.now()+ms;statusCache=null;}
+// paidOnly: the subscription window is spent and only paid extra usage remains, so
+// the block applies to callers that are not allowed to spend (billing.allowPaidUsage).
+let claudeLimit=null;
+export function markClaudeLimited(ms=15*60000,{reason='',paidOnly=false}={}){claudeLimit={until:Date.now()+ms,reason,paidOnly};statusCache=null;}
+export function claudeLimitState({allowPaid=false}={}){
+  if(!claudeLimit||claudeLimit.until<=Date.now())return null;
+  return claudeLimit.paidOnly&&allowPaid?null:claudeLimit;
+}
+export function clearClaudeLimit(){claudeLimit=null;lastRateLimit=null;statusCache=null;}
+// Last rate_limit_event of a Claude Code stream (see rateLimitVerdict).
+let lastRateLimit=null;
+const WINDOWS={five_hour:'5-hour window',seven_day:'7-day window'};
+const windowLabel=type=>WINDOWS[type]||(type?String(type).replace(/_/g,' ')+' window':'');
+// Decides whether a rate_limit_info record stops the turn. Claude Code moves into paid
+// extra usage when the subscription window is spent: isUsingOverage is true, or the
+// window is rejected while overage is allowed. total_cost_usd is not evidence of that,
+// it is reported for subscription use too.
+export function rateLimitVerdict(info,{allowPaid=false,now=Date.now()}={}){
+  if(!info||typeof info!=='object')return null;
+  const overageAllowed=['allowed','allowed_warning'].includes(info.overageStatus);
+  const rejected=info.status==='rejected';
+  const usingPaid=info.isUsingOverage===true||rejected&&overageAllowed;
+  if(!rejected&&!usingPaid)return null;
+  if(usingPaid&&allowPaid)return null;
+  const resetMs=Number.isFinite(info.resetsAt)?info.resetsAt*1000:now+60*60000;
+  const until=resetMs>now?resetMs:now+60*60000;
+  const label=windowLabel(info.rateLimitType),when=`resets ${formatReset(until,now)}`;
+  const detail=`(${[label,when].filter(Boolean).join(', ')})`;
+  return usingPaid
+    ?{until,paid:true,reason:`subscription usage limit reached ${detail} — stopped before paid extra usage`}
+    :{until,paid:false,reason:`usage limit reached ${detail}`};
+}
+export function noteClaudeRateLimit(info){lastRateLimit=info&&typeof info==='object'?info:null;}
+// Why Claude must not be used right now, from the limit memo or the last rate-limit
+// record (only while its reset is still in the future), or null.
+export function claudeBlock({allowPaid=false,now=Date.now()}={}){
+  const memo=claudeLimitState({allowPaid});
+  if(memo)return {until:memo.until,reason:memo.reason||`usage limit reached (resets ${formatReset(memo.until,now)})`};
+  const verdict=lastRateLimit&&Number.isFinite(lastRateLimit.resetsAt)&&lastRateLimit.resetsAt*1000>now?rateLimitVerdict(lastRateLimit,{allowPaid,now}):null;
+  return verdict?{until:verdict.until,reason:verdict.reason}:null;
+}
+function claudeLimitError(reason,until,detail){return Object.assign(new Error('Claude: '+reason),{code:'claude_limit',reason,resetAt:until,detail});}
 // A model the plan does not include (for example Fable on Pro) is skipped for an
 // hour so routing goes straight to the next best model; other Claude models stay usable.
 const unavailableModels=new Map();
@@ -147,8 +189,11 @@ export function claudeArgs({model,effort,systemPromptFile,mcpConfigFile}){
 }
 
 // Same contract as codexTurn: returns {text, model, threadId, usage, unconsumedToolResults}.
-export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000}){
+export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false}){
   const c=config();claudeSlots.limit=c.claude?.maxConcurrent||2;
+  // Never start a turn that Claude Code would bill as paid extra usage, or into a known limit.
+  const blocked=claudeBlock({allowPaid:allowPaid===true});
+  if(blocked)throw claudeLimitError(blocked.reason,blocked.until);
   const release=await claudeSlots.acquire(signal);
   let child,bridge,silenceTimer,scratch;
   try{
@@ -229,6 +274,14 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
           if(block.is_error===true)onEvent('native_tool_refused',{name,count:nativeRequests});
           else holdNative(`built-in tool ${name} returned a result`);
         }
+      }else if(msg.type==='rate_limit_event'){
+        noteClaudeRateLimit(msg.rate_limit_info);
+        const verdict=rateLimitVerdict(msg.rate_limit_info,{allowPaid:allowPaid===true});
+        if(verdict){
+          markClaudeLimited(verdict.until-Date.now(),{reason:verdict.reason,paidOnly:verdict.paid});
+          onEvent('provider_limit',{code:'claude_limit',reason:verdict.reason,resetAt:verdict.until,paid:verdict.paid});
+          fail(claudeLimitError(verdict.reason,verdict.until));
+        }
       }else if(msg.type==='result'){
         result=msg;
         if(nativePending.size)holdNative(`${[...nativePending.values()].join(', ')} got no answer from Claude Code`);
@@ -242,8 +295,13 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     if(!result)throw new Error(`Claude Code exited (${exit}) without a result. ${stderr.slice(-700)}`);
     if(result.is_error){
       const text=String(result.result||result.subtype||'Claude Code error');
-      if(/out of usage credits|switch to another model|not available (on|for) your plan|model.*not (found|available)|invalid model/i.test(text)){markClaudeModelUnavailable(model);throw Object.assign(new Error(`Claude model ${model} is not available on this subscription: ${text}`),{code:'claude_model_unavailable'});}
-      if(/usage limit|rate.?limit|limit reached|resets at/i.test(text)){markClaudeLimited();throw Object.assign(new Error('Claude subscription limit reached: '+text),{code:'claude_limit'});}
+      const known=classifyClaudeError(text);
+      if(known?.code==='claude_model_unavailable'){markClaudeModelUnavailable(model);throw Object.assign(new Error(`Claude model ${model} is not available on this subscription: ${text}`),{code:'claude_model_unavailable'});}
+      if(known?.code==='claude_limit'){
+        const until=known.resetAt&&known.resetAt>Date.now()?known.resetAt:Date.now()+60*60000;
+        markClaudeLimited(until-Date.now(),{reason:known.reason});
+        throw claudeLimitError(known.reason,until,text.slice(0,300));
+      }
       if(/login|authenticat|oauth|401/i.test(text))throw Object.assign(new Error('Claude is not signed in: '+text+'. Connect Claude from the user menu.'),{code:'claude_auth'});
       throw new Error('Claude Code: '+text);
     }

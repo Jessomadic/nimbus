@@ -65,6 +65,9 @@ export const defaults = {
     contextTokens: 131072, maxConcurrent: 1, resourceCeiling: 90, timeoutSeconds: 240,
     tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:12438/health' },
   routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {} },
+  // Paid usage (Claude extra usage, purchased Codex credits) is never used unless the owner turns it on,
+  // here for every agent or per agent with the allow_paid_usage setting.
+  billing: { allowPaidUsage: false },
   workers: { maxConcurrent: 4, executionMode: 'bounded', maxSteps: 32, timeoutMinutes: 45, approvalPollMs: 500, permissionMode: 'rules' },
   toolDevelopment: { maxAutomaticContinuations: 3, maxAutomaticRepairs: 2 },
   context: { automaticCompression: true, maxHistoryChars: 240000, maxToolChars: 12000 },
@@ -109,6 +112,7 @@ export function validateConfig(c) {
   if(!Object.keys(c.claude.models||{}).every(k=>claudeTiers.includes(k))||!Array.isArray(c.claude.disabledTiers)||c.claude.disabledTiers.some(t=>!claudeTiers.includes(t)))throw new Error('Unknown Claude model tier');
   const rankable=['luna','terra','sol','astra',...claudeTiers];
   for(const [category,order] of Object.entries(c.routing.providerRanking||{}))if(!Array.isArray(order)||order.some(t=>!rankable.includes(t)))throw new Error(`Invalid provider ranking for ${category}`);
+  if(typeof c.billing?.allowPaidUsage!=='boolean')throw new Error('Allow paid usage must be a boolean');
   if(!Array.isArray(c.local.approvedModels)||c.local.approvedModels.some(m=>typeof m!=='string'))throw new Error('Invalid local model allowlist');
   return c;
 }

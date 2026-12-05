@@ -32,6 +32,8 @@ import {claudeQuick} from './runtime/claude-quick.js';
 import {discoverSkills} from './runtime/skills.js';
 import {localChat} from './runtime/local.js';
 import {claudeStatus} from './runtime/claude.js';
+import {validateWaterfall,customWaterfall,effectiveWaterfall} from './runtime/provider-catalog.js';
+import {waterfallStatus} from './runtime/waterfall.js';
 import {openaiCatalogTiers} from './runtime/plan-models.js';
 import { cloudStatus, CodexClient } from './runtime/codex.js';
 import { localCatalog } from './runtime/local.js';
@@ -106,7 +108,7 @@ function botView(b) {
   const st = botStatus.get(b.id) || { state: 'idle', label: 'Idle' };
   const today = q("SELECT COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE bot_id=? AND started_at >= unixepoch('now','localtime','start of day','utc')").get(b.id);
   const pending = q("SELECT COUNT(*) AS n FROM approvals WHERE bot_id=? AND status='pending'").get(b.id).n;
-  return { ...b, status: pending ? { state: 'waiting', label: 'Waiting on you' } : st, today };
+  return { ...b, model_waterfall: customWaterfall(b), waterfall_effective: effectiveWaterfall(b, config()), allow_paid_usage: Number(b.allow_paid_usage) === 1, status: pending ? { state: 'waiting', label: 'Waiting on you' } : st, today };
 }
 
 function state(req) {
@@ -359,8 +361,16 @@ route('POST', '/api/admin/restart', (req, res) => {
 });
 
 // Bots
-function cleanBot(b) {
+// allow_paid_usage lets an agent spend beyond the subscription. Only the signed-in owner may set it;
+// callers other than the owner (the local admin token that scripts and agents can read) are refused.
+function cleanBot(b, { owner = false } = {}) {
   const out = {};
+  if (b.model_waterfall !== undefined) { let list; try { list = validateWaterfall(b.model_waterfall); } catch (error) { throw Object.assign(error, { statusCode: 400 }); } out.model_waterfall = list ? JSON.stringify(list) : null; }
+  if (b.allow_paid_usage !== undefined) {
+    if (!owner) throw Object.assign(new Error('Only the signed-in owner can change paid usage'), { statusCode: 403 });
+    if (![true, false, 0, 1].includes(b.allow_paid_usage)) throw new Error('allow_paid_usage must be true or false');
+    out.allow_paid_usage = b.allow_paid_usage ? 1 : 0;
+  }
   if(Object.hasOwn(b,'display_group'))out.display_group=validateDisplayGroup(b.display_group);
   for (const k of ['name', 'role', 'instructions', 'color', 'model', 'default_model', 'shape', 'runtime', 'template']) if (b[k] !== undefined) out[k] = String(b[k]);
   if(b.default_model!==undefined&&!['','local','luna','terra','sol','astra','claude-haiku','claude-sonnet','claude-opus','claude-fable'].includes(b.default_model))throw new Error('Invalid role model preference');
@@ -401,7 +411,7 @@ function saveBot(id, fields) {
 route('POST', '/api/bots', async (req, res) => {
   const b = await body(req);
   if (!b.name?.trim()) return json(res, 400, { error: 'name required' });
-  const fields=cleanBot(b);if(!Object.hasOwn(fields,'display_group'))fields.display_group=defaultDisplayGroup(fields.template);if(!Object.hasOwn(fields,'parent_bot_id')&&fields.template!=='orchestrator')fields.parent_bot_id=coordinatorParent();validateCoordinatorFields(null,fields);if(Object.hasOwn(fields,'parent_bot_id'))validateParentLink(null,fields.parent_bot_id,q('SELECT id,parent_bot_id FROM bots').all());
+  const fields=cleanBot(b,{owner:ownerRequest(req)});if(!Object.hasOwn(fields,'display_group'))fields.display_group=defaultDisplayGroup(fields.template);if(!Object.hasOwn(fields,'parent_bot_id')&&fields.template!=='orchestrator')fields.parent_bot_id=coordinatorParent();validateCoordinatorFields(null,fields);if(Object.hasOwn(fields,'parent_bot_id'))validateParentLink(null,fields.parent_bot_id,q('SELECT id,parent_bot_id FROM bots').all());
   const defaults = JSON.stringify(['shell(git push*)', 'shell(*Remove-Item*)', 'shell(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*','automation_schedule(enable)']);
   const r = q('INSERT INTO bots (name, approval_rules, tools,display_group) VALUES (?,?,?,?)').run(b.name.trim(), defaults,JSON.stringify(coreTools.map(t=>t.function.name).filter(n=>n!=='worker_result')),fields.display_group);
   json(res, 200, saveBot(r.lastInsertRowid, fields));
@@ -414,7 +424,13 @@ route('PATCH', '/api/bots/:id', async (req, res, p) => {
     if(!current)return json(res,404,{error:'Worker not found'});
     if(current.parent_bot_id!==expected)return json(res,409,{error:'Worker parent changed; refresh the roster before applying this assignment'});
   }
-  return json(res,200,saveBot(Number(p.id),cleanBot(input)));
+  return json(res,200,saveBot(Number(p.id),cleanBot(input,{owner:ownerRequest(req)})));
+});
+route('GET', '/api/bots/:id/waterfall', async (req, res, p) => {
+  const row = q('SELECT * FROM bots WHERE id=?').get(Number(p.id));
+  if (!row) return json(res, 404, { error: 'Worker not found' });
+  const { custom, effective, status } = await waterfallStatus(parseBot(row));
+  json(res, 200, { custom, effective, status: status.map(({ tier, available, reason }) => ({ tier, available, reason })) });
 });
 route('DELETE', '/api/bots/:id', (req, res, p) => {
   const coordinator=q("SELECT id FROM bots WHERE id=? AND template='orchestrator'").get(Number(p.id));
@@ -1034,6 +1050,8 @@ function cookieToken(req) {
   const t = cookie(req, isHttps(req)?'__Host-nimbus_session':'nimbus_session');
   return t && /^[a-f0-9]{64}$/.test(t) ? t : null;
 }
+// The signed-in owner, as opposed to a script or agent using the local admin token.
+function ownerRequest(req) { return !adminAuth(req) && loggedIn(req); }
 function loggedIn(req) {
   if (!AUTH_ON) return directLocal(req);
   const t = cookieToken(req);

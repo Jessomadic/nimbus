@@ -12,7 +12,7 @@ const FAKE=path.join(path.dirname(fileURLToPath(import.meta.url)),'helpers','fak
 const {config}=await import('../runtime/config.js');
 const {chooseRoute}=await import('../runtime/router.js');
 const {rankCandidates,roleCategory,backendOf,providerOf}=await import('../runtime/provider-catalog.js');
-const {claudeTurn,claudeEnv,CLAUDE_TOKEN_RE,resolveClaudeModel,claudeModelAvailable}=await import('../runtime/claude.js');
+const {claudeTurn,clearClaudeLimit,claudeEnv,CLAUDE_TOKEN_RE,resolveClaudeModel,claudeModelAvailable}=await import('../runtime/claude.js');
 const tools=[{type:'function',function:{name:'echo_tool',description:'Echo',parameters:{type:'object',properties:{text:{type:'string'}},required:['text']}}}];
 const fakeSpawn=(mode='tool')=>(cmd,args,opts)=>spawn(process.execPath,['--no-warnings',FAKE,...args],{...opts,env:{...opts.env,FAKE_CLAUDE_MODE:mode},windowsHide:true});
 
@@ -72,7 +72,7 @@ test('Claude turn runs Nimbus tools through the MCP bridge with built-in tools o
 test('Claude turn refuses API-key billing, maps usage limits, and honours cancellation',async()=>{
   const base={model:'claude-sonnet-5-5',effort:'low',instructions:'t',messages:[{role:'user',content:'Say hello'}],tools,callTool:async()=>({}),cwd:dir};
   await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('apikey')}),/subscription login only/);
-  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('limit')}),e=>e.code==='claude_limit');
+  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('limit')}),e=>e.code==='claude_limit');clearClaudeLimit();
   await assert.rejects(claudeTurn({...base,model:'claude-fable-5-2',spawnProcess:fakeSpawn('nomodel')}),e=>e.code==='claude_model_unavailable');
   assert.equal(claudeModelAvailable('claude-fable-5-2'),false,'a refused model is skipped');assert.equal(claudeModelAvailable('claude-sonnet-5-5'),true,'other Claude models stay usable');
   const abort=new AbortController();abort.abort(new Error('User stopped'));
