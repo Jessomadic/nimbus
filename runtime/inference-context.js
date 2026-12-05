@@ -1,4 +1,6 @@
 const DEFAULT_TOOL_CHARS=12000;
+const HOST_BUDGET_NOTICE='Nimbus host budget notice: ';
+const RECENT_INDEX=40;
 const PARTIAL_NOTE='Partial inference preview only. The full canonical tool result is retained by Nimbus; use a targeted read or the action journal before claiming complete inspection.';
 
 function characterLimit(value,label){
@@ -61,15 +63,36 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
     i+=calls.length;
   }
   const omitted=new Set(),index=[];
+  // Host budget notices restate the current budget after each action, so only the latest
+  // still applies. They are Nimbus's own messages, not the user's; earlier ones go first.
+  const notices=copy.flatMap((message,i)=>message?.role==='user'&&typeof message.content==='string'&&message.content.startsWith(HOST_BUDGET_NOTICE)?[i]:[]);
+  for(const i of notices.slice(0,-1))omitted.add(i);
   let first;
+  const indexText=()=>{
+    if(index.length<=RECENT_INDEX)return JSON.stringify(index);
+    // A long task can drop hundreds of exchanges: keep the most recent ones by id and
+    // count the older ones per tool, with the first and last id of each.
+    const older={};
+    for(const call of index.slice(0,-RECENT_INDEX)){const entry=older[call.name]??={tool:call.name,returned:0,error:0,firstId:call.id};entry[call.outcome==='error'?'error':'returned']++;entry.lastId=call.id;}
+    return JSON.stringify({earlier:Object.values(older),recent:index.slice(-RECENT_INDEX)});
+  };
+  const summary=()=>({role:'assistant',content:'Partial inference history: earlier completed tool exchanges are indexed below. Full exact arguments and results remain in Nimbus canonical checkpoints and the action journal; use task_history or a targeted evidence read when details are needed. These are retained outcomes, not actions to replay. No user instructions were removed.\n'+indexText()});
   const render=()=>copy.flatMap((message,i)=>{
-    const notice=i===first?[{role:'assistant',content:'Partial inference history: earlier completed tool exchanges are indexed below. Full exact arguments and results remain in Nimbus canonical checkpoints and the action journal; use task_history or a targeted evidence read when details are needed. These are retained outcomes, not actions to replay. No user instructions were removed.\n'+JSON.stringify(index)}]:[];
+    const notice=i===first?[summary()]:[];
     return omitted.has(i)?notice:[...notice,message];
   });
+  // Track the serialized size as messages leave instead of re-serializing the whole
+  // history after each one: JSON of an array is "[" + items joined by "," + "]".
+  const sizes=copy.map(message=>JSON.stringify(message).length);
+  let kept=0,count=0;
+  for(let i=0;i<copy.length;i++)if(!omitted.has(i)){kept+=sizes[i];count++;}
+  const estimate=()=>{const extra=first===undefined?0:JSON.stringify(summary()).length,items=count+(first===undefined?0:1);return 2+kept+extra+Math.max(0,items-1);};
+  if(notices.length>1&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
   for(const group of groups){
     first??=group.start;
-    for(let i=group.start;i<=group.end;i++)omitted.add(i);
+    for(let i=group.start;i<=group.end;i++)if(!omitted.has(i)){omitted.add(i);kept-=sizes[i];count--;}
     index.push(...group.calls);
+    if(estimate()>maxChars)continue;
     const view=render();
     if(JSON.stringify(view).length<=maxChars)return view;
   }
