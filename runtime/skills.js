@@ -111,15 +111,40 @@ export function inspectSkillImport(root){
  root=plainPath(root);
  const manifest=JSON.parse(fs.readFileSync(path.join(root,'IMPORT-PROVENANCE.json'),'utf8')),issues=[];
  if(!Array.isArray(manifest.files))throw new Error('Invalid provenance');
- const expected=new Map();
+ const expected=new Map(),safe=p=>typeof p==='string'&&p&&!path.isAbsolute(p)&&!p.split(/[\\/]/).includes('..');
  for(const f of manifest.files){
-  if(typeof f.relative!=='string'||path.isAbsolute(f.relative)||f.relative.split(/[\\/]/).includes('..')||expected.has(f.relative))throw new Error('Unsafe provenance path');
+  if(!safe(f.relative)||expected.has(f.relative))throw new Error('Unsafe provenance path');
   expected.set(f.relative,f.sha256);
+ }
+ // A retired package is gone on purpose: its tombstone note takes the place of its files and must match the recorded hash.
+ for(const r of manifest.retired||[]){
+  if(!safe(r?.package)||!safe(r?.note)||typeof r.noteSha256!=='string'||expected.has(r.note))throw new Error('Unsafe retirement record');
+  expected.set(r.note,r.noteSha256);
+  if(fs.existsSync(path.join(root,r.package)))issues.push(r.package+': retired but present');
  }
  const tree=skillTree(root,{complete:true});
  for(const f of tree.files){if(f.relative==='IMPORT-PROVENANCE.json')continue;if(expected.get(f.relative)!==f.sha256)issues.push(f.relative+': modified/untracked');expected.delete(f.relative);}
  issues.push(...[...expected.keys()].map(p=>p+': missing'),...tree.warnings.map(w=>w.reason));
  return {valid:!issues.length,issues,manifest};
+}
+// Record that a package was deliberately removed from an import and replaced by a note
+// saying where it went. Everything else in the import must still match its provenance.
+export function retireSkillPackage(root,pkg,note){
+ root=plainPath(root);
+ const file=path.join(root,'IMPORT-PROVENANCE.json'),manifest=JSON.parse(fs.readFileSync(file,'utf8'));
+ const norm=p=>path.normalize(String(p||'')),rel=norm(pkg),noteRel=norm(note);
+ if(!rel||rel==='.'||path.isAbsolute(rel)||rel.split(path.sep).includes('..')||!contains(root,path.join(root,rel)))throw new Error('Unsafe package path');
+ if(!noteRel||path.isAbsolute(noteRel)||noteRel.split(path.sep).includes('..'))throw new Error('Unsafe note path');
+ if(fs.existsSync(path.join(root,rel)))throw new Error('Move the package out before recording its retirement');
+ if(!fs.existsSync(path.join(root,noteRel)))throw new Error('Write the retirement note first');
+ const prefix=rel+path.sep,files=manifest.files.filter(f=>norm(f.relative).startsWith(prefix));
+ if(!files.length)throw new Error('No recorded files under '+rel);
+ const before=inspectSkillImport(root).issues.filter(i=>!files.some(f=>i===f.relative+': missing')&&i!==noteRel+': modified/untracked');
+ if(before.length)throw new Error('Import has other changes; review them first: '+before.join('; '));
+ manifest.files=manifest.files.filter(f=>!files.includes(f));
+ manifest.retired=[...(manifest.retired||[]),{package:rel,note:noteRel,noteSha256:sha(fs.readFileSync(path.join(root,noteRel))),retiredAt:new Date().toISOString(),files}];
+ fs.writeFileSync(file+'.tmp',JSON.stringify(manifest,null,2));fs.renameSync(file+'.tmp',file);
+ return inspectSkillImport(root);
 }
 export function importSkills(source,destination,{previous}={}){
  source=plainPath(source);destination=plainPath(destination);
