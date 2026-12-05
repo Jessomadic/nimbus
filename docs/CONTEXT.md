@@ -3,7 +3,10 @@
 Nimbus bounds aggregate model input automatically. Older completed tool exchanges
 leave the inference view as whole call/result pairs, with an explicit retained
 action index. All user instructions, ordinary assistant replies and unfinished or
-uncertain actions remain. The canonical checkpoint and action journal stay complete.
+uncertain actions remain. Nimbus's own tool-budget notices are superseded by the next one, so only
+the latest stays in view. In a long task the index lists the 40 most recent dropped
+actions by `callId` and counts older ones per tool, with the first and last `callId`
+of each. The canonical checkpoint and action journal stay complete.
 Models use `task_history` with an indexed `callId` and optional `offset`/`maxChars`
 to retrieve exact stored arguments/results without rerunning the action. Retrieval
 is restricted to the owning worker. This archive is evidence, not a claim that raw
