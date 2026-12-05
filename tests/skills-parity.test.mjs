@@ -80,3 +80,27 @@ test('symlink roots excluded',()=>{
  assert.equal(discoverSkills([path.join(root,'link')]).skills.length,0);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+test('a retired package is recorded with its note; later edits and restores still fail verification',async()=>{
+ const {retireSkillPackage}=await import('../runtime/skills.js');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'skill-retire-'));
+ try{
+ const src=path.join(root,'src'),out=path.join(root,'out');
+ for(const n of ['keep','gone']){fs.mkdirSync(path.join(src,'cat',n,'refs'),{recursive:true});fs.writeFileSync(path.join(src,'cat',n,'SKILL.md'),'---\nname: '+n+'\n---\n');fs.writeFileSync(path.join(src,'cat',n,'refs','a.md'),n);}
+ importSkills(src,out);
+ assert.throws(()=>retireSkillPackage(out,'cat/gone','cat/gone.RETIRED.txt'),/Move the package out/);
+ fs.rmSync(path.join(out,'cat','gone'),{recursive:true});
+ assert.equal(inspectSkillImport(out).valid,false);
+ assert.throws(()=>retireSkillPackage(out,'cat/gone','cat/gone.RETIRED.txt'),/note first/);
+ fs.writeFileSync(path.join(out,'cat','gone.RETIRED.txt'),'moved elsewhere');
+ fs.writeFileSync(path.join(out,'cat','keep','refs','a.md'),'edited');
+ assert.throws(()=>retireSkillPackage(out,'cat/gone','cat/gone.RETIRED.txt'),/other changes/);
+ fs.writeFileSync(path.join(out,'cat','keep','refs','a.md'),'keep');
+ assert.throws(()=>retireSkillPackage(out,'../x','cat/gone.RETIRED.txt'),/Unsafe/);
+ const v=retireSkillPackage(out,'cat/gone','cat/gone.RETIRED.txt');assert.equal(v.valid,true,JSON.stringify(v.issues));
+ assert.equal(discoverSkills([out]).skills.map(s=>s.name).join(),'keep');
+ fs.writeFileSync(path.join(out,'cat','gone.RETIRED.txt'),'changed note');assert.equal(inspectSkillImport(out).valid,false);
+ fs.writeFileSync(path.join(out,'cat','gone.RETIRED.txt'),'moved elsewhere');assert.equal(inspectSkillImport(out).valid,true);
+ fs.mkdirSync(path.join(out,'cat','gone'));fs.writeFileSync(path.join(out,'cat','gone','SKILL.md'),'---\nname: gone\n---\n');
+ assert.match(inspectSkillImport(out).issues.join(),/retired but present/);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
