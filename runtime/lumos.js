@@ -21,6 +21,7 @@ import {resolveOrchestrator} from './orchestrator.js';
 import {LumosTopics} from './lumos-topics.js';
 import {cronMatches,isValidCron} from './cron.js';
 import {serviceManualRequested,MANUAL_ROUTE} from './lumos-manual.js';
+import {reviewedReadOnly} from './mcp-scope.js';
 
 export const LUMOS_SCHEMA=`CREATE TABLE IF NOT EXISTS lumos_inbox(guid TEXT PRIMARY KEY,received_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,run_id INTEGER,topic TEXT,error TEXT);
 CREATE TABLE IF NOT EXISTS lumos_delivery(run_id INTEGER PRIMARY KEY,guid TEXT NOT NULL,state TEXT NOT NULL,outcome TEXT,complete_state TEXT NOT NULL DEFAULT 'none',pause_noted INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at INTEGER NOT NULL);
@@ -47,6 +48,37 @@ export function bubbles(text){
 }
 const safeName=name=>String(name||'attachment').replace(/[\p{C}/\\:<>"|?*&]/gu,'_').slice(0,120)||'attachment';
 
+// Built-in tools that only read. MCP tools count as read-only only when their
+// configured review says so (reviewedReadOnly), checked by the caller.
+const READ_TOOLS=new Set(['read_file','list_files','view_image','skills','capabilities','update_plan','tool_result','design_render']);
+const toolLabel=name=>{
+  const m=/^mcp__(.+?)__(.+)$/.exec(String(name));
+  if(m)return `${m[2]} (${m[1]})`;
+  return {shell:'a shell command',exec_command:'a shell command',write_stdin:'a shell command',apply_patch:'a file edit',write_file:'a file write'}[name]||String(name);
+};
+// The message sent to the owner when a run ends without a reply, so he learns
+// why it stopped and whether anything may have changed, instead of only the
+// relay's generic "couldn't confirm" notice. Command output is never included:
+// it can hold anything the command printed.
+export function failureReport(run,calls,isRead=()=>false){
+  const opening={needs_review:'I stopped partway through that request.',interrupted:'That request was interrupted because Nimbus restarted.'}[run.status]||"I couldn't finish that request.";
+  let reason=String(run.last_error||'').split(/\bOutput:/)[0].replace(/\s*Inspect effects before retrying\.?/i,'').replace(/\s+/g,' ').trim();
+  if(/^Command timed out\.?$/i.test(reason))reason='a command took too long and was stopped';
+  else if(/^Command was stopped\.?$/i.test(reason))reason='a command was stopped before it finished';
+  const lines=[opening];
+  if(reason)lines.push('Reason: '+reason.slice(0,400).replace(/\.$/,'')+'.');
+  const stuck=calls.filter(c=>['uncertain','running'].includes(c.state));
+  const changing=calls.filter(c=>!isRead(c.name)&&(c.state==='done'||stuck.includes(c)));
+  if(stuck.length)lines.push('It stopped during: '+[...new Set(stuck.map(c=>toolLabel(c.name)))].join(', ')+'.');
+  if(!changing.length)lines.push('Nothing was changed: every step that ran only read information.');
+  else{
+    const names=[...new Set(changing.map(c=>toolLabel(c.name)+(stuck.includes(c)?' (result unknown)':'')))];
+    lines.push('Steps that may have changed something: '+names.slice(0,6).join(', ')+(names.length>6?` and ${names.length-6} more`:'')+'.');
+  }
+  lines.push(changing.length?"I won't repeat it on my own. Ask me to check what changed, retry, or try another way.":'Ask me to retry, or tell me what to do differently.');
+  return lines.join('\n');
+}
+
 export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[],extract:async()=>{}},planTiers=async()=>[],log=console,clock={setInterval,clearInterval}}){
   db.exec(LUMOS_SCHEMA);
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
@@ -54,6 +86,12 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}};
   let server=null,timer=null,route=null,authority=null,working=null,lastInboundAt=null,lastError=null;
   const cfg=()=>getConfig().lumos;
+  const isReadTool=name=>{
+    if(READ_TOOLS.has(name))return true;
+    const m=/^mcp__(.+?)__(.+)$/.exec(String(name));if(!m)return false;
+    const def=getConfig().mcpServers?.[m[1]];
+    return !!def&&reviewedReadOnly(m[1],def,m[2]);
+  };
   const recent=topicId=>{
     const thread=q('SELECT thread FROM ob_topic WHERE binding=? AND generation=? AND topic=?').get(BINDING,GENERATION,topicId)?.thread;
     if(!thread)return [];
@@ -298,7 +336,14 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
         continue;
       }
       const outcome=TERMINAL[run.status];if(!outcome)continue;
-      if(run.status!=='done'){finish(d.run_id,'completed',outcome,run.last_error);continue;}
+      if(run.status!=='done'){
+        // The owner stopped it himself: nothing to explain.
+        if(run.status==='stopped'||!cfg().enabled){finish(d.run_id,'completed',outcome,run.last_error);continue;}
+        let calls=[];try{calls=q('SELECT name,state FROM tool_calls WHERE run_id=? ORDER BY started_at,id').all(d.run_id);}catch{}
+        const sent=await sendNote('explain-'+d.run_id,failureReport(run,calls,isReadTool));
+        // Explained: the relay need not add its own generic notice.
+        finish(d.run_id,'completed',sent==='sent'?'success':outcome,run.last_error);continue;
+      }
       const reply=q("SELECT body FROM messages WHERE run_id=? AND kind IN ('text','quiet') ORDER BY id DESC LIMIT 1").get(d.run_id)?.body||'';
       const parts=bubbles(reply);
       if(!parts.length){finish(d.run_id,'completed','success',null);continue;}

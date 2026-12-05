@@ -65,10 +65,31 @@ test('a body transport failure reports known response metadata and partial byte 
 test('DNS and TLS fetch causes return bounded static explanations without leaking raw errors',async t=>{
   const errors=[{code:'ENOTFOUND',kind:'dns_error'},{code:'EAI_AGAIN',kind:'dns_error'},{code:'CERT_HAS_EXPIRED',kind:'tls_error'},{code:'ETIMEDOUT',kind:'timeout'}];let current;
   t.mock.method(globalThis,'fetch',async(_url,options)=>{
-    assert.equal(options.redirect,'manual');assert.equal(options.headers,undefined);assert.equal(options.method,undefined);
+    // Only Nimbus's own identification: never caller-supplied headers or credentials.
+    assert.equal(options.redirect,'manual');assert.deepEqual(options.headers,{'user-agent':'Nimbus/0.2 (health probe)'});assert.equal(options.method,undefined);
     throw new TypeError('fetch failed',{cause:new AggregateError([Object.assign(new Error('PRIVATE_TRANSPORT_DETAIL'),{code:current.code})],'PRIVATE_AGGREGATE_DETAIL')});
   });
   for(current of errors){const result=await execute('health_probe',{url:'http://synthetic.invalid/health'});failedObservation(result,current.kind);assert.equal(result.failure.code,current.code);assert.ok(!JSON.stringify(result).includes('PRIVATE'));}
+});
+
+test('third-party probes obey robots.txt and cannot read a page the site has closed to Nimbus',async t=>{
+  const {createRobotsGate}=await import('../runtime/robots.js');const requested=[];
+  t.mock.method(globalThis,'fetch',async url=>{const u=new URL(url);requested.push(u.pathname);
+    if(u.pathname==='/robots.txt')return new Response('User-agent: Nimbus\nDisallow: /private\n',{status:200});
+    return new Response('{"healthy":true}',{status:200,headers:{'content-type':'application/json'}});});
+  const ctx={robots:createRobotsGate({sleep:async()=>{}})};
+  const refused=await execute('health_probe',{url:'https://synthetic.example/private/data'},ctx);
+  assert.equal(refused.ok,false);assert.equal(refused.outcome,'robots_refused');assert.equal(refused.failure.kind,'robots_disallowed');assert.equal(refused.responseReceived,false);
+  assert.deepEqual(requested,['/robots.txt'],'the disallowed page itself is never requested');
+  const allowed=await execute('health_probe',{url:'https://synthetic.example/health'},ctx);
+  assert.equal(allowed.ok,true);assert.equal(allowed.json.healthy,true);
+});
+
+test('a service answering 5xx everywhere is still probed: an unreadable robots.txt does not hide the outage',async t=>{
+  const {createRobotsGate}=await import('../runtime/robots.js');const requested=[];
+  t.mock.method(globalThis,'fetch',async url=>{requested.push(new URL(url).pathname);return new Response('down',{status:503,headers:{'content-type':'text/plain'}});});
+  const result=await execute('health_probe',{url:'https://down.example/health'},{robots:createRobotsGate({sleep:async()=>{}})});
+  assert.deepEqual(requested,['/robots.txt','/health']);assert.equal(result.outcome,'http_error');assert.equal(result.status,503);assert.equal(result.failure.code,'HTTP_503');
 });
 
 test('unexpected programming errors are not disguised as an endpoint outage',async t=>{
