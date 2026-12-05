@@ -1975,6 +1975,9 @@ runtimeUI = createRuntimeUI({api,esc,modal,closeModal,toast,bot,avatar,S,openThr
 applyTheme();
 (async () => {
   await refreshState();
+  // A newer refresh (for example a live state event during startup) makes this one return early;
+  // startup must not read the workspace before the first state has arrived.
+  if(!S.data){S.data=await api('/api/state');renderSide();renderAside();}
   const hash = location.hash.slice(1);
   const root=rootOrchestrator(),candidates=orchestratorAgents(),first=Object.entries(S.data.last).filter(([key])=>{const[type,id]=key.split(':');return type==='bot'?!!bot(id):type==='room'?!!room(id):false;}).sort((a,b)=>b[1].at-a[1].at)[0]?.[0];
   if (/^(bot|room):\d+$/.test(hash)) openThread(hash);
