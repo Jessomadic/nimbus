@@ -34,12 +34,12 @@ for(const [name,engine] of Object.entries({chromium,webkit})){
 
 test('public worker evicts previous cache and never caches protected shell or authenticated pages',async()=>{
   const handlers={},cached=[],deleted=[];let waited;
-  const sandbox={URL,self:{location:{origin:'https://nimbus.test'},addEventListener:(name,fn)=>{handlers[name]=fn;},skipWaiting:async()=>{},clients:{claim:async()=>{}}},caches:{open:async()=>({addAll:async assets=>cached.push(...assets)}),keys:async()=>['nimbus-public-v2','nimbus-public-v3','unrelated-cache'],delete:async key=>deleted.push(key)}};
+  const sandbox={URL,self:{location:{origin:'https://nimbus.test'},addEventListener:(name,fn)=>{handlers[name]=fn;},skipWaiting:async()=>{},clients:{claim:async()=>{}}},caches:{open:async()=>({addAll:async assets=>cached.push(...assets)}),keys:async()=>['nimbus-public-v2','nimbus-public-v3','nimbus-public-v4','unrelated-cache'],delete:async key=>deleted.push(key)}};
   vm.runInNewContext(await readFile(new URL('../public/sw.js',import.meta.url),'utf8'),sandbox);
   handlers.install({waitUntil:promise=>{waited=promise;}});await waited;
   assert.ok(cached.includes('/offline.html'));
   assert.ok(cached.includes('/pwa.js'));
   assert.equal(cached.some(p=>/^\/(?:api(?:\/|$)|app\.js$|mobile-shell\.js$|panel-gestures\.js$|mobile-interactions\.js$|$)/.test(p)),false);
   handlers.activate({waitUntil:promise=>{waited=promise;}});await waited;
-  assert.deepEqual(deleted,['nimbus-public-v2']);
+  assert.deepEqual(deleted,['nimbus-public-v2','nimbus-public-v3']);
 });
