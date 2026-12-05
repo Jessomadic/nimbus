@@ -114,7 +114,7 @@ export function installSidebarDrag(options){
   document.addEventListener('contextmenu',event=>{if(drag?.touch)event.preventDefault();});window.addEventListener('blur',()=>end(true));
   document.addEventListener('keydown',event=>{
     if(event.key==='Escape'&&drag){event.preventDefault();end(true);return;}
-    const heading=event.target.closest('#side [data-display-group]');if(!heading||!event.altKey||options.filtered()||busy||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
+    const heading=event.target instanceof Element?event.target.closest('#side [data-display-group]'):null;if(!heading||!event.altKey||options.filtered()||busy||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
     event.preventDefault();const current=layout(),id=heading.dataset.displayGroup,group=current.groups.find(group=>group.id===id),siblings=current.groups.filter(item=>item.parent===group.parent),index=siblings.findIndex(item=>item.id===id);
     let parent=group.parent,before=null;
     if(event.key==='ArrowUp'){if(index===0)return;before=siblings[index-1].id;}
