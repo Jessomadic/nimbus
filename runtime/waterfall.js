@@ -56,6 +56,8 @@ const stripLabel=text=>String(text||'').replace(/^(Unsloth|Local|Claude(?: \w+)?
 export async function tierAvailability(tier,snap,{allowPaid=false}={}){
   const {c}=snap,no=reason=>({available:false,reason});
   if(tier==='local'){
+    // The settings switch is checked first so the reason is the same with or without Unsloth's own probe.
+    if(c.local.enabled===false)return no('disabled in settings');
     if(typeof localModule.localAvailability==='function'){
       let result;try{result=await localModule.localAvailability(c);}catch(error){return no(stripLabel(error.message));}
       return result?.available?{available:true,reason:''}:no(stripLabel(result?.reason)||'not available');
