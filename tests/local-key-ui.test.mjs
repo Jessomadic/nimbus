@@ -29,6 +29,17 @@ test('Server settings shows the Unsloth key status and saves and removes a key',
   assert.ok(await page.locator('label.field:has-text("Unsloth API address")').count());
   assert.ok(await page.locator('label.field:has-text("Model")').count());
   await page.waitForFunction(() => /Not set/.test(document.querySelector('[data-local-key-status]').textContent));
+  // Every service shows its connection state beside its heading.
+  const pill = id => page.locator('[data-svc="' + id + '"]');
+  const settled = id => page.waitForFunction(id => !/Checking/.test(document.querySelector('[data-svc="' + id + '"]').textContent), id);
+  for (const id of ['local', 'openai', 'claude']) await settled(id);
+  assert.equal(await pill('local').textContent(), 'Off');
+  assert.equal(await pill('openai').textContent(), 'Off');
+  assert.match(await pill('claude').getAttribute('class'), /svc-status (connected|warning|error|off)/);
+  await page.click('#rt-local-enabled');
+  await page.waitForFunction(() => document.querySelector('[data-svc="local"]').textContent === 'No API key');
+  assert.match(await pill('local').getAttribute('class'), /error/);
+  assert.match(await page.textContent('[data-svc-detail="local"]'), /Save an Unsloth API key/);
   const input = page.locator('#rt-local-key');
   assert.equal(await input.getAttribute('type'), 'password');
   assert.equal(await input.getAttribute('placeholder'), 'sk-unsloth-…');
@@ -39,9 +50,17 @@ test('Server settings shows the Unsloth key status and saves and removes a key',
   await page.waitForFunction(() => /Saved · (not checked|Unsloth rejected it)/.test(document.querySelector('[data-local-key-status]').textContent));
   assert.equal(await input.inputValue(), '', 'the input is cleared after saving');
   assert.ok(!(await page.content()).includes('TESTTESTTEST'), 'the key is not left in the page');
+  // The fixture may not start Unsloth: the real reason shows. On a PC where Unsloth already runs at
+  // the default address, it rejects this fake key, matching the key line above.
+  await page.waitForFunction(() => !['No API key', 'Checking…'].includes(document.querySelector('[data-svc="local"]').textContent));
+  const after = await pill('local').textContent(), reason = await page.textContent('[data-svc-detail="local"]');
+  if (after === 'Key rejected') assert.match(reason, /rejected/i);
+  else { assert.equal(after, 'Not connected'); assert.match(reason, /not running|cannot be started|did not answer/i); }
+  assert.match(await pill('local').getAttribute('class'), /error/);
 
   await page.click('[data-local-key-remove]');
   await page.waitForFunction(() => /Not set/.test(document.querySelector('[data-local-key-status]').textContent));
+  await page.waitForFunction(() => document.querySelector('[data-svc="local"]').textContent === 'No API key');
   assert.deepEqual(appErrors(errors), []);
 });
 
