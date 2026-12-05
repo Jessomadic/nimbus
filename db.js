@@ -128,7 +128,7 @@ function addColumns(table, columns) {
   const present = new Set(q(`PRAGMA table_info(${table})`).all().map(c => c.name));
   for (const [name, type] of columns) if (!present.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
 }
-addColumns('bots', [['runtime', "TEXT DEFAULT 'auto'"], ['default_model',"TEXT DEFAULT ''"], ['parent_bot_id','INTEGER'], ['tools', "TEXT DEFAULT '[\"shell\",\"read_file\",\"write_file\",\"list_files\",\"browser\",\"shared_note\",\"ask_worker\",\"self_update\"]'"]]);
+addColumns('bots', [['runtime', "TEXT DEFAULT 'auto'"], ['default_model',"TEXT DEFAULT ''"], ['parent_bot_id','INTEGER'],['model_waterfall','TEXT'],['allow_paid_usage','INTEGER DEFAULT 0'], ['tools', "TEXT DEFAULT '[\"shell\",\"read_file\",\"write_file\",\"list_files\",\"browser\",\"shared_note\",\"ask_worker\",\"self_update\"]'"]]);
 // Seed visual defaults exactly once, atomically with the column addition.
 // Later startups must retain explicit groups, including an intentionally empty
 // Other-agents selection. Organizational/runtime columns are untouched.

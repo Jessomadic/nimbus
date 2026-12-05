@@ -1,6 +1,6 @@
 ﻿import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 const root=process.env.SERIALIZATION_FIXTURE_ROOT;assert.ok(root);process.env.NIMBUS_DATA=root+'/fresh-'+Date.now();process.env.NIMBUS_CONFIG=root+'/independent-config.json';process.env.DISPATCH_LOG=process.env.NIMBUS_DATA+'-dispatch.jsonl';
-assert.ok(!fs.existsSync(process.env.NIMBUS_DATA));fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({local:{enabled:false,managed:{enabled:false}},cloud:{enabled:true,models:{sol:'gpt-6.1-sol'}},mcpServers:{},workers:{permissionMode:'rules'}}));
+assert.ok(!fs.existsSync(process.env.NIMBUS_DATA));fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({claude:{enabled:false},local:{enabled:false,managed:{enabled:false}},cloud:{enabled:true,models:{sol:'gpt-6.1-sol'}},mcpServers:{},workers:{permissionMode:'rules'}}));
 const {db,q}=await import('../db.js'),runner=await import('../runner.js'),{checkpoint,journalTool}=await import('../runtime/journal.js');
 const count=()=>fs.existsSync(process.env.DISPATCH_LOG)?fs.readFileSync(process.env.DISPATCH_LOG,'utf8').trim().split('\n').filter(Boolean).length:0;
 const bot=Number(q("INSERT INTO bots(name,role,template,model,default_model,effort) VALUES('independent','fixture','orchestrator','sol','sol','medium')").run().lastInsertRowid);

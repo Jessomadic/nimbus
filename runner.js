@@ -18,14 +18,14 @@ import { redact, encodeRedacted } from './redact.js';
 import { broadcast } from './events.js';
 import { config,ROOT } from './runtime/config.js';
 import { workerSlots, localSlots, cloudSlots } from './runtime/slots.js';
-import { cloudStatus, codexTurn } from './runtime/codex.js';
-import { claudeStatus, claudeTurn, resolveClaudeModel, claudeModelAvailable } from './runtime/claude.js';
-import { isClaudeTier, providerOf, backendOf } from './runtime/provider-catalog.js';
-import { openaiCatalogTiers } from './runtime/plan-models.js';
+import { codexTurn } from './runtime/codex.js';
+import { claudeTurn, resolveClaudeModel } from './runtime/claude.js';
+import { isClaudeTier, providerOf, backendOf, tierOfModel, tierLabel } from './runtime/provider-catalog.js';
+import { providerSnapshot, refreshOpenai, runWaterfall, tierAvailability, paidAllowed, failureReason, sourceNotice, exhaustedMessage, SOURCE_WIDE_CODES, transientBackoff } from './runtime/waterfall.js';
+import { RETRY_ONCE_CODES } from './runtime/provider-limits.js';
 import { getLumos } from './runtime/lumos-registry.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import { localChat } from './runtime/local.js';
-import { chooseRoute, cloudFallbackTier } from './runtime/router.js';
 import { buildTools, executeTool,coreTools,maintenance } from './runtime/tools.js';
 import {ToolDevelopment} from './runtime/tool-development.js';
 import {developmentHost} from './runtime/tool-development-host.js';
@@ -394,12 +394,6 @@ export function importedCodexGuidance(dir=path.join(DATA_DIR,'shared','codex')){
   if(!text&&!memories)return '';
   return '\nUser guidance imported from Codex (applies to every Nimbus worker):\n'+(text||'(none)')+(memories?'\nPrior Codex memories are in shared notes under codex/ (memory_summary.md first, then MEMORY.md and rollout_summaries/). Read them with shared_note when the task may relate to earlier work; recheck time-sensitive facts.':'');
 }
-function usableCloud(status,c) {
-  if(!c.cloud.enabled || !status.subscription) return false;
-  const limits=status.limits;
-  if(limits?.ordinaryUsageAllowed===false || limits?.rateLimits?.spendControlReached || limits?.rateLimits?.rateLimitReachedType) return false;
-  const r=limits?.rateLimits; return ![r?.primary,r?.secondary].some(w=>w && w.usedPercent>=100);
-}
 export function approvePendingPermissions() {
   if(config().workers.permissionMode!=='all')return;
   const pending=q("SELECT a.* FROM approvals a JOIN runs r ON r.id=a.run_id WHERE a.status='pending' AND r.status='waiting_approval'").all();
@@ -513,19 +507,58 @@ async function execute(runId,prompt) {
     }
     state=reconcileCheckpoint(runId,state);save();signal.throwIfAborted();
     timer=setInterval(()=>{const elapsed=Date.now()-body.started-trace.waited-(trace.waitStart?Date.now()-trace.waitStart:0);if(taskTimeExceeded(c.workers,elapsed))controller.abort(Object.assign(new Error('Task time limit reached; checkpoint retained'),{projectLimit:true}));},1000);
-    setStatus(bot.id,'working','Local model choosing a route…');
-    const status=await cloudStatus(); const cloudAllowed=usableCloud(status,c);
-    const claudeAccount=await claudeStatus(); const claudeAllowed=claudeAccount.ok===true;
-    const modelFor=tier=>tier==='local'?c.local.model:isClaudeTier(tier)?resolveClaudeModel(tier,c):resolveCloudModel(tier,status,c);
-    // Only models the connected plans include: the live Codex catalog for OpenAI,
-    // the Claude plan (and models it refused at run time) for Claude.
-    const openaiTiers=new Set(openaiCatalogTiers(status,c));
-    const tierAvailable=tier=>tier==='local'?c.local.enabled:isClaudeTier(tier)?claudeAllowed&&(claudeAccount.allowedTiers||[]).includes(tier)&&claudeModelAvailable(resolveClaudeModel(tier,c)):cloudAllowed&&openaiTiers.has(tier);
+    setStatus(bot.id,'working','Checking model sources…');
+    const snap=await providerSnapshot(c);
+    // Paid usage is read again for every availability check and every turn, so an owner who
+    // revokes it is obeyed at the next turn rather than at the next run.
+    const allowPaidNow=()=>paidAllowed(q('SELECT allow_paid_usage FROM bots WHERE id=?').get(bot.id)||bot,config());
+    const modelFor=tier=>tier==='local'?c.local.model:isClaudeTier(tier)?resolveClaudeModel(tier,c):resolveCloudModel(tier,snap.openai,c);
     // Lumos service-manual requests carry a per-run model choice (runtime/lumos-manual.js).
     const lumosOverride=run.source==='lumos'?getLumos()?.modelFor(runId):null;
-    let route;
-    try{route=state.providerRecovery?retainedRecoveryRoute(state.providerRecovery,state.route,recoverySelection(bot)):await chooseRoute({task:prompt,role:[bot.template,bot.name,bot.role].filter(Boolean).join(' — '),preferredTier:bot.default_model||'',pinned:lumosOverride?.tier||bot.model||bot.runtime,effort:lumosOverride?.effort||bot.effort,signal,cloudAvailable:cloudAllowed,claudeAvailable:claudeAllowed,tierAvailable,c});}
-    catch(e){if(signal.aborted)throw e;throw Object.assign(new Error(`Could not choose an available model: ${e.message}. Task checkpoint retained.`),{pause:true});}
+    // The agent's waterfall: a run starts at the first available entry and, when a source
+    // fails, moves to the next. Every skipped or failed entry is reported with its true
+    // reason; nothing is silently replaced and no paid usage is attempted unless allowed.
+    const failures=[],blockedBackends=new Map(),retried=new Set();
+    let waterfall=[],index=0,route;
+    const notifySource=(tier,reason,next)=>{
+      failures.push({tier,reason});
+      const message=sourceNotice(tier,reason,next);
+      event(runId,'provider.unavailable',{tier,reason,next:next||null,message});
+      addMessage(run.thread,'system','note',message,runId);
+    };
+    // fresh: re-read the Codex account first, so a fallback is never chosen from a run-start snapshot.
+    const pickFrom=async(from,{fresh=false}={})=>{
+      let refreshed=false;
+      for(let i=from;i<waterfall.length;i++){
+        const tier=waterfall[i],blocked=blockedBackends.get(backendOf(tier));
+        if(fresh&&!blocked&&!refreshed&&tier!=='local'&&!isClaudeTier(tier)){await refreshOpenai(snap);refreshed=true;}
+        const verdict=blocked?{available:false,reason:blocked}:await tierAvailability(tier,snap,{allowPaid:allowPaidNow()});
+        if(verdict.available)return {tier,index:i};
+        notifySource(tier,verdict.reason,waterfall[i+1]);
+      }
+      return null;
+    };
+    const exhausted=()=>{
+      const message=exhaustedMessage(failures);
+      event(runId,'waterfall.exhausted',{sources:failures,message});
+      return Object.assign(new Error(message),{pause:true,code:'waterfall_exhausted'});
+    };
+    const effort=lumosOverride?.effort||bot.effort||'medium';
+    try{
+      const pin=lumosOverride?.tier||bot.model||bot.runtime;
+      if(pin&&pin!=='auto'&&!tierOfModel(pin,c))throw new Error(`Unknown model override: ${pin}`);
+      if(state.providerRecovery){route=retainedRecoveryRoute(state.providerRecovery,state.route,recoverySelection(bot));waterfall=[route.tier];}
+      else{
+        waterfall=runWaterfall(bot,snap,{override:lumosOverride?.tier||''}).effective;
+        const first=await pickFrom(0);
+        if(!first)throw exhausted();
+        index=first.index;
+        route={tier:first.tier,effort,router:'waterfall',candidates:waterfall,waterfall,fallbackTier:waterfall[index+1]||'local',
+          reason:index===0?'First available source in the agent\'s model waterfall':`${tierLabel(waterfall[0])} was unavailable; using ${tierLabel(first.tier)}`,
+          ...(index>0?{fallbackFrom:waterfall[0],fallbackReason:failures.map(f=>`${tierLabel(f.tier)}: ${f.reason}`).join('; ')}:{})};
+      }
+    }
+    catch(e){if(signal.aborted||e.code==='waterfall_exhausted')throw e;throw Object.assign(new Error(`Could not choose an available model: ${e.message}. Task checkpoint retained.`),{pause:true});}
     if(state.providerRecovery)assertRecoveryRoute(state.providerRecovery,{model:modelFor(route.tier),backend:backendOf(route.tier),provider:providerOf(route.tier),fallback:!!route.fallbackReason});
     state.route=route; save();
     q('UPDATE runs SET requested_model=?,route_reason=?,effort=? WHERE id=?').run(bot.model||route.tier,route.reason,route.effort,runId);
@@ -651,9 +684,9 @@ async function execute(runId,prompt) {
       }
       return result;
     };
-    let tier=route.tier,reply=null;const attempted=new Set();
-    for(let attempt=0;attempt<c.routing.maxAttempts;attempt++) {
-      signal.throwIfAborted();attempted.add(tier);
+    let tier=route.tier,reply=null;
+    for(;;) {
+      signal.throwIfAborted();
       let model=tier==='local'?c.local.model:tier;
       try {
         model=modelFor(tier);
@@ -689,9 +722,9 @@ async function execute(runId,prompt) {
           takeContext();
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
-          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:state.messages,tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
+          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:state.messages,tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
             onThread:id=>{q('UPDATE runs SET session_id=? WHERE id=?').run(id,runId);event(runId,isClaudeTier(tier)?'claude.session':'codex.thread',{id});},
-            onEvent:(name,data)=>{if(name==='provider_error')event(runId,'provider.error',data);else if(name==='provider_activity')event(runId,'provider.activity',{phase:data.phase,kind:data.kind,activitySequence:data.activitySequence,activityAtMs:data.activityAtMs});else if(name==='provider_silence')event(runId,'provider.silence',{code:data.code,phase:data.phase,silentMs:data.silentMs});else if(name==='native_tool_refused')event(runId,'provider.native_tool_refused',{name:String(data.name||'').slice(0,80),count:data.count});}});
+            onEvent:(name,data)=>{if(name==='provider_error')event(runId,'provider.error',data);else if(name==='provider_activity')event(runId,'provider.activity',{phase:data.phase,kind:data.kind,activitySequence:data.activitySequence,activityAtMs:data.activityAtMs});else if(name==='provider_limit')event(runId,'provider.limit',{tier,code:data.code,reason:data.reason,resetAt:data.resetAt,paid:data.paid});else if(name==='provider_silence')event(runId,'provider.silence',{code:data.code,phase:data.phase,silentMs:data.silentMs});else if(name==='native_tool_refused')event(runId,'provider.native_tool_refused',{name:String(data.name||'').slice(0,80),count:data.count});}});
           signal.throwIfAborted();
           if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_cloud','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
           reply=r.text;recordUsage(runId,r.usage,body);q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
@@ -712,14 +745,21 @@ async function execute(runId,prompt) {
       } catch(e) {
         save();if(signal.aborted||e instanceof UncertainAction||e.pause)throw e;
         if(state.providerRecovery)throw Object.assign(e,{pause:true});
-        event(runId,'model.failed',{tier,model,error:e.message});
-        // Next best: the evidence-ranked candidates when both subscriptions are in play,
-        // then the original local/cloud alternation.
-        const rankedNext=(route.candidates||[]).find(t=>!attempted.has(t)&&tierAvailable(t)&&!(isClaudeTier(t)&&e.code==='claude_limit'&&isClaudeTier(tier)));
-        const next=rankedNext||(tier!=='local'?'local':route.fallbackTier!=='local'?route.fallbackTier:(()=>{try{return cloudFallbackTier(bot.default_model||'',c,t=>tierAvailable(t)&&!attempted.has(t));}catch{return 'local';}})());
-        if(attempted.has(next)||!tierAvailable(next))throw Object.assign(e,{pause:true});
-        q('UPDATE runs SET fallback_reason=? WHERE id=?').run(redact(e.message),runId);
-        body.fallback=e.message;const from=tier;tier=next;event(runId,'model.fallback',{from,to:tier,phase:'execution',reason:e.message,completedTools:state.steps});
+        const reason=failureReason(e);
+        event(runId,'model.failed',{tier,model,error:e.message,code:e.code});
+        // Per-minute API throttling is not a spent subscription: retry the same source once after a short backoff.
+        if(RETRY_ONCE_CODES.has(e.code)&&!retried.has(tier)){
+          retried.add(tier);event(runId,'model.retry',{tier,reason,backoffMs:transientBackoff.ms});
+          await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,transientBackoff.ms);signal.addEventListener('abort',()=>{clearTimeout(timer);reject(signal.reason);},{once:true});});
+          continue;
+        }
+        // A provider-wide failure (limit, unreachable, signed out) rules out that provider's other tiers too.
+        if(SOURCE_WIDE_CODES.has(e.code))blockedBackends.set(backendOf(tier),reason);
+        notifySource(tier,reason,waterfall[index+1]);
+        const next=await pickFrom(index+1,{fresh:true});
+        if(!next)throw exhausted();
+        q('UPDATE runs SET fallback_reason=? WHERE id=?').run(redact(sourceNotice(tier,reason)),runId);
+        body.fallback=sourceNotice(tier,reason);const from=tier;tier=next.tier;index=next.index;event(runId,'model.fallback',{from,to:tier,phase:'execution',reason:sourceNotice(from,reason),completedTools:state.steps});
       }
     }
     if(reply==null)throw Object.assign(new Error('Model attempts exhausted; checkpoint retained.'),{pause:true});

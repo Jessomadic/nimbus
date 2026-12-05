@@ -30,6 +30,7 @@ async function setup({execute=async()=>({ok:true}),startGate}={}){
     async request(method,params){
       this.requests.push({method,params});
       if(method==='account/read')return{account:{type:'chatgpt'}};
+      if(method==='account/rateLimits/read')return{};
       if(method==='thread/start')return{thread:{id:'fixture-thread',ephemeral:true}};
       if(method==='turn/start'){if(startGate)await startGate.promise;return{turn:{id:'fixture-turn'}};}
       if(method==='turn/interrupt')return{};

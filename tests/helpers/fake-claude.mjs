@@ -16,7 +16,19 @@ const systemPrompt = fs.readFileSync(flag('--system-prompt-file'), 'utf8');
 if (!systemPrompt.includes('Execution boundary')) throw new Error('system prompt file missing the execution boundary');
 out({ type: 'system', subtype: 'init', session_id: 'fake-session', model: flag('--model'), apiKeySource: mode === 'apikey' ? 'ANTHROPIC_API_KEY' : 'none',
   tools: [], mcp_servers: [{ name: 'nimbus', status: 'pending' }], argv: { tools: flag('--tools'), permission: flag('--permission-mode'), allowed: flag('--allowedTools'), env: Object.keys(process.env).filter(k => /^(ANTHROPIC|CLAUDE)/.test(k)) } });
+// Real capture for a model the plan lacks (original nomodel fixture, 7786592).
 if (mode === 'nomodel') { out({ type: 'result', is_error: true, result: "You're out of usage credits. Switch to another model, or manage usage credits to continue." }); process.exit(1); }
+// Transient failures that are not a spent subscription.
+if (mode === 'reset') { out({ type: 'result', is_error: true, result: 'API Error: Connection reset by peer' }); process.exit(1); }
+if (mode === 'ratelimit429') { out({ type: 'result', is_error: true, result: 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization\'s rate limit of 50 requests per minute."}}' }); process.exit(1); }
+if (mode === 'spendlimit') { out({ type: 'result', is_error: true, result: 'You’ve hit your monthly spend limit · raise it at https://claude.ai/settings/usage?from=cc_cli_limit_message · your 5-hour limit resets 2:10am (America/New_York)' }); process.exit(1); }
+// Claude Code moves into paid extra usage when the subscription window is spent; the event shape is a real capture.
+if (mode === 'overage' || mode === 'overage-rejected') {
+  const info = mode === 'overage' ? { status: 'allowed', resetsAt: Math.floor(Date.now() / 1000) + 7200, rateLimitType: 'five_hour', overageStatus: 'allowed', isUsingOverage: true }
+    : { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 7200, rateLimitType: 'five_hour', overageStatus: 'allowed', isUsingOverage: false };
+  out({ type: 'rate_limit_event', rate_limit_info: info, uuid: 'u', session_id: 'fake-session' });
+  await new Promise(resolve => setTimeout(resolve, 4000));
+}
 if (mode === 'limit') { out({ type: 'result', is_error: true, result: 'Claude usage limit reached. Resets at 5pm.' }); process.exit(1); }
 // The model asks for a built-in tool. Claude Code started with --tools '' has none,
 // so it answers with an error result (native-refused); native-ran is the unsafe

@@ -46,6 +46,7 @@ test('Codex dynamic image tools deliver actual pixels and retain image context a
     const client=new EventEmitter();client.initialize=async()=>client;client.close=()=>{client.closed=true;};
     client.request=async(method,params)=>{
       if(method==='account/read')return{account:{type:'chatgpt'}};
+      if(method==='account/rateLimits/read')return{};
       if(method==='thread/start'){assert.equal(params.dynamicTools[0].tools[0].name,'view_image');return{thread:{id:'visual-fixture',ephemeral:true}};}
       if(method==='turn/start'){
         rehydrated=params.input.some(i=>i.type==='localImage'&&i.path===file);
@@ -141,6 +142,7 @@ test('Codex worker sessions require ephemeral mode and cannot silently persist i
     const client=new EventEmitter();client.initialize=async()=>client;client.close=()=>{client.closed=true;};
     client.request=async(method,params)=>{
       if(method==='account/read')return{account:{type:'chatgpt'}};
+      if(method==='account/rateLimits/read')return{};
       if(method==='thread/start'){assert.equal(params.ephemeral,true);return{thread:{id:'temporary-fixture',ephemeral:confirm}};}
       if(method==='turn/start'){
         setImmediate(()=>{client.emit('message',{method:'item/completed',params:{item:{type:'agentMessage',text:'TEMPORARY_OK'}}});client.emit('message',{method:'turn/completed',params:{turn:{status:'completed'}}});});

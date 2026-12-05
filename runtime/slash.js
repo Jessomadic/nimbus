@@ -3,13 +3,14 @@
 // neither the OpenAI nor the Claude subscription. /compact is handled separately.
 import fs from 'node:fs';
 import path from 'node:path';
-import {rankCandidates,isClaudeTier} from './provider-catalog.js';
+import {rankCandidates,isClaudeTier,validateWaterfall,tierLabel} from './provider-catalog.js';
 
 export const TIERS=['auto','local','luna','terra','sol','astra','claude-haiku','claude-sonnet','claude-opus','claude-fable'];
 export const EFFORT_LEVELS=['low','medium','high','xhigh','max'];
 export const SLASH_COMMANDS=[
   ['/help','List the local commands'],
   ['/model','Show or set this worker\'s model: /model auto | local | luna | terra | sol | astra | claude-haiku | claude-sonnet | claude-opus | claude-fable'],
+  ['/waterfall','Show or set the ordered model sources this worker tries: /waterfall | /waterfall sol, claude-opus, local | /waterfall reset'],
   ['/effort','Show or set reasoning effort: /effort low | medium | high | xhigh | max'],
   ['/providers','Show the evidence-ranked models for this worker\'s role, best first'],
   ['/usage','Show the OpenAI and Claude subscription status'],
@@ -48,6 +49,21 @@ export async function runLocalSlash(text,{query,bot,thread,dataDir,settings,stop
     if(!inPlan(plans,arg))throw bad(`${arg} is not included in the connected plans. Available: ${TIERS.filter(t=>inPlan(plans,t)).join(', ')}.`);
     query('UPDATE bots SET model=? WHERE id=?').run(arg,bot.id);
     return `Model set to ${arg}${arg==='auto'?' (best ranked model for the role, then next best)':isClaudeTier(arg)?' (Claude subscription)':arg==='local'?' (shared local model)':' (OpenAI subscription)'}.`;
+  }
+  if(command==='/waterfall'){
+    const {waterfallStatus}=await import('./waterfall.js');
+    if(arg){
+      if(/^(reset|default|clear)$/i.test(arg))query('UPDATE bots SET model_waterfall=NULL WHERE id=?').run(bot.id);
+      else{
+        let list;try{list=validateWaterfall(arg.split(/[\s,>]+/).filter(Boolean));}catch(error){throw bad(error.message);}
+        if(!list)throw bad('Give at least one model tier, or reset');
+        query('UPDATE bots SET model_waterfall=? WHERE id=?').run(JSON.stringify(list),bot.id);
+      }
+      bot={...bot,model_waterfall:query('SELECT model_waterfall FROM bots WHERE id=?').get(bot.id)?.model_waterfall};
+    }
+    const {custom,status,allowPaid}=await waterfallStatus(bot);
+    const lines=status.map((item,i)=>(i+1)+". "+tierLabel(item.tier)+" - "+(item.available?"available":item.reason));
+    return "Model waterfall ("+(custom?"custom":"default order")+"), the first available source is used and each failure moves to the next:"+"\n"+lines.join("\n")+"\nPaid usage beyond the subscription: "+(allowPaid?"allowed":"never")+".";
   }
   if(command==='/effort'){
     if(!arg)return `Effort: ${bot.effort||'medium'}.`;
