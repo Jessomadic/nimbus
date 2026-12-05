@@ -1,170 +1,226 @@
-# Nimbus for Windows
+# Nimbus
 
-Messages default to **Add context**: while a user task is active in that chat, new text and attachments join the same run at its next model step without stopping the current tool. Nimbus shows when context is queued and received. Context survives checkpoint recovery, and late context is handled before the final answer is published. Choose **New task** beside the composer to queue a separate assignment. When no user task is active, either choice starts a task. Group chats route context to the mentioned worker or group lead; delegated and scheduled jobs keep their own inputs. Adding context does not answer a pending question or approve an action.
+Nimbus is a self-hosted team of AI agents that runs on your Windows PC. You talk to an **Orchestrator** in a chat app; it hands work to specialist agents (builder, reviewer, researcher, QA, writer and others), collects their results and reports back. Each agent has its own instructions, memory, task history, files and browser.
 
-Activity rows describe recorded actions in plain language, with task references, handoff context, worker names and progress marks. Expand an action to inspect its original tool call. This display also applies to retained history; it does not change the recorded actions. Opening a chat on desktop or mobile starts at its newest messages after history loads. Incoming updates keep following the latest messages until you scroll up to read earlier work.
+The agents run on the subscriptions you already have — **ChatGPT** (through the Codex CLI) and **Claude** (through Claude Code) — with an optional **local model** served by Unsloth Studio. Nimbus never spends money beyond those subscriptions unless you turn that on.
 
-A team of independent AI workers with a shared local inference pool and OpenAI subscription execution through the Codex CLI. Workers have their own instructions, working memory, task histories, artifacts and browser groups. They share model capacity, rather than loading a model for every worker.
+You can use it from a browser, from your phone as an installable web app, or from the native **Nimbus Desktop** app for Windows.
 
-This replaces the original execution backend. Nimbus runs independently. **Lumos integration is deliberately disconnected.**
+## Contents
 
-Workers can edit Nimbus itself through a [validated self-update workflow](docs/CAPABILITIES.md#self-updates): source snapshot, exact edits, syntax/tests, supervised restart and a new-process receipt. They also have patching, terminal sessions, task plans, user questions, image input and local skill discovery. **Full Codex parity remains a target, not a completed claim**; see the [capability coverage and remaining integrations](docs/CAPABILITIES.md).
+- [What you get](#what-you-get)
+- [Requirements](#requirements)
+- [Install and start](#install-and-start)
+- [Sign in](#sign-in)
+- [Using Nimbus](#using-nimbus)
+- [Models, fallback and paid usage](#models-fallback-and-paid-usage)
+- [Desktop app](#desktop-app)
+- [Phone and remote access](#phone-and-remote-access)
+- [Configuration](#configuration)
+- [Command line and API](#command-line-and-api)
+- [Backups and moving to another PC](#backups-and-moving-to-another-pc)
+- [Development](#development)
+- [Documentation](#documentation)
+- [Credits](#credits)
 
-The current registry contains **67 native tools, including 48 specialist tools**, for orchestration, engineering/Git, research/evidence, data/documents/browser audits, and host automation. The [specialist tool directory](docs/TOOLS.md) describes these workflows. Every built-in agent receives tools matched to its role. Use `tool_catalog` inside a worker to inspect its actual enabled tools and connected MCP capabilities.
+## What you get
 
-When a reusable capability is genuinely absent, workers can use the [missing-tool development workflow](docs/TOOL-DEVELOPMENT.md). Nimbus reports the gap at the original request, parks that task, assigns design/build/QA/review work, validates and applies the update, and resumes the task only after installed-tool verification. Access/setup failures are reported separately.
+- **An agent team.** One Orchestrator and twenty specialist roles, including a GitHub lead with five sub-agents. You can add, edit, nest and regroup agents. See [workers](docs/WORKERS.md).
+- **Projects.** A project is a folder of agents with its own Project Orchestrator. Projects organise the sidebar and give the lead its context; they don't change an agent's tools, memory or models.
+- **Chats and group chats.** Talk to any agent directly, or post a goal to a group chat where the lead splits the work and agents @mention each other.
+- **Model waterfall per agent.** Each agent tries its best-suited model first and moves to the next source when one fails, with the real reason shown for every skip.
+- **No surprise charges.** Paid overage on either subscription is off by default, globally and per agent.
+- **Tools.** Files, terminals, patches, an isolated browser per agent, image viewing, design rendering, research, Git and engineering checks, plus any MCP connectors you add. See the [tool directory](docs/TOOLS.md).
+- **Approvals.** Agents ask before sending, paying, deleting or merging, according to rules you set.
+- **Self-maintenance.** Agents can update Nimbus's own code through a snapshot → validate → supervised-restart workflow. See [capabilities](docs/CAPABILITIES.md).
+- **Secure sign-in.** Username, password and a passkey, or a passkey on its own (Windows Hello, iCloud Keychain, Google Password Manager or a security key).
+- **Encrypted backups** you can restore on another PC.
 
-The team includes an Orchestrator and twenty [specialist roles](docs/WORKERS.md), including a GitHub coordinator with five registered subagents. Each has a comprehensive shared system brief, focused workflow and editable model preference. The local router adapts that preference to the task; availability failures can fall back between local and OpenAI execution. Cloud inference uses temporary Codex sessions so Nimbus tasks stay in Nimbus's own history.
+## Requirements
 
-The sidebar starts with the Orchestrator. Its disclosure control collapses the whole team branch, and its chat opens separately. Drag agents between display groups, drag group headings above or below other headings to reorder them, or drop on the middle of a heading to nest a group inside it. A top-level drop target appears while moving groups so nested groups can be pulled back out. On touch screens, hold briefly before dragging. Group headings also support **Alt + Up/Down** to reorder, **Alt + Right** to nest under the previous sibling, and **Alt + Left** to unnest.
+- Windows 10 or 11.
+- [Node.js](https://nodejs.org/) 22.13 or newer, with npm. Nimbus is developed and tested on Node 26.
+- At least one model source:
+  - **ChatGPT:** the [Codex CLI](https://github.com/openai/codex), signed in with `codex login` as the Windows account that runs Nimbus. Nimbus checks that it is a subscription login and never switches to API-key billing.
+  - **Claude:** [Claude Code](https://docs.claude.com/en/docs/claude-code), connected in **Settings → Claude subscription** with a token from `claude setup-token`, or the PC's existing `claude` login.
+  - **Local (optional):** [Unsloth Studio](https://unsloth.ai/) with a model that supports tool calls, and an NVIDIA GPU. Nimbus starts Unsloth's API server and loads the model itself.
+- For the desktop app: the .NET SDK to build it and the WebView2 runtime (included with Windows 11).
 
-Group layout and agent placement are saved on the server across devices. Moving a displayed parent agent carries its visible subagents; delegation parents, instructions, memory, histories and tool permissions stay intact. **Settings → Display group** remains available for moving a single agent. Collapse preferences stay in your browser, and parent-group badges include nested activity and attention indicators. The root Orchestrator stays fixed above the groups; Group chats retains its own chat membership.
-
-Remote iPhone access is exposed through a Cloudflare Tunnel at your own public address (`NIMBUS_PUBLIC_ORIGIN`). A new installation needs its own tunnel or reverse proxy. See [remote access](docs/REMOTE-ACCESS.md) for home-screen installation, live updates, authentication and network verification.
-
-## Changes from the base project
-
-Version **0.2.0** builds on base commit `c373399` of the original Nimbus repository. Development changes are published in separate `feat`, `fix` and documentation commits so each area can be reviewed in Git history.
-
-| Feature area | What changed |
-| --- | --- |
-| Windows deployment | PowerShell setup, hidden supervisor, graceful stop, optional sign-in startup and protected local credentials replace the Linux/Claude deployment path. See [migration](docs/WINDOWS-MIGRATION.md). |
-| Model execution | Shared, resource-guarded Unsloth Studio capacity and Codex subscription execution use task-based routing, explicit model selection and recorded availability fallback. |
-| Worker team | An Orchestrator and twenty specialist roles have persistent instructions, independent task checkpoints, delegation and task-result collection. [Worker guide](docs/WORKERS.md). |
-| Native tools | Host file/patch tools, resumable terminal sessions, images, plans, user questions, isolated browser groups and engineering, research, content and operations tools. [Tool directory](docs/TOOLS.md). |
-| Connectors | Independently configured MCP services expose their discovered tools through the same host approval and journal boundary. |
-| Self-maintenance | Source snapshots, exact-hash validation, supervised update/restore and staged development of missing tools. [Capabilities](docs/CAPABILITIES.md), [tool development](docs/TOOL-DEVELOPMENT.md). |
-| Dashboard and mobile | Runtime/task evidence, browser previews, collapsible worker groups, passkey management and installable web-app assets. [Remote access](docs/REMOTE-ACCESS.md). |
-| Authentication and recovery | Username/password plus required owner passkeys, encrypted portable backups and Windows access controls. [Passkeys](docs/PASSKEYS.md), [security](docs/SECURITY.md). |
-
-Bug-fix commits cover valid JSON redaction, bounded tool attempts and model-input previews, session revocation and live-stream authorization, duplicate scheduled work, startup-script parsing, read-only health-probe failure handling, provider action isolation, and task-history/checkpoint recovery. Regression tests cover these boundaries; fresh automated results and historical live checks are recorded in [verification](docs/VERIFICATION.md).
-
-External connectors, desktop control, generated media, the Hermes/Lumos bridge and Windows Server deployment each have separate setup or verification requirements. The [capability inventory](docs/CAPABILITIES.md) records the remaining gaps.
-
-## Start on this PC
+## Install and start
 
 ```powershell
+git clone <this repository> Nimbus
+cd Nimbus
 .\Setup-Nimbus.ps1
 .\Start-Nimbus.ps1
 ```
 
-Open `http://127.0.0.1:8787` for a fresh local installation, or the configured HTTPS address for remote access. The owner login is **the configured owner username (`NIMBUS_USERNAME`) + the existing password + a required passkey**; passkey enrollment requires the configured canonical HTTPS origin. Follow [passkey setup](docs/PASSKEYS.md) for first enrollment, additional keys and owner recovery. To display the generated dashboard password locally:
+`Setup-Nimbus.ps1` checks the Node.js version, restricts file access to your Windows account, installs dependencies and the Playwright browser, writes the initial configuration and runs `npm run doctor`. `Start-Nimbus.ps1` starts Nimbus under a hidden supervisor that restarts it if it stops.
+
+Then open <http://127.0.0.1:8787>.
+
+| Task | Command |
+| --- | --- |
+| Stop (waits for running tasks to reach a safe point) | `.\Stop-Nimbus.ps1` |
+| Start automatically when you sign in to Windows | `.\Install-NimbusStartup.ps1`, or install the desktop app with `-StartAtSignIn` |
+| Check the installation | `npm run doctor` |
+
+Logs are in `data/server.stdout.log` and `data/server.stderr.log`. Everything Nimbus stores (database, agent files, credentials, backups) is under `data/`, which Git ignores.
+
+## Sign in
+
+The owner signs in with **username + password + passkey**. Enrol the first passkey by following [passkey setup](docs/PASSKEYS.md); passkeys only work at the HTTPS address you configure as `NIMBUS_PUBLIC_ORIGIN`.
+
+Once a passkey is registered, the sign-in page also shows **Sign in with passkey**, which needs no username or password. It's on by default and can be turned off in settings. A synced passkey is only as safe as the account that syncs it, so protect that account.
+
+On the Nimbus PC itself you can show the generated dashboard password with:
 
 ```powershell
 node bin/ui-password.mjs
 ```
 
-Alternatively, in shared-password mode, `node --env-file-if-exists=.env bin/nimbus.mjs OPEN` issues a one-time local sign-in link. It expires after one minute and is accepted once. Email-account mode requires signing in with an account password. Setup and startup restrict Windows file access to the checkout owner, SYSTEM and administrators; see [security details](docs/SECURITY.md).
+## Using Nimbus
 
-`Start-Nimbus.ps1` starts the hidden Windows supervisor. Logs live under `data/`. `Stop-Nimbus.ps1` drains and stops the runtime through its authenticated local endpoint. `Install-NimbusStartup.ps1` installs current-account sign-in startup, failure retries, and a one-minute missed-start recovery trigger. Task Scheduler owns the foreground supervisor independently of Codex; duplicate starts are ignored and there is no execution time limit or battery stop. Automatic starts honor `data/stop.request`; run `Start-Nimbus.ps1` after an intentional stop to resume. Startup requires this Windows account to be signed in so its protected credentials and model login remain available.
+- **Talk to the Orchestrator** for anything that needs several agents. It assigns the work and collects verified results.
+- **Talk to an agent directly** for a focused job. Messages default to **Add context**, which feeds into the agent's running task. **New task** starts a separate one.
+- **Create a project** with **New → New project**. Pick its agents and a lead; the project appears as a folder in the sidebar.
+- **Approvals** appear in the chat and the bell menu. Agents can also ask you questions mid-task.
+- **Chat commands** in an agent's chat include `/model`, `/effort`, `/providers`, `/usage`, `/context`, `/compact`, `/stop` and `/rename`.
+- **Agent settings** (click the agent's name) hold its instructions, tools, model order, paid-usage switch, approval rules and connectors.
 
-## Requirements
+The sidebar can be rearranged by dragging agents and groups; see [sidebar organisation](docs/WORKERS.md#sidebar-organization).
 
-- Windows with Node.js 22.13 or newer and npm.
-- Codex CLI installed locally or available on PATH. `cloud.codexBin: "auto"` selects the newest working installed CLI by version; an explicit path pins the executable.
-- A ChatGPT subscription login for cloud workers: run `codex login` as the Windows account that runs Nimbus. Nimbus verifies the native account type and does not switch to API-key billing.
-- Unsloth Studio for local inference. Nimbus talks directly to its OpenAI-compatible API on loopback port 8888, authenticated with an API key stored under `local.tokenDpapiFile` (Windows DPAPI) or the `local.tokenEnv` variable. Nimbus starts the API server (`unsloth studio --api-only --disable-tools`) and loads `local.model` itself when needed.
-- A local model capable of structured tool calls. The default cold-load model is `google/gemma-4-e4b`.
-- An NVIDIA GPU with readable `nvidia-smi` memory measurements for the default resource guard.
+## Models, fallback and paid usage
 
-No hypervisor is required. Windows Server 2025 is the migration target; see [migration](docs/WINDOWS-MIGRATION.md). This checkout has been exercised on the current Windows PC; Server 2025 needs its own deployment checks. Separate VM desktops are outside this version; Hyper-V can be added later if needed.
+Each agent has an ordered list of model sources, its **waterfall**. By default the order comes from the agent's role. Coding roles start with Claude Opus or GPT Sol, research starts with GPT Astra, and so on (the full table is in [Claude subscription](docs/CLAUDE-SUBSCRIPTION.md#how-a-worker-picks-a-model)). The local Unsloth model always comes last. You can replace the order for any agent in its settings.
 
-## Model routing and shared capacity
+A task starts at the first available source. If that source fails (an outage, a usage limit, a context limit or a missing model), Nimbus moves to the next one and posts the actual reason in the chat. Sources you've switched off in settings, or that your plan doesn't include, are skipped silently.
 
-The local model selects `local`, `luna`, `terra`, `sol`, or `astra` for automatic tasks, with an effort level and a recorded reason. The initial tier guidance is configurable code in `runtime/router.js`; it is not a measured claim that every tier is better for a particular task. Worker settings can explicitly override the tier.
+**Paid usage is off by default.** Nimbus will not use Claude extra usage or purchased ChatGPT credits unless you allow it, either for everyone (**Server settings → Paid usage**) or for a single agent (**Allow paid usage for this agent** in its settings). Only the signed-in owner can change these switches. Agents and local admin scripts can't.
 
-Cloud family names resolve to exact model IDs advertised by the signed-in Codex account. A catalogue entry is not an entitlement guarantee: a successful turn verifies access. Explicit IDs configured under `cloud.models` are honored, and failures are recorded. The actual model and fallback reason appear in each task's timeline.
-
-The default local pool is **one inference request at a time** across all workers, including the router. It reuses a loaded approved/tool-capable model. When the pool is empty, Nimbus loads its one configured model with a five-minute idle TTL. It never creates one resident model per worker, unloads another application's model, or bypasses the 90% RAM/VRAM ceiling. A cold load also checks conservative projected RAM and VRAM use.
-
-When OpenAI is unavailable or exhausted, tasks use local capacity. When local admission/loading/inference is unavailable, including insufficient RAM or VRAM, Nimbus falls back to the OpenAI subscription. If the local router itself cannot run, the host uses the worker's preferred cloud family, or `routing.cloudFallbackTier` (Luna by default) for Local/no preference. This availability decision is labeled separately from a model-authored routing decision and its cause is recorded. Explicit Local selections also allow this availability fallback. If neither backend can proceed, the task pauses with its checkpoint; uncertain tool actions always remain held for review.
-
-Changing a local/cloud route preserves canonical task history and completed tool results. An action whose outcome is uncertain is held for review. Restarted active tasks are interrupted, not automatically replayed. Queued tasks survive restart.
-
-### Claude subscription
-
-Workers can also run on a Claude subscription through Claude Code, beside the OpenAI subscription (which is unchanged). Connect it in **Settings → Claude subscription** with a token from `claude setup-token`, or use the machine's `claude` login. With both connected, each task goes to the model ranked best for the worker's role and falls back to the next best. See [docs/CLAUDE-SUBSCRIPTION.md](docs/CLAUDE-SUBSCRIPTION.md) for the ranking, its evidence, the local chat commands (`/model`, `/effort`, `/providers`, `/usage`, `/context`, `/stop`, `/rename`) and the Codex memory and skill import (`node bin/import-codex.mjs`).
-
-## Tools and browser groups
-
-Both local and cloud routes use Nimbus's own shell, files, shared notes, worker handoffs, browser and configured MCP tool layer. Cloud inference runs through Codex app-server with native side-effect tools disabled and a read-only native sandbox; Nimbus executes and journals the permitted dynamic tools.
-
-Each worker owns a Playwright browser context: tabs, cookies, local storage and sign-ins are isolated from other workers while sharing a browser process. Requests address a tab within that worker's group. A foreign tab ID is rejected. Browser actions do not use the desktop pointer. The team overview shows group tabs and previews. These are Nimbus browser groups, not tab groups inside your personal Chrome profile.
-
-Workers retain private `MEMORY.md` files and provider-independent instructions in `AGENTS.md`. The `shared_note` tool accesses the explicit `data/shared/` knowledge area. Shell and file tools are powerful host tools, not filesystem sandboxes. Scope workers through their enabled tools, instructions and approval rules.
-
-MCP connectors are configured independently in the Marketplace or `mcpServers` in the local config. They do not inherit another app's connector login. Saved connector credentials and browser storage are protected with Windows DPAPI for the running account. Existing user model credentials can be referenced without copying plaintext into configuration.
-
-## Configuration
-
-Copy `nimbus.config.example.json` to `nimbus.config.json` if setup has not already created it. Active config, `.env`, logs and `data/` are ignored by Git.
-
-Important fields:
-
-- `cloud.models`: family-to-model mappings; `auto` selects the highest numeric GPT version advertised for that family by the signed-in Codex account, independent of catalogue order. Runtime and catalogue discovery refresh every 30 seconds; new tasks use the updated selection. Explicit model mappings remain pins. Running tasks retain their current model. Update the installed Codex runtime when a release is not yet advertised by any installed version.
-- `local.baseUrl`, `local.model`, `local.approvedModels`, `local.reuseLoaded`.
-- `local.managed`: whether and how Nimbus manages Unsloth: `unslothBin` (`auto` or a path), `autoStart`, `startTimeoutSeconds`, `loadTimeoutSeconds`, `loadContextTokens` and `idleUnloadMinutes` (unloads a model Nimbus loaded after that idle time; 0 disables). Set `enabled: false` or `autoStart: false` to manage Unsloth yourself. Local failures are reported as `Unsloth: ...` messages with a `code` such as `local_unreachable`, `local_auth`, `local_load_failed` or `local_timeout`.
-- `local.tokenDpapiFile`: an existing Windows-DPAPI-protected UTF-8 local-server token; alternatively use the environment variable named by `local.tokenEnv`.
-- `workers.maxConcurrent`, `cloud.maxConcurrent`, `workers.maxSteps` and task timeout.
-- `workers.permissionMode`: `rules` follows each worker's approval rules; `all` gives the whole team **All permissions**, so enabled tools run without approval prompts. Change it in **Server settings → Permissions**. It takes effect immediately, approves actions currently waiting for permission, and persists across restarts. Switching back restores the saved rules. Workers can still ask for missing task information.
-- `browser.headless`, group limit and per-worker tab limit. Browser mode changes require restarting Nimbus.
-
-The managed local service binds only to loopback. The dashboard also defaults to loopback. Set a deliberate host binding and configure TLS/reverse proxy before network access. HTTPS is optional; an externally supplied TLS proxy is appropriate for server deployment.
-
-## Task API
-
-Local scripts use `data/admin.token` through `bin/nimbus.mjs`. The admin token is accepted only from loopback and is not sent to models or connectors.
-
-```powershell
-node --env-file-if-exists=.env bin/nimbus.mjs GET /api/runtime
-node --env-file-if-exists=.env bin/nimbus.mjs GET /api/tasks
-node --env-file-if-exists=.env bin/nimbus.mjs POST /api/tasks '{"worker":"Builder","task":"Create and verify a small artifact","requestId":"my-unique-request"}'
-node --env-file-if-exists=.env bin/nimbus.mjs GET /api/runs/1/events
-```
-
-`POST /api/tasks` accepts a worker ID/name, task, context, file paths and an idempotency key (`requestId`). Omitting both worker selectors routes to the unique Orchestrator. Each incoming API/Hermes/Lumos job starts with its own supplied context and checkpoint, without importing another job's or human chat's model conversation. Use the same request ID to retrieve the accepted job, or resume that job's own checkpoint. Reusing a key with different data conflicts. Task status, events, resume and cancellation are separate endpoints.
-
-`GET /api/orchestrator` discovers the designated coordinator and its contact contract. `POST /api/orchestrator/tasks` always targets that coordinator, so Hermes/Lumos does not need to store a mutable worker ID or name. Submit `task`, `context`, `files`, `requestId` and `source` (`hermes`, `lumos` or `api`); retain the returned run ID and poll its status/events. Preserve the owning Hermes task correlation in the idempotency key/context, and return results to that task. Keep authentication credentials on the host, outside model prompts. These endpoints prepare the contact; a running Hermes/Lumos adapter and end-to-end delivery remain separately unconfigured and must not be reported as connected.
-
-For an existing installation, preview `node --env-file-if-exists=.env bin/setup-orchestrator.mjs`, then use `--apply` to install the unique coordinator and adopt parentless workers while preserving existing nested relationships and settings. New specialist templates default to the coordinator when it exists; explicit parent choices are retained. Direct cross-agent handoffs remain available.
-
-The coordinator assigns substantial investigation/implementation to specialists rather than spending its tool budget doing their host work. Existing installations can preview `bin/repair-orchestrator.mjs` and apply it with `--apply`; the repair changes only the coordinator's tool assignment and profile instructions. Task details expose actual child tasks and budget counters. Status collection has a separate bounded attempt allowance, and full tool evidence remains retained even when model input uses a partial preview. See [worker recovery](docs/WORKERS.md#tool-budgets-and-recovery) for an audited instruction refresh when resuming an older paused checkpoint.
-
-## Backups and migration
-
-`node --env-file-if-exists=.env bin/backup.mjs` creates an authenticated encrypted `.nbak` archive using AES-256-GCM, a consistent SQLite snapshot, artifacts, configuration and portable connector/browser credentials. Backups are retained under `data/backups/` (last fourteen), with an optional additional local or UNC copy destination.
-
-Export the recovery key to a separate private location before moving machines:
-
-```powershell
-node --env-file-if-exists=.env bin/backup.mjs --export-key D:\Private\nimbus-recovery-key.txt
-node bin/backup.mjs --restore D:\Backups\nimbus-example.nbak D:\Nimbus-Restore D:\Private\nimbus-recovery-key.txt
-```
-
-Restore requires an empty destination. The entire archive is authenticated before extraction. Credentials are protected again for the destination Windows account; native Codex subscription sign-in must be performed on the destination. Do not keep the recovery key alongside a shared backup.
-
-## Verification
-
-Install the locked dependencies with `npm ci` when checking out the project on another machine. Setup also installs dependencies and the browser. Run automated checks before starting verification that uses real models:
-
-```powershell
-npm test
-npm run doctor
-npm run verify:live
-# Optional: verify the other cloud families and a cancelled real host action.
-node --no-warnings --env-file-if-exists=.env bin/verify-models.mjs
-# With the main server stopped (the managed pool port must be free):
-node --no-warnings bin/verify-restart.mjs
-```
-
-Automated tests use independent temporary state. Live verification requires a running Nimbus server and performs real model/tool tasks in dedicated verification workers, retaining a receipt under `data/verification/`. It consumes normal subscription/local inference capacity. Inspect the receipt rather than treating configuration or a model catalogue as execution proof.
-
-The optional cancellation check deliberately leaves its worker task held for review, with the observed command marker retained. This demonstrates that cancellation cannot silently replay an uncertain action.
-
-## Attribution
-
-This Windows port builds on the original Nimbus project (the repository this one was forked from), whose original documentation credits [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history and interface identity are preserved.
+Long tasks keep their full history on disk. What's sent to the model is trimmed automatically when it gets too long: older completed tool results are summarised, and your own messages are always kept word for word. You can also run `/compact`. See [context](docs/CONTEXT.md).
 
 ## Desktop app
 
-A native Windows app (WinUI 3 with the web UI in WebView2, tray icon, Windows notifications, start at sign-in) lives in [`desktop/`](desktop/README.md). Build it with `desktop\build.ps1` and install it per user with `desktop\install.ps1`. It supervises the same server through `Start-Nimbus.ps1` and `Stop-Nimbus.ps1` and does not change the remote listener. The build is unsigned, so SmartScreen may warn on first run.
+**Nimbus Desktop** is a native Windows app (WinUI 3) that shows the Nimbus interface in WebView2. It adds:
+- a tray icon (closing the window keeps Nimbus running);
+- Windows notifications;
+- Windows Hello for passkeys;
+- an optional start at sign-in.
+
+It uses the same server and leaves remote access unchanged.
+
+```powershell
+desktop\build.ps1
+desktop\install.ps1 -StartAtSignIn
+```
+
+It installs per user, without administrator rights. The build is unsigned, so SmartScreen may warn the first time. See [desktop/README.md](desktop/README.md).
+
+## Phone and remote access
+
+Nimbus listens only on this PC by default. To reach it from your phone or another computer, put it behind an HTTPS tunnel or reverse proxy (for example a Cloudflare Tunnel) and set `NIMBUS_PUBLIC_ORIGIN` in `.env` to that address. On iPhone or Android, open the address and add it to your home screen. See [remote access](docs/REMOTE-ACCESS.md) and [iOS web app](docs/IOS-PWA.md).
+
+Never expose Nimbus to a network before sign-in and a passkey are set up. Read [security](docs/SECURITY.md) first.
+
+## Configuration
+
+Settings you change often are in the app: **Server settings** for models, local models, permissions and billing, and each agent's **Settings**. The full configuration is in `nimbus.config.json` (copied from `nimbus.config.example.json`). Key sections:
+
+| Section | What it controls |
+| --- | --- |
+| `cloud` | ChatGPT/Codex: on/off, model mapping (`auto` picks the newest model your account offers), concurrency. |
+| `claude` | Claude subscription: on/off and model mapping. |
+| `local` | Unsloth: on/off, address, model, idle unload, and the API key (stored encrypted with Windows DPAPI; enter it in **Server settings → Local models**). |
+| `routing` | Role rankings (`providerRanking`) and fallback tiers. |
+| `billing` | `allowPaidUsage` (default `false`), also in **Server settings → Paid usage**. |
+| `workers` | Concurrency, step limits, timeouts, and `permissionMode` (`rules` or `all`). |
+| `context` | Automatic history trimming and its size limits. |
+| `browser` | Headless mode and tab limits for agent browsers. |
+| `mcpServers` | MCP connectors (also manageable in the Marketplace). |
+
+`.env` holds environment settings such as `NIMBUS_PUBLIC_ORIGIN`, `NIMBUS_USERNAME`, `HOST` and `PORT` (default `127.0.0.1:8787`). Secrets are never stored in Git.
+
+## Command line and API
+
+Local scripts authenticate with `data/admin.token`, which is accepted only from this PC and is never shown to models.
+
+```powershell
+node --env-file-if-exists=.env bin/nimbus.mjs GET /api/tasks
+node --env-file-if-exists=.env bin/nimbus.mjs POST /api/tasks '{"worker":"Builder","task":"Create and verify a small artifact","requestId":"example-1"}'
+node --env-file-if-exists=.env bin/nimbus.mjs GET /api/runs/1/events
+```
+
+`POST /api/tasks` accepts a worker name or ID, the task, context, file paths and a `requestId` that makes retries safe. Leave out the worker to send the task to the Orchestrator. Other useful scripts are in `bin/`:
+- `doctor.mjs` checks the installation;
+- `team-status.mjs` shows what every agent is doing;
+- `backup.mjs` makes backups;
+- `skills.mjs` inspects and imports skills;
+- `verify-*.mjs` runs live checks.
+
+## Backups and moving to another PC
+
+```powershell
+node --env-file-if-exists=.env bin/backup.mjs
+```
+
+This creates an encrypted `.nbak` archive (AES-256-GCM) of the database, agent files, configuration and portable credentials in `data/backups/`, keeping the last fourteen. You can set an extra copy destination in settings.
+
+Before moving machines, export the recovery key to a private place, separate from the backup:
+
+```powershell
+node --env-file-if-exists=.env bin/backup.mjs --export-key D:\Private\nimbus-recovery-key.txt
+node bin/backup.mjs --restore D:\Backups\nimbus.nbak D:\Nimbus-Restore D:\Private\nimbus-recovery-key.txt
+```
+
+Restoring needs an empty folder. Sign in to Codex and Claude again on the new PC. See [Windows migration](docs/WINDOWS-MIGRATION.md).
+
+## Development
+
+```powershell
+npm ci
+npm test
+```
+
+Tests run against temporary data and never touch your real `data/` folder. Use `npm test` (or `node --test` with the `tests/*.test.mjs` glob); a bare `node --test` also picks up stray files and can hang. The browser tests need Playwright's Chromium and WebKit (`npx playwright install chromium webkit`).
+
+`npm run verify:live` runs real tasks against a running server and writes a receipt to `data/verification/`. It uses normal subscription capacity. See [verification](docs/VERIFICATION.md).
+
+Layout:
+
+| Path | Contents |
+| --- | --- |
+| `server.js` | HTTP server, sign-in, API routes |
+| `runner.js` | Runs agent tasks: model turns, tools, checkpoints, fallback |
+| `runtime/` | Providers, tools, projects, skills, configuration, security |
+| `public/` | The web app (plain JavaScript, no build step) |
+| `desktop/` | Nimbus Desktop (C#, WinUI 3) |
+| `bin/` | Command-line tools |
+| `scripts/` | Supervisor and maintenance scripts |
+| `tests/` | Automated tests |
+| `docs/` | Detailed documentation |
+
+Changes go in on feature branches through pull requests, one area per pull request.
+
+## Documentation
+
+| Topic | Document |
+| --- | --- |
+| Agents, roles, hierarchy, tool budgets | [WORKERS.md](docs/WORKERS.md) |
+| Tool directory | [TOOLS.md](docs/TOOLS.md) |
+| What's implemented and what isn't | [CAPABILITIES.md](docs/CAPABILITIES.md) |
+| Claude subscription and model ranking | [CLAUDE-SUBSCRIPTION.md](docs/CLAUDE-SUBSCRIPTION.md) |
+| Building missing tools | [TOOL-DEVELOPMENT.md](docs/TOOL-DEVELOPMENT.md) |
+| Context trimming and `/compact` | [CONTEXT.md](docs/CONTEXT.md) |
+| MCP connector scopes | [MCP-SCOPE.md](docs/MCP-SCOPE.md) |
+| Passkeys and recovery | [PASSKEYS.md](docs/PASSKEYS.md) |
+| Security model | [SECURITY.md](docs/SECURITY.md) |
+| Remote access | [REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md) |
+| iPhone web app | [IOS-PWA.md](docs/IOS-PWA.md) |
+| Moving to another Windows machine | [WINDOWS-MIGRATION.md](docs/WINDOWS-MIGRATION.md) |
+| Test and live-verification records | [VERIFICATION.md](docs/VERIFICATION.md) |
+| Desktop app | [desktop/README.md](desktop/README.md) |
+
+## Credits
+
+Nimbus for Windows is a fork of [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history is preserved.
