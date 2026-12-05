@@ -20,8 +20,9 @@ import { config,ROOT } from './runtime/config.js';
 import { workerSlots, localSlots, cloudSlots } from './runtime/slots.js';
 import { codexTurn } from './runtime/codex.js';
 import { claudeTurn, resolveClaudeModel } from './runtime/claude.js';
-import { isClaudeTier, providerOf, backendOf, tierOfModel, effectiveWaterfall, tierLabel } from './runtime/provider-catalog.js';
-import { providerSnapshot, tierAvailability, paidAllowed, failureReason, sourceNotice, exhaustedMessage, SOURCE_WIDE_CODES } from './runtime/waterfall.js';
+import { isClaudeTier, providerOf, backendOf, tierOfModel, tierLabel } from './runtime/provider-catalog.js';
+import { providerSnapshot, refreshOpenai, runWaterfall, tierAvailability, paidAllowed, failureReason, sourceNotice, exhaustedMessage, SOURCE_WIDE_CODES, transientBackoff } from './runtime/waterfall.js';
+import { RETRY_ONCE_CODES } from './runtime/provider-limits.js';
 import { getLumos } from './runtime/lumos-registry.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import { localChat } from './runtime/local.js';
@@ -507,15 +508,17 @@ async function execute(runId,prompt) {
     state=reconcileCheckpoint(runId,state);save();signal.throwIfAborted();
     timer=setInterval(()=>{const elapsed=Date.now()-body.started-trace.waited-(trace.waitStart?Date.now()-trace.waitStart:0);if(taskTimeExceeded(c.workers,elapsed))controller.abort(Object.assign(new Error('Task time limit reached; checkpoint retained'),{projectLimit:true}));},1000);
     setStatus(bot.id,'working','Checking model sources…');
-    const snap=await providerSnapshot(c),status=snap.openai;
-    const allowPaid=paidAllowed(bot,c);
-    const modelFor=tier=>tier==='local'?c.local.model:isClaudeTier(tier)?resolveClaudeModel(tier,c):resolveCloudModel(tier,status,c);
+    const snap=await providerSnapshot(c);
+    // Paid usage is read again for every availability check and every turn, so an owner who
+    // revokes it is obeyed at the next turn rather than at the next run.
+    const allowPaidNow=()=>paidAllowed(q('SELECT allow_paid_usage FROM bots WHERE id=?').get(bot.id)||bot,config());
+    const modelFor=tier=>tier==='local'?c.local.model:isClaudeTier(tier)?resolveClaudeModel(tier,c):resolveCloudModel(tier,snap.openai,c);
     // Lumos service-manual requests carry a per-run model choice (runtime/lumos-manual.js).
     const lumosOverride=run.source==='lumos'?getLumos()?.modelFor(runId):null;
     // The agent's waterfall: a run starts at the first available entry and, when a source
     // fails, moves to the next. Every skipped or failed entry is reported with its true
     // reason; nothing is silently replaced and no paid usage is attempted unless allowed.
-    const failures=[],blockedBackends=new Map();
+    const failures=[],blockedBackends=new Map(),retried=new Set();
     let waterfall=[],index=0,route;
     const notifySource=(tier,reason,next)=>{
       failures.push({tier,reason});
@@ -523,10 +526,13 @@ async function execute(runId,prompt) {
       event(runId,'provider.unavailable',{tier,reason,next:next||null,message});
       addMessage(run.thread,'system','note',message,runId);
     };
-    const pickFrom=async from=>{
+    // fresh: re-read the Codex account first, so a fallback is never chosen from a run-start snapshot.
+    const pickFrom=async(from,{fresh=false}={})=>{
+      let refreshed=false;
       for(let i=from;i<waterfall.length;i++){
         const tier=waterfall[i],blocked=blockedBackends.get(backendOf(tier));
-        const verdict=blocked?{available:false,reason:blocked}:await tierAvailability(tier,snap,{allowPaid});
+        if(fresh&&!blocked&&!refreshed&&tier!=='local'&&!isClaudeTier(tier)){await refreshOpenai(snap);refreshed=true;}
+        const verdict=blocked?{available:false,reason:blocked}:await tierAvailability(tier,snap,{allowPaid:allowPaidNow()});
         if(verdict.available)return {tier,index:i};
         notifySource(tier,verdict.reason,waterfall[i+1]);
       }
@@ -543,7 +549,7 @@ async function execute(runId,prompt) {
       if(pin&&pin!=='auto'&&!tierOfModel(pin,c))throw new Error(`Unknown model override: ${pin}`);
       if(state.providerRecovery){route=retainedRecoveryRoute(state.providerRecovery,state.route,recoverySelection(bot));waterfall=[route.tier];}
       else{
-        waterfall=effectiveWaterfall(bot,c,{override:lumosOverride?.tier||''});
+        waterfall=runWaterfall(bot,snap,{override:lumosOverride?.tier||''}).effective;
         const first=await pickFrom(0);
         if(!first)throw exhausted();
         index=first.index;
@@ -716,7 +722,7 @@ async function execute(runId,prompt) {
           takeContext();
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
-          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid,instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:state.messages,tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
+          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:state.messages,tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
             onThread:id=>{q('UPDATE runs SET session_id=? WHERE id=?').run(id,runId);event(runId,isClaudeTier(tier)?'claude.session':'codex.thread',{id});},
             onEvent:(name,data)=>{if(name==='provider_error')event(runId,'provider.error',data);else if(name==='provider_activity')event(runId,'provider.activity',{phase:data.phase,kind:data.kind,activitySequence:data.activitySequence,activityAtMs:data.activityAtMs});else if(name==='provider_limit')event(runId,'provider.limit',{tier,code:data.code,reason:data.reason,resetAt:data.resetAt,paid:data.paid});else if(name==='provider_silence')event(runId,'provider.silence',{code:data.code,phase:data.phase,silentMs:data.silentMs});else if(name==='native_tool_refused')event(runId,'provider.native_tool_refused',{name:String(data.name||'').slice(0,80),count:data.count});}});
           signal.throwIfAborted();
@@ -741,10 +747,16 @@ async function execute(runId,prompt) {
         if(state.providerRecovery)throw Object.assign(e,{pause:true});
         const reason=failureReason(e);
         event(runId,'model.failed',{tier,model,error:e.message,code:e.code});
+        // Per-minute API throttling is not a spent subscription: retry the same source once after a short backoff.
+        if(RETRY_ONCE_CODES.has(e.code)&&!retried.has(tier)){
+          retried.add(tier);event(runId,'model.retry',{tier,reason,backoffMs:transientBackoff.ms});
+          await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,transientBackoff.ms);signal.addEventListener('abort',()=>{clearTimeout(timer);reject(signal.reason);},{once:true});});
+          continue;
+        }
         // A provider-wide failure (limit, unreachable, signed out) rules out that provider's other tiers too.
         if(SOURCE_WIDE_CODES.has(e.code))blockedBackends.set(backendOf(tier),reason);
         notifySource(tier,reason,waterfall[index+1]);
-        const next=await pickFrom(index+1);
+        const next=await pickFrom(index+1,{fresh:true});
         if(!next)throw exhausted();
         q('UPDATE runs SET fallback_reason=? WHERE id=?').run(redact(sourceNotice(tier,reason)),runId);
         body.fallback=sourceNotice(tier,reason);const from=tier;tier=next.tier;index=next.index;event(runId,'model.fallback',{from,to:tier,phase:'execution',reason:sourceNotice(from,reason),completedTools:state.steps});

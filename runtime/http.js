@@ -17,7 +17,7 @@ import {createTaskSubmission,orchestratorStatus} from './orchestrator.js';
 import {getLumos} from './lumos-registry.js';
 const lumosState=()=>{try{return getLumos()?.status?.()||null;}catch{return null;}};
 
-export function registerRuntimeRoutes({ route, body, json, reviewAuthority }) {
+export function registerRuntimeRoutes({ route, body, json, reviewAuthority, ownerRequest = () => false, authConfigured = () => false }) {
   const submitTask=createTaskSubmission({db,query:q,runTask:runBot,getTask:taskResult});
   const submission=orchestratorOnly=>async(req,res)=>{try{const result=submitTask(await body(req),{orchestratorOnly});return json(res,result.status,result.body);}catch(error){if(error.statusCode)return json(res,error.statusCode,{error:error.message,code:error.code});throw error;}};
   route('GET','/api/orchestrator',(req,res)=>{try{return json(res,200,orchestratorStatus(q('SELECT id,name,template,parent_bot_id,model,default_model,effort FROM bots ORDER BY id').all(),{lumos:lumosState()}));}catch(error){if(error.statusCode)return json(res,error.statusCode,{error:error.message,code:error.code});throw error;}});
@@ -38,7 +38,10 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority }) {
   });
   route('GET','/api/runtime/config',(req,res)=>{const c=config();delete c.mcpServers;json(res,200,c);});
   route('PUT','/api/runtime/config',async(req,res)=>{
-    const patch=await body(req);if(patch.lumos)throw new Error('Lumos settings are changed by Switch-LumosBackend.ps1 or nimbus.config.json, not this endpoint.');if(patch.mcpServers)throw new Error('Configure MCP definitions in the local configuration file; credentials are not returned through this endpoint.');
+    const patch=await body(req);
+    // Paid usage is the owner's decision: the local admin token (readable by agents) and an unauthenticated local caller cannot change billing.
+    if(patch&&Object.hasOwn(patch,'billing')&&!ownerRequest(req))return json(res,403,{error:authConfigured()?'Only the signed-in owner can change paid usage':'Configure sign-in before allowing paid usage'});
+    if(patch.lumos)throw new Error('Lumos settings are changed by Switch-LumosBackend.ps1 or nimbus.config.json, not this endpoint.');if(patch.mcpServers)throw new Error('Configure MCP definitions in the local configuration file; credentials are not returned through this endpoint.');
     try{const c=await updateRuntimeConfig(patch);approvePendingPermissions();delete c.mcpServers;broadcast('state_changed',{});json(res,200,c);}
     catch(error){const c=config();delete c.mcpServers;json(res,error.statusCode||500,{error:error.message,config:c});}
   });

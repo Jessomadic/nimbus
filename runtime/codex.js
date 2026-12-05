@@ -9,7 +9,7 @@ import {inferenceView,toolResultText} from './inference-context.js';
 import {codexRuntime} from './codex-runtime.js';
 import {HOST_EXECUTION_BOUNDARY} from './prompts.js';
 import {dynamicToolNames} from './tool-names.js';
-import {codexChildEnv,classifyCodexError,formatReset} from './provider-limits.js';
+import {codexChildEnv,classifyCodexError,formatReset,codexWindowBlock,mergeRateLimits} from './provider-limits.js';
 
 export class CodexClient extends EventEmitter {
   constructor({ bin = config().cloud.codexBin, cwd, spawnProcess = launch } = {}) {
@@ -94,12 +94,12 @@ export async function cloudStatus({ fresh = false } = {}) {
       if (cursor && seen.has(cursor)) throw new Error('Codex model catalog repeated its page cursor');
       seen.add(cursor);
     } while (cursor);
-    let limits = null;
-    try { limits = await client.request('account/rateLimits/read', {}, 10000); } catch {}
+    let limits = null, limitsError = null;
+    try { limits = await client.request('account/rateLimits/read', {}, 10000); } catch (e) { limitsError = e.message || String(e); }
     const models = catalog.map(m => ({ id: m.id, model: m.model, name: m.displayName,
       efforts: m.supportedReasoningEfforts?.map(e => e.reasoningEffort) || [] }));
     const data = { ok: !!account.account, authType: account.account?.type || null,
-      subscription: account.account?.type === 'chatgpt', plan: account.account?.planType || '', models, limits, runtime };
+      subscription: account.account?.type === 'chatgpt', plan: account.account?.planType || '', models, limits, limitsError, runtime };
     catalogCache = { at: Date.now(), bin:runtime.bin, data }; return data;
   } catch (e) { return { ok: false, subscription: false, models: [], error: e.message }; }
   finally { client?.close(); }
@@ -107,7 +107,7 @@ export async function cloudStatus({ fresh = false } = {}) {
 
 // Codex's executable supplies subscription auth and inference. Nimbus owns every
 // side-effecting dynamic tool, so fallback carries the same journal and permissions.
-export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000 }) {
+export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000, allowPaid=false }) {
   const c = config(); cloudSlots.limit = c.cloud.maxConcurrent;
   const limited=codexLimited();
   if(limited)throw Object.assign(new Error('OpenAI Codex: usage limit reached (resets '+formatReset(limited.until)+')'),{code:'codex_limit',reason:'usage limit reached (resets '+formatReset(limited.until)+')',resetAt:limited.until});
@@ -117,7 +117,7 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
     let client;
     try { client = clientFactory({ cwd }); } catch (error) { throw codexFailure(error, signal); }
     const toolNames=dynamicToolNames(tools);
-    let threadId, turnId, finalText = '', usage = {}, usedModel = model;
+    let threadId, turnId, finalText = '', usage = {}, usedModel = model, limitsState = null, limitsError = null;
     const unconsumedToolResults=new Map();
     let rejectTurn, resolveTurn, toolQueue = Promise.resolve(),fatalError=null,acceptingTools=true;
     const haltCapacity=new AbortController();
@@ -228,6 +228,19 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
         } else client.send({ id: msg.id, error: { code: -32601, message: 'Unsupported Nimbus host request' } });
         return;
       }
+      // account/rateLimits/updated carries a sparse RateLimitSnapshot (app-server schema v2,
+      // AccountRateLimitsUpdatedNotification). Merge it into the turn's baseline read; when the window
+      // is spent and credits would be used, stop the turn unless paid usage is allowed.
+      if (msg.method === 'account/rateLimits/updated' && p.rateLimits && typeof p.rateLimits === 'object') {
+        limitsState = mergeRateLimits(limitsState, p.rateLimits);
+        const block = codexWindowBlock(limitsState, { allowPaid: allowPaid === true });
+        if (block) {
+          onEvent('provider_limit', { code: 'codex_limit', reason: block.reason, resetAt: block.until, paid: true });
+          failTurn(Object.assign(new Error('OpenAI Codex: ' + block.reason), { code: 'codex_limit', reason: block.reason, resetAt: block.until }));
+          if (threadId && turnId) client.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+          return;
+        }
+      }
       if (msg.method === 'turn/started') { turnId = p.turn?.id; usedModel = p.turn?.model || usedModel; }
       if (msg.method === 'item/started' && p.item?.type === 'commandExecution') {
         failTurn(Object.assign(new Error('Unexpected native Codex command execution; task held for review.'),{pause:true,needsReview:true,uncertain:true,code:'unexpected_native_command',nativeCommand:true})); return;
@@ -250,6 +263,15 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
       await client.initialize();
       const account = await client.request('account/read', { refreshToken: false });
       if (account.account?.type !== 'chatgpt') throw new Error('Nimbus requires a ChatGPT subscription login. Run codex login; paid API credentials are not used.');
+      // Fresh usage read for every turn (continuations included), on this turn's own connection.
+      try { limitsState = await client.request('account/rateLimits/read', {}, 10000) || null; }
+      catch (error) { limitsError = error.message || String(error); }
+      if (!limitsState && allowPaid !== true) {
+        const reason = `OpenAI Codex: usage status unavailable (${String(limitsError || 'no rate-limit data').replace(/\s+/g, ' ').slice(0, 160)})`;
+        throw Object.assign(new Error(reason), { code: 'codex_usage_unknown', reason });
+      }
+      const spent = codexWindowBlock(limitsState, { allowPaid: allowPaid === true });
+      if (spent) throw Object.assign(new Error('OpenAI Codex: ' + spent.reason), { code: 'codex_limit', reason: spent.reason, resetAt: spent.until });
       const dynamicTools = [{ type: 'namespace', name: 'nimbus', description: 'Nimbus worker tools. Use these for all task execution.',
         tools: toolNames.definitions }];
       const thread = await client.request('thread/start', { model, modelProvider: 'openai', cwd, ephemeral:true, approvalPolicy: 'never', sandbox: 'read-only',

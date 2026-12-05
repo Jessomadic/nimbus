@@ -53,10 +53,12 @@ test('the real provider failures are classified with their true reason and parse
   const lim=limits.classifyCodexError(codexText,now);
   assert.equal(lim.code,'codex_limit');
   const expected=new Date(2026,11,21,21,2).getTime();assert.equal(lim.resetAt,expected);assert.match(lim.reason,/^usage limit reached \(resets Dec 21, 9:02 PM\)$/);
-  assert.equal(limits.classifyClaudeError("You're out of usage credits. Switch to another model.").code,'claude_limit');
+  // The real capture for a model the plan lacks: that model only, never the whole subscription.
+  assert.equal(limits.classifyClaudeError("You're out of usage credits. Switch to another model, or manage usage credits to continue.").code,'claude_model_unavailable');
   assert.equal(limits.classifyClaudeError('claude-fable-5-2 requires usage credits.').code,'claude_model_unavailable');
   assert.equal(limits.classifyClaudeError('Claude usage limit reached. Resets at 5pm.').code,'claude_limit');
-  assert.equal(limits.classifyCodexError('429 Too Many Requests').code,'codex_limit');
+  for(const text of ["You've reached your weekly limit","Your 5-hour limit resets 2:10am (America/New_York)",'Claude usage limit reached | resets at 5pm','hit your session limit'])assert.equal(limits.classifyClaudeError(text).code,'claude_limit',text);
+  assert.equal(limits.classifyCodexError('429 Too Many Requests').code,'codex_rate_limited','a bare 429 is transient, not a usage limit');
   const down=limits.classifyCodexError('connect ECONNREFUSED 127.0.0.1:443');
   assert.equal(down.code,'codex_unreachable');assert.match(down.reason,/^unable to contact \(connect ECONNREFUSED/);
   assert.equal(limits.classifyCodexError('Something else broke'),null);
@@ -90,7 +92,7 @@ test('the Codex app-server never inherits an API key, proxy or billing organisat
 test('Claude overage: stopped and the child killed when paid usage is not allowed; continues when allowed',async()=>{
   claude.clearClaudeLimit();
   const spawned=[],started=Date.now();
-  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('overage',spawned)}),e=>e.code==='claude_limit'&&/^Claude: subscription usage limit reached \(5-hour window, resets .*\) — stopped before paid extra usage$/.test(e.message));
+  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('overage',spawned)}),e=>e.code==='claude_limit'&&/^Claude: subscription usage limit reached \(5-hour window, resets .*\) — stopped at the first paid extra-usage response$/.test(e.message));
   assert.ok(Date.now()-started<3500,'stopped before the fake CLI finished its 4 s turn');
   assert.equal(spawned[0].killed||spawned[0].signalCode!=null||spawned[0].exitCode!=null,true,'child terminated');
   assert.ok(claude.claudeLimitState(),'Claude memo set');
@@ -103,15 +105,13 @@ test('Claude overage: stopped and the child killed when paid usage is not allowe
   const r=await claude.claudeTurn({...base,allowPaid:true,spawnProcess:fakeSpawn('overage')});
   assert.match(r.text,/echoed/);
   claude.clearClaudeLimit();
-  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('overage-rejected')}),e=>e.code==='claude_limit'&&/stopped before paid extra usage/.test(e.message));
+  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('overage-rejected')}),e=>e.code==='claude_limit'&&/stopped at the first paid extra-usage response/.test(e.message));
   claude.clearClaudeLimit();
 });
 
 test('Claude error results: the three real limit shapes are claude_limit, not model-unavailable; cost alone is not paid',async()=>{
   claude.clearClaudeLimit();
   await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('spendlimit')}),e=>e.code==='claude_limit'&&/^Claude: monthly spend limit reached \(resets /.test(e.message));
-  claude.clearClaudeLimit();
-  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('credits')}),e=>e.code==='claude_limit'&&/out of usage credits/.test(e.message));
   claude.clearClaudeLimit();
   assert.equal(claude.rateLimitVerdict({status:'allowed',isUsingOverage:false,overageStatus:'rejected'}),null);
   assert.equal(claude.rateLimitVerdict({status:'allowed_warning',isUsingOverage:false,overageStatus:'allowed'}),null);
@@ -182,7 +182,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(m.method==='thread/start')result={thread:{id:'t',ephemeral:true}};
   else if(m.method==='turn/start'){
     const mode=fs.readFileSync('fixture-mode.txt','utf8').trim();send({id:m.id,result:{turn:{id:'turn'}}});
-    if(mode==='limit')send({method:'turn/completed',params:{turn:{status:'failed',error:{message:'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at Dec 21st, 2026 9:02 PM.'}}}});
+    fs.appendFileSync('turns.txt','x');const turns=fs.readFileSync('turns.txt','utf8').length;
+    if(mode==='429'||mode==='429once'&&turns===1)send({method:'turn/completed',params:{turn:{status:'failed',error:{message:'stream disconnected before completion: exceeded retry limit, last status: 429 Too Many Requests'}}}});
+    else if(mode==='limit')send({method:'turn/completed',params:{turn:{status:'failed',error:{message:'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at Dec 21st, 2026 9:02 PM.'}}}});
     else{send({method:'item/completed',params:{item:{type:'agentMessage',text:'WATERFALL_DONE'}}});send({method:'turn/completed',params:{turn:{status:'completed'}}});}
     return;
   }
@@ -229,3 +231,146 @@ test('end to end: a Codex usage limit falls to the next entry; with none left th
   codex.clearCodexLimit();
 });
 test.after(()=>{try{db.close();}catch{}});
+
+// --- Classifier precision: only explicit subscription-limit wording is a limit ---------------
+test('a bare "reset" or "rate limit" is not a usage limit: connection resets and per-minute 429s are transient',()=>{
+  const reset=limits.classifyClaudeError('API Error: Connection reset by peer');
+  assert.equal(reset.code,'claude_unreachable');assert.match(reset.reason,/^unable to contact \(API Error: Connection reset by peer\)$/);
+  const throttle=limits.classifyClaudeError('API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization\'s rate limit of 50 requests per minute."}}');
+  assert.equal(throttle.code,'claude_rate_limited');assert.match(throttle.reason,/not a subscription limit/);
+  assert.equal(limits.classifyClaudeError('Session resets at 5pm'),null,'"resets <time>" without limit wording is not a limit');
+  assert.equal(limits.classifyCodexError('stream disconnected before completion: exceeded retry limit, last status: 429 Too Many Requests').code,'codex_rate_limited');
+  assert.equal(limits.classifyCodexError("ENOENT: no such file or directory, open 'C:\\work\\notes.txt'"),null,'a file ENOENT is a tool error, not an unreachable provider');
+  assert.equal(limits.classifyCodexError('spawn codex ENOENT').code,'codex_unreachable','a missing binary still is');
+  assert.equal(limits.classifyCodexError('You’ve hit your usage limit. try again at Dec 21st, 2026 9:02 PM.').code,'codex_limit');
+});
+
+test('Claude: a connection reset or a per-minute 429 sets no provider-wide memo; the plan-lacking model is marked for that model only',async()=>{
+  claude.clearClaudeLimit();
+  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('reset')}),e=>e.code==='claude_unreachable'&&e.reason.startsWith('unable to contact'));
+  assert.equal(claude.claudeLimitState(),null,'no memo after a connection reset');
+  await assert.rejects(claude.claudeTurn({...base,spawnProcess:fakeSpawn('ratelimit429')}),e=>e.code==='claude_rate_limited');
+  assert.equal(claude.claudeLimitState(),null,'no memo after a per-minute 429');
+  await assert.rejects(claude.claudeTurn({...base,model:'claude-fable-5-2',spawnProcess:fakeSpawn('nomodel')}),e=>e.code==='claude_model_unavailable'&&/claude-fable-5-2 is not available/.test(e.reason));
+  assert.equal(claude.claudeLimitState(),null,'a model the plan lacks is not a provider-wide limit');
+  assert.equal(claude.claudeModelAvailable('claude-fable-5-2'),false);assert.equal(claude.claudeModelAvailable('claude-opus-5-5'),true);
+  claude.markClaudeLimited();assert.ok(Math.abs(claude.claudeLimitState().until-Date.now()-15*60000)<5000,'no-reset-parsed memo defaults to 15 minutes');
+  claude.clearClaudeLimit();
+  codex.markCodexLimited();assert.ok(codex.codexLimited().until-Date.now()<=30*60000+5000,'Codex default memo is at most 30 minutes');codex.clearCodexLimit();
+});
+
+// --- claudeQuick (Lumos topic classification) now watches the stream like a worker turn ---------
+const {claudeQuick}=await import('../runtime/claude-quick.js');
+const quickScript=lines=>`const out=v=>process.stdout.write(JSON.stringify(v)+'\\n');process.stdin.resume();${lines}`;
+const quickSpawn=(script,spy)=>()=>{const child=spawn(process.execPath,['-e',quickScript(script)],{windowsHide:true,stdio:['pipe','pipe','pipe']});spy?.push(child);return child;};
+const quickConfig=(allow=false)=>({...config(),billing:{allowPaidUsage:allow},claude:{...config().claude,enabled:true}});
+const overageScript=`out({type:'system',subtype:'init',apiKeySource:'none'});out({type:'rate_limit_event',rate_limit_info:{status:'allowed',resetsAt:Math.floor(Date.now()/1000)+7200,rateLimitType:'five_hour',overageStatus:'allowed',isUsingOverage:true}});setTimeout(()=>{out({type:'result',is_error:false,result:'topic: billing'});process.exit(0)},4000);`;
+test('claudeQuick: overage is stopped (child killed, claude_limit) unless the global paid switch is on',async()=>{
+  claude.clearClaudeLimit();
+  const spawned=[],started=Date.now();
+  await assert.rejects(claudeQuick({system:'s',prompt:'p',c:quickConfig(false),spawnProcess:quickSpawn(overageScript,spawned)}),e=>e.code==='claude_limit'&&/stopped at the first paid extra-usage response/.test(e.message));
+  assert.ok(Date.now()-started<3500,'killed before the stub finished its 4 s answer');
+  assert.ok(spawned[0].killed||spawned[0].signalCode!=null||spawned[0].exitCode!=null,'child terminated');
+  claude.clearClaudeLimit();
+  assert.equal(await claudeQuick({system:'s',prompt:'p',c:quickConfig(true),spawnProcess:quickSpawn(overageScript.replace('4000','10'))}),'topic: billing');
+  claude.clearClaudeLimit();
+  const args=[];
+  await claudeQuick({system:'s',prompt:'p',c:quickConfig(false),spawnProcess:(cmd,a,o)=>{args.push(a);return quickSpawn(`out({type:'result',is_error:false,result:'ok'});`)();}});
+  assert.ok(args[0].includes('stream-json'),'uses stream-json');
+  claude.clearClaudeLimit();
+});
+
+// --- Codex: usage read per turn and the in-turn rate-limit notification -------------------------
+const exhaustedLimits=(credits=true)=>({ordinaryUsageAllowed:true,rateLimits:{primary:{usedPercent:100,resetsAt:Math.floor(Date.now()/1000)+3600},secondary:{usedPercent:10},credits:credits?{hasCredits:true,unlimited:false,balance:'5'}:{hasCredits:false,unlimited:false}}});
+function scriptedClient({baseline,readError,after}){
+  const client=new EventEmitter();client.closed=false;client.calls=[];
+  client.initialize=async()=>client;client.send=()=>{};client.close=()=>{client.closed=true;};
+  client.request=async(method)=>{
+    client.calls.push(method);
+    if(method==='account/read')return {account:{type:'chatgpt'}};
+    if(method==='account/rateLimits/read'){if(readError)throw new Error(readError);return baseline;}
+    if(method==='thread/start')return {thread:{id:'t',ephemeral:true}};
+    if(method==='turn/start'){setTimeout(()=>after?.(client),30);return {turn:{id:'turn'}};}
+    return {};
+  };
+  return client;
+}
+const codexRun=(client,extra={})=>codex.codexTurn({model:'gpt-x',effort:'low',instructions:'t',messages:[],tools:[],callTool:async()=>({}),cwd:root,clientFactory:()=>client,...extra});
+const complete=client=>{client.emit('message',{method:'item/completed',params:{item:{type:'agentMessage',text:'done'}}});client.emit('message',{method:'turn/completed',params:{turn:{status:'completed'}}});};
+test('Codex turn: a window that becomes exhausted mid-turn is interrupted with a true codex_limit reason unless paid usage is allowed',{timeout:20000},async()=>{
+  codex.clearCodexLimit();
+  const notify=client=>client.emit('message',{method:'account/rateLimits/updated',params:{rateLimits:{primary:{usedPercent:100,resetsAt:Math.floor(Date.now()/1000)+3600},credits:{hasCredits:true,unlimited:false,balance:'5'}}}});
+  const baseline={ordinaryUsageAllowed:true,rateLimits:{primary:{usedPercent:60,resetsAt:Math.floor(Date.now()/1000)+3600},secondary:{usedPercent:10},credits:{hasCredits:true,unlimited:false,balance:'5'}}};
+  const events=[],blockedClient=scriptedClient({baseline,after:notify});
+  await assert.rejects(codexRun(blockedClient,{onEvent:(name,data)=>events.push([name,data])}),e=>e.code==='codex_limit'&&/^OpenAI Codex: usage limit reached \(resets .*\) — purchased credits not used$/.test(e.message));
+  assert.ok(blockedClient.calls.includes('turn/interrupt'),'the running turn was interrupted');
+  assert.ok(events.some(([name,data])=>name==='provider_limit'&&data.code==='codex_limit'));
+  assert.equal(codex.codexLimited(),null,'a paid-only stop sets no provider-wide memo: agents allowed to spend still run');
+  const allowedClient=scriptedClient({baseline,after:client=>{notify(client);setTimeout(()=>complete(client),20);}});
+  const done=await codexRun(allowedClient,{allowPaid:true});
+  assert.equal(done.text,'done');assert.ok(!allowedClient.calls.includes('turn/interrupt'));
+});
+test('Codex turn: usage is read fresh before every turn; a spent window or an unreadable status stops the turn before it starts',{timeout:20000},async()=>{
+  codex.clearCodexLimit();
+  const spent=scriptedClient({baseline:exhaustedLimits(true)});
+  await assert.rejects(codexRun(spent),e=>e.code==='codex_limit'&&/purchased credits not used/.test(e.message));
+  assert.ok(spent.calls.includes('account/rateLimits/read')&&!spent.calls.includes('thread/start'),'refused before thread/start');
+  const unknown=scriptedClient({readError:'Codex account/rateLimits/read timed out'});
+  await assert.rejects(codexRun(unknown),e=>e.code==='codex_usage_unknown'&&/^OpenAI Codex: usage status unavailable \(Codex account\/rateLimits\/read timed out\)$/.test(e.message));
+  assert.ok(!unknown.calls.includes('thread/start'));
+  const allowed=scriptedClient({readError:'x',after:complete});
+  assert.equal((await codexRun(allowed,{allowPaid:true})).text,'done');
+  const spentAllowed=scriptedClient({baseline:exhaustedLimits(true),after:complete});
+  assert.equal((await codexRun(spentAllowed,{allowPaid:true})).text,'done','purchased credits only with permission');
+});
+test('availability: an unreadable Codex usage status makes Codex unavailable unless paid usage is allowed',async()=>{
+  codex.clearCodexLimit();
+  const unreadable=snapshot({openai:{subscription:true,limits:null,limitsError:'Codex account/rateLimits/read timed out'}});
+  const verdict=await wf.tierAvailability('sol',unreadable);
+  assert.equal(verdict.available,false);assert.equal(verdict.reason,'usage status unavailable (Codex account/rateLimits/read timed out)');
+  assert.equal((await wf.tierAvailability('sol',unreadable,{allowPaid:true})).available,true);
+});
+
+// --- Default waterfall leaves settings-disabled sources out; a custom list keeps them -----------
+test('the default waterfall omits sources disabled by settings or the plan; status still lists them; a custom list keeps them',async()=>{
+  const snap=snapshot({claude:{ok:true,enabled:true,subscription:true,allowedTiers:['claude-opus'],plan:'pro'},c:{...config(),cloud:{...config().cloud,enabled:true},claude:{...config().claude,enabled:true},local:{...config().local,enabled:false}}});
+  const bot={template:'builder',name:'B',default_model:'sol',model:'auto'};
+  const plan=wf.runWaterfall(bot,snap);
+  assert.ok(plan.all.includes('local')&&plan.all.includes('claude-fable'));
+  assert.ok(!plan.effective.includes('local'),'local disabled in settings');
+  assert.ok(!plan.effective.includes('claude-fable')&&!plan.effective.includes('claude-sonnet'),'tiers excluded by the Claude plan');
+  assert.ok(plan.effective.includes('claude-opus')&&plan.effective.includes('sol'));
+  const status=await wf.waterfallStatus(bot,{c:snap.c,snap});
+  assert.deepEqual(status.status.map(s=>s.tier),plan.all);assert.deepEqual(status.effective,plan.effective);
+  assert.equal(status.status.find(s=>s.tier==='local').reason,'disabled in settings');
+  const custom=wf.runWaterfall({...bot,model_waterfall:JSON.stringify(['local','sol'])},snap);
+  assert.deepEqual(custom.effective,['local','sol']);
+  assert.ok(wf.runWaterfall({...bot,model:'local'},snap).effective.includes('local'),'a pinned model is never silently skipped');
+});
+
+// --- End to end: transient failures retry once, set no memo; disabled sources post no notes ---------
+test('end to end: a Codex 429 retries the same source once, then moves on without a provider-wide memo',async()=>{
+  codex.clearCodexLimit();const {transientBackoff}=wf;const saved=transientBackoff.ms;transientBackoff.ms=50;
+  try{
+    const botId=worker('Waterfall 429',['luna','local'],'429');
+    const runId=runBot({botId,thread:'bot:'+botId,prompt:'Say done',source:'api'});
+    const run=await finish(runId);
+    assert.equal(run.status,'paused');
+    assert.equal(fs.readFileSync(path.join(botDir(botId),'turns.txt'),'utf8').length,2,'two turns: the original and one retry');
+    assert.equal(events(runId,'model.retry').length,1);
+    assert.match(run.last_error,/• GPT Luna: rate limited by the API, not a usage limit \(/);
+    assert.equal(codex.codexLimited(),null,'no memo for a transient 429');
+    const once=worker('Waterfall 429 once',['luna','local'],'429once');
+    const second=await finish(runBot({botId:once,thread:'bot:'+once,prompt:'Say done',source:'api'}));
+    assert.equal(second.status,'done',second.last_error);assert.equal(second.actual_model,'gpt-fixture-luna');
+  }finally{transientBackoff.ms=saved;}
+});
+test('end to end: settings-disabled sources are left out of the default waterfall, so a run posts no "disabled" note',async()=>{
+  codex.clearCodexLimit();
+  const botId=worker('Waterfall default',null,'ok');
+  const runId=runBot({botId,thread:'bot:'+botId,prompt:'Say done',source:'api'});
+  const run=await finish(runId);
+  assert.equal(run.status,'done',run.last_error);
+  assert.deepEqual(events(runId,'provider.unavailable'),[],JSON.stringify(events(runId,'provider.unavailable')));
+  assert.ok(!q("SELECT id FROM messages WHERE run_id=? AND kind='note'").get(runId),'no source note');
+});

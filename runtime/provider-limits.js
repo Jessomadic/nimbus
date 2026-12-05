@@ -52,35 +52,76 @@ export function parseResetTime(text,now=Date.now()){
   return null;
 }
 
-const MODEL_UNAVAILABLE=/requires usage credits|not available (on|for) your plan|model.*not (found|available)|invalid model/i;
-const CLAUDE_LIMIT=/monthly spend limit|out of usage credits|usage limit|limit reached|hit your|reached your|rate.?limit|\bresets?\b/i;
-// True reason for a Claude Code error result. Returns null when the text is neither.
+// A model the plan lacks. "You're out of usage credits. Switch to another model, or manage
+// usage credits to continue." is the real Claude Code answer for such a model (Fable on a plan
+// without it), so it never means that the whole subscription is spent.
+const MODEL_UNAVAILABLE=/requires usage credits|out of usage credits|not available (on|for) your plan|model.*not (found|available)|invalid model/i;
+// Only explicit subscription-limit wording is a usage limit. A bare "reset" or "rate limit" is
+// not: "Connection reset by peer" and a per-minute API 429 are transient, not a spent subscription.
+const CLAUDE_LIMIT=/(?:usage|spend|weekly|monthly|session) limit|limit reached|(?:hit|reached) your [^.\n]{0,60}limit|\b(?:5|five)[- ]hour\b/i;
+const CLAUDE_RATE_LIMITED=/rate_limit_error|\b429\b|\brate.?limit(?:ed)?\b|too many requests|overloaded/i;
+const CLAUDE_UNREACHABLE=/ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|connection (?:reset|refused|closed|error|terminated)|socket hang up|fetch failed|getaddrinfo|unable to connect|could not connect|network error/i;
+const detailOf=text=>text.replace(/\s+/g,' ').trim().slice(0,160);
+// True reason for a Claude Code error result. Returns null when the text is none of these.
+//   claude_limit              the subscription is spent (memo until the reset)
+//   claude_model_unavailable  this one model needs a higher plan or credits
+//   claude_rate_limited       per-minute API throttling: transient, never memoised
+//   claude_unreachable        connection failure: transient, never memoised
 export function classifyClaudeError(text,now=Date.now()){
   text=clean(text);
+  if(MODEL_UNAVAILABLE.test(text))return {code:'claude_model_unavailable',reason:text.slice(0,200),resetAt:null};
   if(CLAUDE_LIMIT.test(text)){
     const resetAt=parseResetTime(text,now);
-    const what=/monthly spend limit/i.test(text)?'monthly spend limit reached':/out of usage credits/i.test(text)?'out of usage credits':'usage limit reached';
+    const what=/monthly spend limit/i.test(text)?'monthly spend limit reached':'usage limit reached';
     const reason=`${what}${resetAt?` (resets ${formatReset(resetAt,now)})`:''}`;
     return {code:'claude_limit',reason,resetAt};
   }
-  if(MODEL_UNAVAILABLE.test(text))return {code:'claude_model_unavailable',reason:text.slice(0,200),resetAt:null};
+  if(CLAUDE_RATE_LIMITED.test(text))return {code:'claude_rate_limited',reason:`rate limited by the API, not a subscription limit (${detailOf(text)})`,resetAt:null};
+  if(CLAUDE_UNREACHABLE.test(text))return {code:'claude_unreachable',reason:`unable to contact (${detailOf(text)})`,resetAt:null};
   return null;
 }
 
-const CODEX_LIMIT=/usage limit|rate.?limit|\b429\b|too many requests|quota|credits? (?:are )?(?:depleted|exhausted)|out of credits/i;
-const CODEX_UNREACHABLE=/ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOENT|EACCES|EPERM|No working Codex CLI|getaddrinfo|timed out|app-server exited|disconnected|spawn|unable to connect|could not connect|network|socket|\b50[234]\b/i;
-// True reason for a Codex failure message. Returns null when the text is neither.
+// Codex: only its explicit usage-limit and credit wording is a limit. A 429 or a dropped stream is transient.
+const CODEX_LIMIT=/usage limit|(?:hit|reached) your [^.\n]{0,60}limit|\bquota\b|credits? (?:are )?(?:depleted|exhausted)|out of credits/i;
+const CODEX_RATE_LIMITED=/\b429\b|too many requests|\brate.?limit(?:ed)?\b/i;
+const CODEX_UNREACHABLE=/ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|No working Codex CLI|getaddrinfo|timed out|app-server exited|disconnected|spawn \S+ E[A-Z]+|unable to connect|could not connect|network|socket|\b50[234]\b/i;
+// True reason for a Codex failure message. Returns null when the text is none of these; a file
+// ENOENT, for example, is a tool or runtime error and surfaces as itself.
 export function classifyCodexError(text,now=Date.now()){
   text=clean(text);
   if(CODEX_LIMIT.test(text)){
     const resetAt=parseResetTime(text,now);
     return {code:'codex_limit',reason:`usage limit reached${resetAt?` (resets ${formatReset(resetAt,now)})`:''}`,resetAt};
   }
-  if(CODEX_UNREACHABLE.test(text)){
-    const detail=text.replace(/\s+/g,' ').trim().slice(0,160);
-    return {code:'codex_unreachable',reason:`unable to contact (${detail})`,resetAt:null};
-  }
+  if(CODEX_RATE_LIMITED.test(text))return {code:'codex_rate_limited',reason:`rate limited by the API, not a usage limit (${detailOf(text)})`,resetAt:null};
+  if(CODEX_UNREACHABLE.test(text))return {code:'codex_unreachable',reason:`unable to contact (${detailOf(text)})`,resetAt:null};
   return null;
+}
+
+// Per-minute API throttling: retry the same source once after a short backoff, then move to the
+// next entry. None of these codes sets a provider-wide memo.
+export const RETRY_ONCE_CODES=new Set(['claude_rate_limited','codex_rate_limited']);
+
+// Codex account/rateLimits/read: a spent window means Codex either stops or, when the
+// account holds purchased credits, keeps going on those credits. Returns why Codex
+// must not be used, or null.
+export function codexWindowBlock(limits,{allowPaid=false,now=Date.now()}={}){
+  const r=limits?.rateLimits;
+  const exhausted=[r?.primary,r?.secondary].filter(w=>w&&w.usedPercent>=100);
+  const reached=limits?.ordinaryUsageAllowed===false||r?.spendControlReached||r?.rateLimitReachedType||exhausted.length>0;
+  if(!reached)return null;
+  const credits=r?.credits,wouldSpend=!!(credits&&(credits.hasCredits||credits.unlimited));
+  if(wouldSpend&&allowPaid)return null;
+  const resets=Math.max(0,...exhausted.map(w=>Number(w.resetsAt)||0))*1000;
+  const what=/credits_depleted/.test(String(r?.rateLimitReachedType))?'credits depleted':'usage limit reached';
+  return {until:resets>now?resets:null,reason:`${what}${resets>now?` (resets ${formatReset(resets,now)})`:''}${wouldSpend?' — purchased credits not used':''}`};
+}
+// account/rateLimits/updated is a sparse RateLimitSnapshot: values present replace the last
+// read, nulls never clear an observed value (app-server schema v2, AccountRateLimitsUpdatedNotification).
+export function mergeRateLimits(state,update){
+  const next={...(state?.rateLimits||{})};
+  for(const [key,value] of Object.entries(update||{}))if(value!=null)next[key]=value;
+  return {...(state||{}),rateLimits:next};
 }
 
 // Codex runs on the ChatGPT subscription only. Nothing that selects an API key, a

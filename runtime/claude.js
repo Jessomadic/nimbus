@@ -106,7 +106,9 @@ async function readClaudeStatus(c){
 // paidOnly: the subscription window is spent and only paid extra usage remains, so
 // the block applies to callers that are not allowed to spend (billing.allowPaidUsage).
 let claudeLimit=null;
-export function markClaudeLimited(ms=15*60000,{reason='',paidOnly=false}={}){claudeLimit={until:Date.now()+ms,reason,paidOnly};statusCache=null;}
+// Memo length when the provider text names no reset time.
+export const DEFAULT_LIMIT_MS=15*60000;
+export function markClaudeLimited(ms=DEFAULT_LIMIT_MS,{reason='',paidOnly=false}={}){claudeLimit={until:Date.now()+ms,reason,paidOnly};statusCache=null;}
 export function claudeLimitState({allowPaid=false}={}){
   if(!claudeLimit||claudeLimit.until<=Date.now())return null;
   return claudeLimit.paidOnly&&allowPaid?null:claudeLimit;
@@ -127,12 +129,12 @@ export function rateLimitVerdict(info,{allowPaid=false,now=Date.now()}={}){
   const usingPaid=info.isUsingOverage===true||rejected&&overageAllowed;
   if(!rejected&&!usingPaid)return null;
   if(usingPaid&&allowPaid)return null;
-  const resetMs=Number.isFinite(info.resetsAt)?info.resetsAt*1000:now+60*60000;
-  const until=resetMs>now?resetMs:now+60*60000;
+  const resetMs=Number.isFinite(info.resetsAt)?info.resetsAt*1000:now+DEFAULT_LIMIT_MS;
+  const until=resetMs>now?resetMs:now+DEFAULT_LIMIT_MS;
   const label=windowLabel(info.rateLimitType),when=`resets ${formatReset(until,now)}`;
   const detail=`(${[label,when].filter(Boolean).join(', ')})`;
   return usingPaid
-    ?{until,paid:true,reason:`subscription usage limit reached ${detail} — stopped before paid extra usage`}
+    ?{until,paid:true,reason:`subscription usage limit reached ${detail} — stopped at the first paid extra-usage response`}
     :{until,paid:false,reason:`usage limit reached ${detail}`};
 }
 export function noteClaudeRateLimit(info){lastRateLimit=info&&typeof info==='object'?info:null;}
@@ -145,6 +147,8 @@ export function claudeBlock({allowPaid=false,now=Date.now()}={}){
   return verdict?{until:verdict.until,reason:verdict.reason}:null;
 }
 function claudeLimitError(reason,until,detail){return Object.assign(new Error('Claude: '+reason),{code:'claude_limit',reason,resetAt:until,detail});}
+// A connection failure or per-minute API throttling: the true reason, no limit memo.
+function claudeTransientError(known,text){return Object.assign(new Error('Claude: '+known.reason),{code:known.code,reason:known.reason,detail:String(text).slice(0,300)});}
 // A model the plan does not include (for example Fable on Pro) is skipped for an
 // hour so routing goes straight to the next best model; other Claude models stay usable.
 const unavailableModels=new Map();
@@ -292,16 +296,22 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     await queue;
     if(signal?.aborted)throw signal.reason||new Error('Cancelled');
     if(fatal)throw fatal;
-    if(!result)throw new Error(`Claude Code exited (${exit}) without a result. ${stderr.slice(-700)}`);
+    if(!result){
+      const known=classifyClaudeError(stderr);
+      if(known&&!['claude_limit','claude_model_unavailable'].includes(known.code))throw claudeTransientError(known,stderr);
+      throw new Error(`Claude Code exited (${exit}) without a result. ${stderr.slice(-700)}`);
+    }
     if(result.is_error){
       const text=String(result.result||result.subtype||'Claude Code error');
       const known=classifyClaudeError(text);
-      if(known?.code==='claude_model_unavailable'){markClaudeModelUnavailable(model);throw Object.assign(new Error(`Claude model ${model} is not available on this subscription: ${text}`),{code:'claude_model_unavailable'});}
+      // Only this model is unavailable (for example Fable on a plan without it); other Claude models stay usable.
+      if(known?.code==='claude_model_unavailable'){markClaudeModelUnavailable(model);throw Object.assign(new Error(`Claude model ${model} is not available on this subscription: ${text}`),{code:'claude_model_unavailable',reason:`${model} is not available on this subscription (${text.replace(/\s+/g,' ').slice(0,160)})`});}
       if(known?.code==='claude_limit'){
-        const until=known.resetAt&&known.resetAt>Date.now()?known.resetAt:Date.now()+60*60000;
+        const until=known.resetAt&&known.resetAt>Date.now()?known.resetAt:Date.now()+DEFAULT_LIMIT_MS;
         markClaudeLimited(until-Date.now(),{reason:known.reason});
         throw claudeLimitError(known.reason,until,text.slice(0,300));
       }
+      if(known)throw claudeTransientError(known,text);
       if(/login|authenticat|oauth|401/i.test(text))throw Object.assign(new Error('Claude is not signed in: '+text+'. Connect Claude from the user menu.'),{code:'claude_auth'});
       throw new Error('Claude Code: '+text);
     }

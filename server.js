@@ -186,7 +186,7 @@ function postToThread(thread, text, files = [], mode='context') {
 // ---------- routes ----------
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
-registerRuntimeRoutes({route,body,json,reviewAuthority:(req,res)=>{
+registerRuntimeRoutes({route,body,json,ownerRequest:req=>ownerRequest(req),authConfigured:()=>AUTH_ON,reviewAuthority:(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(!checkAuth(req,res,url))return null;
   if(!sameOriginRequest(req)){json(res,403,{error:'Same origin required'});return null;}
@@ -367,7 +367,7 @@ function cleanBot(b, { owner = false } = {}) {
   const out = {};
   if (b.model_waterfall !== undefined) { let list; try { list = validateWaterfall(b.model_waterfall); } catch (error) { throw Object.assign(error, { statusCode: 400 }); } out.model_waterfall = list ? JSON.stringify(list) : null; }
   if (b.allow_paid_usage !== undefined) {
-    if (!owner) throw Object.assign(new Error('Only the signed-in owner can change paid usage'), { statusCode: 403 });
+    if (!owner) throw Object.assign(new Error(AUTH_ON ? 'Only the signed-in owner can change paid usage' : 'Configure sign-in before allowing paid usage'), { statusCode: 403 });
     if (![true, false, 0, 1].includes(b.allow_paid_usage)) throw new Error('allow_paid_usage must be true or false');
     out.allow_paid_usage = b.allow_paid_usage ? 1 : 0;
   }
@@ -1050,8 +1050,9 @@ function cookieToken(req) {
   const t = cookie(req, isHttps(req)?'__Host-nimbus_session':'nimbus_session');
   return t && /^[a-f0-9]{64}$/.test(t) ? t : null;
 }
-// The signed-in owner, as opposed to a script or agent using the local admin token.
-function ownerRequest(req) { return !adminAuth(req) && loggedIn(req); }
+// The signed-in owner, as opposed to a script or agent using the local admin token. With no
+// sign-in configured, loggedIn() trusts any local process, so nobody counts as the owner.
+function ownerRequest(req) { return AUTH_ON && !adminAuth(req) && loggedIn(req); }
 function loggedIn(req) {
   if (!AUTH_ON) return directLocal(req);
   const t = cookieToken(req);
