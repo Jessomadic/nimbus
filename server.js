@@ -74,7 +74,7 @@ const bootSourceHash = maintenance.inventory().hash;
 const startedAt = new Date().toISOString();
 
 await migrateConnectorSecrets();
-await startLocalService();
+await startLocalService().catch(error=>console.error('Local inference not ready at boot:',error.message));
 // Recovery is deferred until host grant resolver exists (no handoff queue escape).
 startScheduler();
 
@@ -187,7 +187,7 @@ function postToThread(thread, text, files = [], mode='context') {
 // ---------- routes ----------
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
-registerRuntimeRoutes({route,body,json,ownerRequest:req=>ownerRequest(req),authConfigured:()=>AUTH_ON,reviewAuthority:(req,res)=>{
+registerRuntimeRoutes({route,body,json,isAdmin:req=>adminAuth(req),ownerRequest:req=>ownerRequest(req),authConfigured:()=>AUTH_ON,reviewAuthority:(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(!checkAuth(req,res,url))return null;
   if(!sameOriginRequest(req)){json(res,403,{error:'Same origin required'});return null;}
@@ -965,7 +965,7 @@ function setupLumosWorker(){
   const home=JSON.parse(fs.readFileSync(pointer,'utf8')).path;
   const persona=fs.readFileSync(path.join(home,'persona','LUMOS.md'),'utf8');
   const tools=JSON.stringify([...new Set(['shell','exec_command','write_stdin','apply_patch','read_file','write_file','list_files','view_image','design_render','skills','update_plan','capabilities','request_tool','tool_request_status','browser','shared_note','ask_worker','memory_recall','openbubbles_operation','lumos_reminder','lumos_handoff','lumos_speak','code_search','research_search','research_fetch','scholar_search','knowledge_search','project_map','file_manifest'])].filter(n=>coreTools.some(t=>t.function.name===n)));
-  const role='Personal assistant for Jesse over iMessage: research, writing, scheduling, media and PC operations';
+  const role=`Personal assistant for ${config().lumos.ownerName||'the owner'} over iMessage: research, writing, scheduling, media and PC operations`;
   let id=config().lumos.botId;
   if(id&&q('SELECT id FROM bots WHERE id=?').get(id))q('UPDATE bots SET name=?,role=?,instructions=?,tools=?,approval_rules=?,default_model=? WHERE id=?').run('Lumos',role,persona,tools,'[]','claude-sonnet',id);
   else id=Number(q("INSERT INTO bots (name, role, instructions, color, effort, shape, approval_rules, model, default_model, tools) VALUES (?,?,?,?,?,?,?,?,?,?)").run('Lumos',role,persona,'#c9b2e8','medium','blob','[]','auto','claude-sonnet',tools).lastInsertRowid);
@@ -1172,7 +1172,9 @@ route('POST', '/api/login', async (req, res) => {
   res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': newSessionCookie(req, email) });
   res.end('{"ok":true}');
 });
-route('GET', '/api/auth-methods', (req, res) => json(res, 200, { password: !!PASSWORD&&!ACCOUNTS, accounts: ACCOUNTS,signup:false,username:OWNER_MODE,passkeyRequired:OWNER_MODE,passkeyOrigin:OWNER_MODE?PASSKEY_ORIGIN:null }));
+// Server setting auth.passkeyOnlySignIn (default on): allow usernameless sign-in with only a user-verified passkey.
+function passkeyOnlySignInEnabled(){return!/^(false|0|off|no)$/i.test(getSetting('auth.passkeyOnlySignIn').trim());}
+route('GET', '/api/auth-methods', (req, res) => json(res, 200, { password: !!PASSWORD&&!ACCOUNTS, accounts: ACCOUNTS,signup:false,username:OWNER_MODE,passkeyRequired:OWNER_MODE,passkeyOrigin:OWNER_MODE?PASSKEY_ORIGIN:null,passkeySignIn:OWNER_MODE&&passkeyOnlySignInEnabled()&&passkeys.count()>0 }));
 route('GET', '/api/https-port', (req, res) => json(res, 200, { port: HTTPS_PORT }));
 
 // Passkeys are the required second factor for the named owner. A password
@@ -1234,6 +1236,48 @@ for(const [kind,name] of [['authenticate','authentication'],['register','registr
     res.setHeader('set-cookie',[newSessionCookie(req,''),preauthCookie(req)]);json(res,200,{ok:true});
   });
 }
+// Usernameless sign-in: a discoverable passkey with required user verification (possession plus
+// biometric/PIN) replaces username, password and the separate passkey step. It applies the same origin
+// gate, request budgets and eight-attempt passkey lockout, and issues the same session as the full path.
+route('POST','/api/passkeys/login/options',async(req,res)=>{
+  if(passkeys&&!passkeyOnlySignInEnabled())return json(res,403,{error:'Sign in with passkey only is turned off. Use your username and password.'});
+  if(!passkeyCeremony(req,res))return;
+  await body(req,1024);
+  const browserToken=crypto.randomBytes(32).toString('hex'),ticket=passkeys.begin({kind:'discover',browserToken});
+  const options=await passkeys.discoverableOptions(ticket,browserToken);
+  res.setHeader('set-cookie',preauthCookie(req,browserToken));json(res,200,{ticket,options});
+});
+route('POST','/api/passkeys/login/verify',async(req,res)=>{
+  if(passkeys&&!passkeyOnlySignInEnabled())return json(res,403,{error:'Sign in with passkey only is turned off. Use your username and password.'});
+  if(!passkeyCeremony(req,res,'verify'))return;
+  const input=await body(req,65536);
+  if(!passkeyBodyValid(input)||!input.response||typeof input.response!=='object')return json(res,400,{error:'Invalid passkey response'});
+  const browserToken=cookie(req,preauthName(req)),beforeVersion=passkeys.version();
+  const result=await passkeys.verifyDiscoverable(input.ticket,browserToken,input.response);
+  if(!result?.verified)return json(res,401,{error:'Passkey verification failed'});
+  if(passkeys.version()!==beforeVersion)return json(res,401,{error:'Passkeys changed during sign-in. Start again.'});
+  revalidateClients();completeSignIn(req,'');
+  res.setHeader('set-cookie',[newSessionCookie(req,''),preauthCookie(req)]);json(res,200,{ok:true,method:'passkey'});
+});
+// The passkey-only switch weakens sign-in, so it is gated like passkey management rather than exposed through the
+// generic settings API: fresh session, current password, the same attempt budget, and never the local admin token.
+route('GET','/api/auth/passkey-only',(req,res)=>{
+  if(!passkeys)return json(res,404,{error:'Passkeys are not configured'});
+  if(adminAuth(req)||!loggedIn(req))return json(res,adminAuth(req)?403:401,{error:'Sign in as the owner to view this setting'});
+  json(res,200,{enabled:passkeyOnlySignInEnabled(),default:true,passkeys:passkeys.count()});
+});
+route('PUT','/api/auth/passkey-only',async(req,res)=>{
+  if(adminAuth(req))return json(res,403,{error:'Changing passkey-only sign-in requires the signed-in owner, not local administration'});
+  if(!passkeyCeremony(req,res,'password'))return;
+  const input=await body(req,16384);
+  if(!passkeySignedIn(req,res))return;
+  if(!passkeyPasswordValid(input))return json(res,401,{error:'Incorrect sign-in details'});
+  if(typeof input.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});
+  completePassword(req,'');
+  setSetting('auth.passkeyOnlySignIn',String(input.enabled));
+  broadcast('state_changed',{});
+  json(res,200,{enabled:passkeyOnlySignInEnabled(),default:true,passkeys:passkeys.count()});
+});
 route('DELETE','/api/passkeys/:id',async(req,res,p)=>{
   if(!passkeyCeremony(req,res,'password'))return;
   const input=await body(req,16384);
@@ -1387,7 +1431,7 @@ function adminAuth(req) {
     && directLocal(req);
 }
 
-const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', WBA_DIRECTORY, '/agent', '/agent/check']);
+const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/login/options','/api/passkeys/login/verify','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', WBA_DIRECTORY, '/agent', '/agent/check']);
 function checkAuth(req, res, url) {
   if(!AUTH_ON&&!directLocal(req)){json(res,503,{error:'Authentication must be configured before remote access'});return false;}
   if(!directLocal(req)&&!secureRequest(req)){json(res,403,{error:'HTTPS is required'});return false;}

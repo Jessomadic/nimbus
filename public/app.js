@@ -1618,7 +1618,7 @@ async function passkeysModal() {
     <div data-passkey-body><p class="muted">Loading passkeys…</p></div>
     <p data-passkey-status role="alert" hidden></p><a href="/login" data-passkey-signin hidden>Sign in again</a>
     <div class="modal-foot"><button class="btn" data-close>Close</button></div>`);
-  let state = null, busy = false;
+  let state = null, busy = false, passkeyOnly = null;
   const body = $('[data-passkey-body]', el), status = $('[data-passkey-status]', el), signIn = $('[data-passkey-signin]', el);
   const date = (value, fallback) => {
     if (value == null || value === '') return fallback;
@@ -1651,14 +1651,29 @@ async function passkeysModal() {
       <p class="muted">Sign in within the last five minutes and enter your current password to add or remove a passkey. Add another passkey before removing your last one.</p>
       <label class="field">Current password<input type="password" data-passkey-password autocomplete="current-password"></label>
       <label class="field">New passkey name (optional)<input data-passkey-label maxlength="80" autocomplete="off" placeholder="For example, my phone"></label>
-      <div class="modal-foot"><button class="btn primary" data-passkey-add>Add passkey</button></div>`;
+      <div class="modal-foot"><button class="btn primary" data-passkey-add>Add passkey</button></div>
+      ${passkeyOnly ? `<h3>Passkey-only sign-in</h3><label class="toggle-row"><span>Sign in with passkey only</span><input type="checkbox" role="switch" data-passkey-only ${passkeyOnly.enabled ? 'checked' : ''}></label>
+      <p class="muted">On: the sign-in page offers a passkey button that needs no username or password (your device’s Windows Hello, Face ID or PIN is still required). Off: username, password and passkey are always required. Changing this asks for your current password above.</p>` : ''}`;
     setBusy(busy);
   }
   async function load() {
     state = await passkeyRequest('/api/passkeys', { method: 'GET' });
     if (!Array.isArray(state.passkeys)) throw new Error('Nimbus returned an incomplete passkey list. Try again.');
+    passkeyOnly = await passkeyRequest('/api/auth/passkey-only', { method: 'GET' }).then(value => typeof value.enabled === 'boolean' ? value : null, () => null);
     if (document.body.contains(el)) render();
   }
+  el.addEventListener('change', async event => {
+    const toggle = event.target.closest('[data-passkey-only]');
+    if (!toggle || busy || !state?.available) return;
+    const previous = !toggle.checked, passwordField = $('[data-passkey-password]', el), password = passwordField?.value || '';
+    if (!password) { toggle.checked = previous; showMessage('Enter your current password to continue.', true); passwordField?.focus(); return; }
+    setBusy(true); showMessage(''); signIn.hidden = true;
+    try {
+      passkeyOnly = await passkeyRequest('/api/auth/passkey-only', { method: 'PUT', body: { enabled: toggle.checked, password } });
+      render(); showMessage(passkeyOnly.enabled ? 'Passkey-only sign-in is on.' : 'Passkey-only sign-in is off.');
+    } catch (error) { toggle.checked = previous; showError(error); }
+    finally { if (passwordField) passwordField.value = ''; setBusy(false); }
+  });
   function showError(error) {
     showMessage(passkeyError(error, { signIn: false }), true);
     signIn.hidden = error.status !== 401;
@@ -1960,6 +1975,9 @@ runtimeUI = createRuntimeUI({api,esc,modal,closeModal,toast,bot,avatar,S,openThr
 applyTheme();
 (async () => {
   await refreshState();
+  // A newer refresh (for example a live state event during startup) makes this one return early;
+  // startup must not read the workspace before the first state has arrived.
+  if(!S.data){S.data=await api('/api/state');renderSide();renderAside();}
   const hash = location.hash.slice(1);
   const root=rootOrchestrator(),candidates=orchestratorAgents(),first=Object.entries(S.data.last).filter(([key])=>{const[type,id]=key.split(':');return type==='bot'?!!bot(id):type==='room'?!!room(id):false;}).sort((a,b)=>b[1].at-a[1].at)[0]?.[0];
   if (/^(bot|room):\d+$/.test(hash)) openThread(hash);

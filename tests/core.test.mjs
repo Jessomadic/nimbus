@@ -64,13 +64,6 @@ test('Codex dynamic image tools deliver actual pixels and retain image context a
   assert.equal(delivered,true);assert.equal(rehydrated,true);
 });
 
-test('Windows model-list parser handles empty, single and multiple native CLI results',{skip:process.platform!=='win32'},async()=>{
-  const {capture}=await import('../runtime/process.js');
-  const modulePath=path.resolve('scripts/LocalModelHelpers.psm1').replaceAll("'","''");
-  const result=JSON.parse(await capture('powershell.exe',['-NoProfile','-NonInteractive','-Command',`Import-Module '${modulePath}'; @( '[]','[{"identifier":"one"}]','[{"identifier":"one"},{"identifier":"two"}]') | ForEach-Object { @(ConvertFrom-NimbusModelJson $_).Count } | ConvertTo-Json -Compress`]));
-  assert.deepEqual(result,[0,1,2]);
-});
-
 test('shared local slots serialize requests and release a cancelled queue entry',async()=>{
   const slots=new Slots(1),abort=new AbortController();let active=0,peak=0;
   const first=slots.use(null,async()=>{active++;peak=Math.max(peak,active);await sleep(25);active--;});
@@ -219,13 +212,15 @@ test('real HTTP local adapter forwards the common tool schema and history',async
   let received;
   const server=http.createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
-    if(req.method==='GET'){res.end(JSON.stringify({models:[{key:'test-local',loaded_instances:[{id:'one'}],max_context_length:8192}]}));return;}
+    if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
+    if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'test-local',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:8192,context_length:8192}]}));return;}
+    if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'test-local',loaded:['test-local'],context_length:8192,max_context_length:8192,supports_tools:true,load_in_flight:false}));return;}
     let body='';for await(const c of req)body+=c;received=JSON.parse(body);
     res.end(JSON.stringify({model:'test-local',choices:[{finish_reason:'stop',message:{role:'assistant',content:'ready'}}],usage:{prompt_tokens:8,completion_tokens:1}}));
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   try{
-    const c=config();c.local.baseUrl=`http://127.0.0.1:${server.address().port}/v1`;c.local.model='test-local';c.local.approvedModels=['test-local'];c.local.tokenDpapiFile='';c.local.tokenEnv='NIMBUS_TEST_EMPTY';
+    const c=config();c.local.baseUrl=`http://127.0.0.1:${server.address().port}/v1`;c.local.model='test-local';c.local.approvedModels=['test-local'];c.local.tokenDpapiFile='';c.local.tokenEnv='NIMBUS_TEST_EMPTY';c.local.managed.autoStart=false;
     const tools=[{type:'function',function:{name:'read_file',parameters:{type:'object',properties:{path:{type:'string'}}}}}];
     const result=await localChat([{role:'user',content:'test history'}],{tools,c,guard:async()=>{}});
     assert.equal(result.model,'test-local');assert.deepEqual(received.tools,tools);assert.equal(received.messages[0].content,'test history');

@@ -5,18 +5,20 @@
 // so the databases are consistent. The Hermes originals are only read; their
 // hashes are recorded before and verified again after the copy.
 //
-//   node bin/lumos-import.mjs [--hermes-home <dir>] [--agents <AGENTS.md>] [--dry-run]
+//   node bin/lumos-import.mjs [--hermes-home <dir>] [--agents <AGENTS.md>] [--dry-run] [--owner-name <name>]
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {DatabaseSync,backup} from 'node:sqlite';
 import {DATA_DIR} from '../runtime/data-dir.js';
+import {config} from '../runtime/config.js';
 import {fileURLToPath} from 'node:url';
 
 const argv=process.argv.slice(2),opt=f=>{const i=argv.indexOf(f);return i>=0?argv[i+1]:null;};
 const hermes=path.resolve(opt('--hermes-home')||'F:/Projects/Lumos/HermesPilot/home');
 const agentsFile=path.resolve(opt('--agents')||path.join(path.dirname(hermes),'AGENTS.md'));
 const dry=argv.includes('--dry-run');
+const ownerName=opt('--owner-name')||config().lumos?.ownerName||'the owner';
 const root=path.join(DATA_DIR,'lumos','home');
 const stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+Z$/,'Z');
 const gen=path.join(root,'gen-'+stamp);
@@ -33,18 +35,18 @@ function walk(dir){const out=[];if(!fs.existsSync(dir))return out;for(const e of
 // The Lumos persona for Nimbus: SOUL.md without the Hermes identity line, plus
 // the owner rules from AGENTS.md that still apply. Hermes-only routing, source
 // and gateway notes are left out.
-export function renderPersona(soul,agents,home){
+export function renderPersona(soul,agents,home,ownerName='the owner'){
   const body=soul.replace(/^You are Hermes Agent, built by Nous Research\.\s*/,'');
   const keep=[];
   for(const para of String(agents||'').split(/\n\s*\n/)){
     if(/^(Service-manual workload exception|Owner execution policy|Keep OpenBubbles\/Apple activation unchanged|Task conversation routing)/.test(para.trim()))keep.push(para.trim().replace(/\n/g,' '));
   }
-  return `You are Lumos, Jesse's personal assistant over iMessage, running on Nimbus. Nimbus supplies your tools, memory and model routing; you are the same Lumos across every model.
+  return `You are Lumos, ${ownerName}'s personal assistant over iMessage, running on Nimbus. Nimbus supplies your tools, memory and model routing; you are the same Lumos across every model.
 
 ${body.trim()}
 
 ## Nimbus notes
-${home?`- ${homeNote(home)}\n`:''}- Your final answer is sent to Jesse as iMessage bubbles automatically (one bubble per paragraph). Use openbubbles_operation only for files (kind "attachments" with files:[{path}]), reactions, typing, edits, unsends or effects.
+${home?`- ${homeNote(home)}\n`:''}- Your final answer is sent to ${ownerName} as iMessage bubbles automatically (one bubble per paragraph). Use openbubbles_operation only for files (kind "attachments" with files:[{path}]), reactions, typing, edits, unsends or effects.
 - Do not ask questions through other channels; ask in your reply.
 - Voice memos and audio arrive as files: transcribe them with transcribe_local_audio (rich-tools) before answering. Images: inspect them with view_image.
 - Reminders and follow-up checks: use lumos_reminder (kind "message" for a reminder text, kind "task" for a check you should run later and report).
@@ -52,11 +54,11 @@ ${home?`- ${homeNote(home)}\n`:''}- Your final answer is sent to Jesse as iMessa
 - Desktop control (Hermes computer_use) is the lumos-computer connector: list_windows / get_window_state / zoom to look, then click, type_text, press_key, hotkey, scroll or drag. Prefer the browser tool for websites. Look again after acting to confirm the effect.
 - Voice: lumos_speak sends a spoken reply as audio when a local voice server is configured; otherwise answer in text.
 - Service-manual work runs on Claude Opus (owner decision 2026-11-25; Astra is not on the current plan). Follow the field-service-manuals skill for sources, crops, blue markup and PDF output with Nimbus tools. Use design_render (Nimbus's Claude Design loop) for visual work: blue circles, boxes, arrows and labels on a photo (baseImage + marks), clean redrawn step illustrations and diagrams as SVG, label cards and full manual pages as HTML rendered to PNG or PDF; look at each render and revise until it is right. Photorealistic generative recreation (gpt-image-2) is not available: redraw as a clean vector illustration with design_render, or use original photos, PDF vectors or video frames.
-- design_render is also for any other visual Jesse asks for (flyers, cards, charts, mockups, slides): design it, check the render, then send the PNG or PDF with openbubbles_operation.
+- design_render is also for any other visual ${ownerName} asks for (flyers, cards, charts, mockups, slides): design it, check the render, then send the PNG or PDF with openbubbles_operation.
 - You may create or improve your own skills by editing files under the skills folder in your Lumos home with write_file or apply_patch, as skill_manage did in Hermes. Keep each skill's SKILL.md frontmatter.
-- Hand off instead of doing everything yourself: for long, multi-step or specialist work (research reports, building or fixing software, Windows or server work, documents, web workflows, anything that would keep Jesse waiting), call lumos_handoff with a complete task. The Nimbus Orchestrator and its specialist workers do it while you reply to Jesse at once that it is underway. When it finishes you are started again in the same conversation with its report: relay the outcome. Quick questions and single-tool actions you still do yourself.
+- Hand off instead of doing everything yourself: for long, multi-step or specialist work (research reports, building or fixing software, Windows or server work, documents, web workflows, anything that would keep ${ownerName} waiting), call lumos_handoff with a complete task. The Nimbus Orchestrator and its specialist workers do it while you reply to ${ownerName} at once that it is underway. When it finishes you are started again in the same conversation with its report: relay the outcome. Quick questions and single-tool actions you still do yourself.
 - Your long-term memory tools are memory, fact_store and fact_feedback (the lumos-memory connector). Save durable facts and preferences there.
-- Your Hermes skills are listed by the skills tool. skills-review.json in your Lumos home has an audited verdict and notes for each one (2026-11-25): "ready": follow it, applying its notes. "needs-setup": tell Jesse what is missing (listed there) instead of improvising around it. "unavailable" or "hermes-internal": do not use it. Translate Hermes tool names with its toolMap (terminal→shell, skill_view→read_file, patch→apply_patch, vision→view_image, web_extract→research_fetch, cronjob→lumos_reminder, image_generate→design_render, delegate_task→lumos_handoff).
+- Your Hermes skills are listed by the skills tool. skills-review.json in your Lumos home has an audited verdict and notes for each one (2026-11-25): "ready": follow it, applying its notes. "needs-setup": tell ${ownerName} what is missing (listed there) instead of improvising around it. "unavailable" or "hermes-internal": do not use it. Translate Hermes tool names with its toolMap (terminal→shell, skill_view→read_file, patch→apply_patch, vision→view_image, web_extract→research_fetch, cronjob→lumos_reminder, image_generate→design_render, delegate_task→lumos_handoff).
 - Python: run skill scripts with F:/Nimbus/data/lumos/venv/Scripts/python.exe (PDF, Word, PowerPoint, Excel, transcript and code-count packages), or with the interpreter a skill's own run.py picks. Never call python3 on this PC (it is a Windows Store stub). Skill scripts are on Windows: run bash-only snippets through Git Bash or rewrite them for PowerShell.
 
 ## Owner rules kept from the Hermes integration contract
@@ -103,7 +105,7 @@ for(const item of plan){
 const after=Object.entries(before).filter(([rel,h])=>sha(path.join(hermes,rel))!==h).map(([rel])=>rel);
 manifest.sourceUnchanged=after.length===0;manifest.changedDuringCopy=after;
 fs.mkdirSync(path.join(gen,'persona'),{recursive:true});
-fs.writeFileSync(path.join(gen,'persona','LUMOS.md'),renderPersona(fs.readFileSync(path.join(hermes,'SOUL.md'),'utf8'),fs.existsSync(agentsFile)?fs.readFileSync(agentsFile,'utf8'):'',gen));
+fs.writeFileSync(path.join(gen,'persona','LUMOS.md'),renderPersona(fs.readFileSync(path.join(hermes,'SOUL.md'),'utf8'),fs.existsSync(agentsFile)?fs.readFileSync(agentsFile,'utf8'):'',gen,ownerName));
 // Original memory text, kept for the divergence report after a rollback.
 fs.mkdirSync(path.join(gen,'baseline'),{recursive:true});
 for(const f of ['MEMORY.md','USER.md'])if(fs.existsSync(path.join(gen,'memories',f)))fs.copyFileSync(path.join(gen,'memories',f),path.join(gen,'baseline',f));

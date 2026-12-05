@@ -19,7 +19,8 @@ if(process.argv.includes('--prepare')){
   assert.ok(cookie);fs.writeFileSync(legacyFile,await protect(cookie),{mode:0o600});
   console.log('Pre-deployment test session saved with Windows DPAPI. No credential was printed.');process.exit(0);
 }
-const origin=new URL(process.argv[2]||'https://nimbus.jessecopas.com');
+const originText=process.argv[2]||process.env.NIMBUS_PUBLIC_ORIGIN;if(!originText){console.error('Usage: node bin/verify-security.mjs <https-origin> (or set NIMBUS_PUBLIC_ORIGIN) to your public https address');process.exit(2);}
+const origin=new URL(originText);
 assert.equal(origin.protocol,'https:');assert.ok(!origin.username&&!origin.password);
 const file=path.join(folder,'security-hardening-live.json'),receipt={origin:origin.origin,startedAt:new Date().toISOString(),checks:[]};
 const save=()=>fs.writeFileSync(file,JSON.stringify(receipt,null,2)+'\n');

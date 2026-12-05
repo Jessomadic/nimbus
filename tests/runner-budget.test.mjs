@@ -159,7 +159,9 @@ test('local inference receives mid-request context before its next model step an
   const first=new Promise(resolve=>{releaseFirst=resolve;});
   const server=http.createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
-    if(req.url==='/api/v1/models'){res.end(JSON.stringify({models:[{key:'context-local-fixture',tool_capable:true,max_context_length:131072,loaded_instances:[{id:'fixture'}]}]}));return;}
+    if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
+    if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'context-local-fixture',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:131072}]}));return;}
+    if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'context-local-fixture',loaded:['context-local-fixture'],context_length:131072,max_context_length:131072,supports_tools:true,load_in_flight:false}));return;}
     let raw='';for await(const chunk of req)raw+=chunk;
     const input=JSON.parse(raw);requests.push(input);
     if(requests.length===1)await first;
@@ -167,7 +169,7 @@ test('local inference receives mid-request context before its next model step an
     res.end(JSON.stringify({model:'context-local-fixture',choices:[{message,finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:3}}));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  saveConfig({local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'context-local-fixture',approvedModels:['context-local-fixture']}});
+  saveConfig({local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'context-local-fixture',approvedModels:['context-local-fixture'],managed:{autoStart:false}}});
   try{
     const botId=worker('Local context fixture','child',{tools:['update_plan']});q("UPDATE bots SET model='local' WHERE id=?").run(botId);
     const runId=runBot({botId,thread:'bot:'+botId,prompt:'Keep local progress'});

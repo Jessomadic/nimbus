@@ -72,7 +72,20 @@ export async function performPasskey({ ticket, registration = false, label = '',
   });
 }
 
-export function passkeyError(error, { signIn = true } = {}) {
+// Usernameless sign-in: the device offers its own Nimbus passkeys and the user-verified assertion is the whole sign-in.
+export async function performPasskeyLogin({ origin }) {
+  requirePasskeyOrigin(origin);
+  const browser = await loadBrowserLibrary();
+  const { ticket, options } = await passkeyRequest('/api/passkeys/login/options', { body: {} });
+  if (typeof ticket !== 'string' || !options || typeof options !== 'object') throw new Error('Nimbus returned an incomplete response. Try again.');
+  const response = await browser.startAuthentication({ optionsJSON: options });
+  return passkeyRequest('/api/passkeys/login/verify', { body: { ticket, response } });
+}
+
+export function passkeyError(error, { signIn = true, usernameless = false } = {}) {
+  if (usernameless && (error?.name === 'NotAllowedError' || error?.name === 'AbortError' || error?.code === 'ERROR_CEREMONY_ABORTED')) {
+    return 'No passkey for Nimbus was found on this device, or the prompt was cancelled or timed out. Sign in with your password and add a new passkey under Passkeys.';
+  }
   if (error?.name === 'NotAllowedError' || error?.name === 'AbortError' || error?.code === 'ERROR_CEREMONY_ABORTED') {
     return signIn ? 'The passkey prompt was cancelled or timed out. Sign-in is incomplete. Try again or restart sign-in.' : 'The passkey prompt was cancelled or timed out. No passkey was added. Try again when you are ready.';
   }
@@ -99,6 +112,10 @@ function initializeLogin(form) {
 
   function passwordView() {
     const wrongOrigin = methods?.passkeyRequired && canonicalPasskeyOrigin(methods.passkeyOrigin) !== location.origin;
+    // The passkey-only block can be absent when an older login page is served (e.g. a server
+    // that cached login.html before this script changed); the rest of sign-in must still work.
+    const passkeyOnlyBox = $('passkeysignin');
+    if (passkeyOnlyBox) passkeyOnlyBox.hidden = wrongOrigin || !methods?.passkeySignIn || Boolean(passkeyTicket || mfaTicket);
     if (wrongOrigin) { for (const id of ['userbox', 'acct', 'pwbox']) $(id).hidden = true; return; }
     $('userbox').hidden = !methods?.username;
     $('acct').hidden = Boolean(methods?.username) || !methods?.accounts;
@@ -140,12 +157,13 @@ function initializeLogin(form) {
     if (typeof ticket !== 'string' || !ticket) throw new Error('Sign-in could not continue. Restart sign-in.');
     mfaTicket = ticket; passkeyTicket = null;
     for (const id of ['userbox', 'acct', 'pwbox', 'passkeybox']) $(id).hidden = true;
+    if ($('passkeysignin')) $('passkeysignin').hidden = true;
     $('mfabox').hidden = false; $('code').value = ''; $('code').focus();
   }
   function showPasskey(data) {
     if (typeof data.ticket !== 'string' || !data.ticket) throw new Error('Sign-in could not continue. Restart sign-in.');
     passkeyTicket = data.ticket; mfaTicket = null; enrolling = Boolean(data.enrollmentRequired); restartRequired = false;
-    for (const id of ['userbox', 'acct', 'pwbox', 'mfabox']) $(id).hidden = true;
+    for (const id of ['passkeysignin', 'userbox', 'acct', 'pwbox', 'mfabox']) $(id).hidden = true;
     for (const field of form.querySelectorAll('input[type="password"]')) field.value = '';
     $('passkey-title').textContent = enrolling ? 'Create your Nimbus passkey' : 'Verify your Nimbus passkey';
     $('passkey-help').textContent = enrolling
@@ -214,6 +232,17 @@ function initializeLogin(form) {
       await completePasskey();
     } catch (error) {
       showPasskeyError(error);
+    } finally { busyState(false); }
+  });
+  $('passkey-signin')?.addEventListener('click', async () => {
+    if (busy || !methods?.passkeySignIn) return;
+    busyState(true); errorBox.textContent = '';
+    try {
+      await performPasskeyLogin({ origin: methods.passkeyOrigin });
+      location.assign('/');
+    } catch (error) {
+      errorBox.textContent = error.origin ? error.message : passkeyError(error, { usernameless: true });
+      if (error.origin) originNotice(error.origin);
     } finally { busyState(false); }
   });
   busyState(true);
