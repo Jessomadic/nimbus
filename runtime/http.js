@@ -7,7 +7,8 @@ import { updateRuntimeConfig } from './local-service-config.js';
 import { cloudStatus, CodexClient } from './codex.js';
 import { claudeStatus, setClaudeToken } from './claude.js';
 import { openaiCatalogTiers } from './plan-models.js';
-import { localCatalog } from './local.js';
+import { localCatalog, localAvailability } from './local.js';
+import { serviceStatuses } from './service-status.js';
 import { resources } from './resources.js';
 import { browsers } from './tools.js';
 import { events, event } from './journal.js';
@@ -36,6 +37,14 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
       claude:{ok:claude.ok,allowedTiers:claude.allowedTiers,excludedTiers:claude.excludedTiers,enabled:claude.enabled,subscription:claude.subscription,mode:claude.mode,plan:claude.plan,tokenAt:claude.tokenAt,limited:claude.limited,models:claude.models,error:claude.error},local,hardware,
       queues:runtimeQueues(),browserGroups:browsers.snapshot(),configuration:{localModel:c.local.model,routerModel:c.routing.routerModel||'shared loaded model',resourceCeiling:c.local.resourceCeiling},
       lumos:{connected:!!live?.ready,phase:live?.ready?'Lumos is served by Nimbus over iMessage':(contact.configured?'Orchestrator contact ready; Lumos on Nimbus is '+(live?(live.enabled?'not ready':'disabled'):'not configured'):'Orchestrator setup required; Lumos on Nimbus is '+(live?(live.enabled?'not ready':'disabled'):'not configured')),...(live?{uncertain:live.uncertain,schedulesEnabled:live.schedulesEnabled}:{}),contactConfigured:contact.configured,taskEndpoint:'/api/orchestrator/tasks',orchestrator:contact.orchestrator||null,...(contact.error?{error:contact.error}:{})}});
+  });
+  // Connection state of every model service, for the settings window.
+  route('GET','/api/services/status',async(req,res)=>{
+    const c=config();
+    const [catalog,availability,key,openai,claude]=await Promise.all([
+      c.local?.enabled?localCatalog(c):null,c.local?.enabled?localAvailability(c,{fresh:true}):null,c.local?.enabled?localKeyStatus().catch(error=>({configured:true,valid:false,message:error.message})):null,
+      cloudStatus().catch(error=>({ok:false,error:error.message})),claudeStatus().catch(error=>({ok:false,enabled:true,error:error.message}))]);
+    json(res,200,{services:serviceStatuses({c,catalog,availability,key,openai,claude})});
   });
   route('GET','/api/runtime/config',(req,res)=>{const c=config();delete c.mcpServers;json(res,200,c);});
   route('PUT','/api/runtime/config',async(req,res)=>{
