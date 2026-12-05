@@ -105,15 +105,20 @@ function tailMemory(botId, n = 3) {
       .map((l) => l.replace(/^[-*]\s*/, '').trim()).filter((l) => l && !l.startsWith('#')).slice(-n);
   } catch { return []; }
 }
-function botView(b) {
-  const st = botStatus.get(b.id) || { state: 'idle', label: 'Idle' };
-  const today = q("SELECT COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE bot_id=? AND started_at >= unixepoch('now','localtime','start of day','utc')").get(b.id);
-  const pending = q("SELECT COUNT(*) AS n FROM approvals WHERE bot_id=? AND status='pending'").get(b.id).n;
-  return { ...b, model_waterfall: customWaterfall(b), waterfall_effective: effectiveWaterfall(b, config()), allow_paid_usage: Number(b.allow_paid_usage) === 1, status: pending ? { state: 'waiting', label: 'Waiting on you' } : st, today };
+// One grouped read per state request instead of one per agent: each per-agent read
+// scanned the whole runs table, whose rows carry large task checkpoints.
+function botViews(rows) {
+  const c = config();
+  const today = new Map(q("SELECT bot_id, COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE started_at >= unixepoch('now','localtime','start of day','utc') GROUP BY bot_id").all().map((r) => [r.bot_id, { runs: r.runs, cost: r.cost, secs: r.secs }]));
+  const pending = new Set(q("SELECT DISTINCT bot_id FROM approvals WHERE status='pending'").all().map((r) => r.bot_id));
+  return rows.map((b) => {
+    const st = botStatus.get(b.id) || { state: 'idle', label: 'Idle' };
+    return { ...b, model_waterfall: customWaterfall(b), waterfall_effective: effectiveWaterfall(b, c), allow_paid_usage: Number(b.allow_paid_usage) === 1, status: pending.has(b.id) ? { state: 'waiting', label: 'Waiting on you' } : st, today: today.get(b.id) || { runs: 0, cost: 0, secs: 0 } };
+  });
 }
 
 function state(req) {
-  const bots = q('SELECT * FROM bots ORDER BY id').all().map(parseBot).map(botView);
+  const bots = botViews(q('SELECT * FROM bots ORDER BY id').all().map(parseBot));
   const rooms = q('SELECT * FROM rooms ORDER BY id').all().map((r) => ({ ...r, members: roomMembers(r.id).map((m) => m.id) }));
   const approvals = q("SELECT * FROM approvals WHERE status='pending' ORDER BY id").all().map((a) => ({ ...a, input: JSON.parse(a.input || '{}') }));
   const routines = q('SELECT * FROM routines ORDER BY id').all();
