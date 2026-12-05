@@ -59,11 +59,13 @@ export const defaults = {
   lumos: LUMOS_DEFAULTS,
   claude: { enabled: true, bin: 'auto', maxConcurrent: 2, disabledTiers: [],
     models: { 'claude-haiku': 'auto', 'claude-sonnet': 'auto', 'claude-opus': 'auto', 'claude-fable': 'auto' } },
-  local: { enabled: true, baseUrl: 'http://127.0.0.1:12438/v1', model: 'nimbus-local',
-    approvedModels: ['nimbus-local', 'lumos-emergency-gemma', 'hermes-pilot-qwen'], reuseLoaded:true,
-    managed:{enabled:true,lmsBin:'lms',modelKey:'google/gemma-4-e4b',gpuRatio:0.2,forecastGpuMB:6500,forecastRamMB:15625,upstreamUrl:'http://127.0.0.1:1234/v1'},
+  // Local inference is Unsloth Studio's OpenAI-compatible API. `managed` lets Nimbus start the
+  // Unsloth API server and load `model` itself; unknown legacy keys under it are ignored.
+  local: { enabled: true, baseUrl: 'http://127.0.0.1:8888/v1', model: 'lmstudio-community/gemma-4-E4B-it-GGUF',
+    approvedModels: ['lmstudio-community/gemma-4-E4B-it-GGUF'], reuseLoaded:true,
+    managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:32768,idleUnloadMinutes:15},
     contextTokens: 131072, maxConcurrent: 1, resourceCeiling: 90, timeoutSeconds: 240,
-    tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:12438/health' },
+    tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:8888/api/health' },
   routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {} },
   workers: { maxConcurrent: 4, executionMode: 'bounded', maxSteps: 32, timeoutMinutes: 45, approvalPollMs: 500, permissionMode: 'rules' },
   toolDevelopment: { maxAutomaticContinuations: 3, maxAutomaticRepairs: 2 },
@@ -97,7 +99,8 @@ export function validateConfig(c) {
     ['local timeout', c.local.timeoutSeconds, 5, 1800], ['local wait', c.routing.localWaitSeconds, 1, 3600],
     ['worker timeout', c.workers.timeoutMinutes, 1, 1440], ['browser groups', c.browser.maxGroups, 1, 64],
     ['tabs per group', c.browser.maxTabsPerGroup, 1, 64], ['model attempts',c.routing.maxAttempts,1,5],
-    ['GPU ratio',c.local.managed.gpuRatio,0,1],['GPU load forecast',c.local.managed.forecastGpuMB,1,100000],['RAM load forecast',c.local.managed.forecastRamMB,1,1000000]
+    ['Unsloth start timeout',c.local.managed.startTimeoutSeconds,5,900],['Unsloth load timeout',c.local.managed.loadTimeoutSeconds,10,3600],
+    ['Unsloth load context',c.local.managed.loadContextTokens,2048,1000000],['Unsloth idle unload minutes',c.local.managed.idleUnloadMinutes,0,1440]
   ]) if (!Number.isFinite(value) || value < min || value > max) throw new Error(`Invalid ${label}`);
   const url = new URL(c.local.baseUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid local inference URL');

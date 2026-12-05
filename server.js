@@ -71,7 +71,7 @@ const bootSourceHash = maintenance.inventory().hash;
 const startedAt = new Date().toISOString();
 
 await migrateConnectorSecrets();
-await startLocalService();
+await startLocalService().catch(error=>console.error('Local inference not ready at boot:',error.message));
 // Recovery is deferred until host grant resolver exists (no handoff queue escape).
 startScheduler();
 

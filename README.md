@@ -29,7 +29,7 @@ Version **0.2.0** builds on base commit [`c373399`](https://github.com/Jessomadi
 | Feature area | What changed |
 | --- | --- |
 | Windows deployment | PowerShell setup, hidden supervisor, graceful stop, optional sign-in startup and protected local credentials replace the Linux/Claude deployment path. See [migration](docs/WINDOWS-MIGRATION.md). |
-| Model execution | Shared, resource-guarded LM Studio capacity and Codex subscription execution use task-based routing, explicit model selection and recorded availability fallback. |
+| Model execution | Shared, resource-guarded Unsloth Studio capacity and Codex subscription execution use task-based routing, explicit model selection and recorded availability fallback. |
 | Worker team | An Orchestrator and twenty specialist roles have persistent instructions, independent task checkpoints, delegation and task-result collection. [Worker guide](docs/WORKERS.md). |
 | Native tools | Host file/patch tools, resumable terminal sessions, images, plans, user questions, isolated browser groups and engineering, research, content and operations tools. [Tool directory](docs/TOOLS.md). |
 | Connectors | Independently configured MCP services expose their discovered tools through the same host approval and journal boundary. |
@@ -63,7 +63,7 @@ Alternatively, in shared-password mode, `node --env-file-if-exists=.env bin/nimb
 - Windows with Node.js 22.13 or newer and npm.
 - Codex CLI installed locally or available on PATH. `cloud.codexBin: "auto"` selects the newest working installed CLI by version; an explicit path pins the executable.
 - A ChatGPT subscription login for cloud workers: run `codex login` as the Windows account that runs Nimbus. Nimbus verifies the native account type and does not switch to API-key billing.
-- LM Studio and its `lms` CLI for local inference. Start its loopback API server on port 1234. The managed Nimbus pool uses port 12438.
+- Unsloth Studio for local inference. Nimbus talks directly to its OpenAI-compatible API on loopback port 8888, authenticated with an API key stored under `local.tokenDpapiFile` (Windows DPAPI) or the `local.tokenEnv` variable. Nimbus starts the API server (`unsloth studio --api-only --disable-tools`) and loads `local.model` itself when needed.
 - A local model capable of structured tool calls. The default cold-load model is `google/gemma-4-e4b`.
 - An NVIDIA GPU with readable `nvidia-smi` memory measurements for the default resource guard.
 
@@ -103,7 +103,7 @@ Important fields:
 
 - `cloud.models`: family-to-model mappings; `auto` selects the highest numeric GPT version advertised for that family by the signed-in Codex account, independent of catalogue order. Runtime and catalogue discovery refresh every 30 seconds; new tasks use the updated selection. Explicit model mappings remain pins. Running tasks retain their current model. Update the installed Codex runtime when a release is not yet advertised by any installed version.
 - `local.baseUrl`, `local.model`, `local.approvedModels`, `local.reuseLoaded`.
-- `local.managed`: the standalone pool's LM Studio executable, upstream URL, model key, GPU ratio and conservative load forecasts. Set `enabled: false` to use an independently managed compatible endpoint instead.
+- `local.managed`: whether and how Nimbus manages Unsloth: `unslothBin` (`auto` or a path), `autoStart`, `startTimeoutSeconds`, `loadTimeoutSeconds`, `loadContextTokens` and `idleUnloadMinutes` (unloads a model Nimbus loaded after that idle time; 0 disables). Set `enabled: false` or `autoStart: false` to manage Unsloth yourself. Local failures are reported as `Unsloth: ...` messages with a `code` such as `local_unreachable`, `local_auth`, `local_load_failed` or `local_timeout`.
 - `local.tokenDpapiFile`: an existing Windows-DPAPI-protected UTF-8 local-server token; alternatively use the environment variable named by `local.tokenEnv`.
 - `workers.maxConcurrent`, `cloud.maxConcurrent`, `workers.maxSteps` and task timeout.
 - `workers.permissionMode`: `rules` follows each worker's approval rules; `all` gives the whole team **All permissions**, so enabled tools run without approval prompts. Change it in **Server settings → Permissions**. It takes effect immediately, approves actions currently waiting for permission, and persists across restarts. Switching back restores the saved rules. Workers can still ask for missing task information.
