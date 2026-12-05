@@ -187,7 +187,7 @@ function postToThread(thread, text, files = [], mode='context') {
 // ---------- routes ----------
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
-registerRuntimeRoutes({route,body,json,ownerRequest:req=>ownerRequest(req),authConfigured:()=>AUTH_ON,reviewAuthority:(req,res)=>{
+registerRuntimeRoutes({route,body,json,isAdmin:req=>adminAuth(req),ownerRequest:req=>ownerRequest(req),authConfigured:()=>AUTH_ON,reviewAuthority:(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(!checkAuth(req,res,url))return null;
   if(!sameOriginRequest(req)){json(res,403,{error:'Same origin required'});return null;}
