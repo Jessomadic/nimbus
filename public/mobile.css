@@ -212,3 +212,13 @@ body:has([data-nimbus-login]) { height: auto; padding: max(16px, env(safe-area-i
  .composer-context label { min-width: 0; }
  .composer-context select { max-width: 100%; }
 }
+
+/* agent projects on phones: larger touch targets for the folder header */
+@media (max-width: 760px) {
+  .side-projects-add, .side-project-chevron, .side-project-more { width: 40px; height: 40px; }
+  .side-project-open { padding: 10px 6px; }
+  .side-project-name { font-size: 15px; }
+  .side-unassigned-head { min-height: 40px; }
+  .pf-radio, .pf-check { min-height: 40px; }
+  .head .title .title-crumb, .head .title .title-sub { font-size: 11.5px; }
+}

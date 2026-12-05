@@ -12,6 +12,7 @@ import {hierarchyRows} from './team-tree.js';
 import {DISPLAY_GROUPS,defaultDisplayGroup} from './agent-groups.js';
 import {SIDEBAR_GROUPS,normalizeSidebarLayout,sidebarGroupAncestors} from './sidebar-layout.js';
 import {installSidebarDrag} from './sidebar-drag.js';
+import {createProjectsUI} from './projects-ui.js';
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
 import { startRecording, stopRecording, cancelRecording, isRecording, browserDictation } from './dictation.js';
@@ -267,7 +268,7 @@ const revealedDisplayGroups=new Set();
 let revealedOrchestratorBranch=false;
 let sidebarDrag=null;
 const sidebarLayout=()=>normalizeSidebarLayout(S.data?.sidebarLayout);
-function revealDisplayGroup(id){revealedOrchestratorBranch=true;revealedDisplayGroups.add(id);for(const parent of sidebarGroupAncestors(sidebarLayout(),id))revealedDisplayGroups.add(parent);}
+function revealDisplayGroup(id){revealedOrchestratorBranch=true;revealedDisplayGroups.add(id);if(String(id).startsWith('project:')){if(S.data?.projects?.find(p=>'project:'+p.id===id)?.archived_at)revealedDisplayGroups.add('archived');}else revealedDisplayGroups.add('unassigned');for(const parent of sidebarGroupAncestors(sidebarLayout(),id))revealedDisplayGroups.add(parent);}
 const knownDisplayGroups=new Set(DISPLAY_GROUPS.map(group=>group.id));
 function displayGroup(bot){return Object.hasOwn(bot,'display_group')?(knownDisplayGroups.has(bot.display_group)?bot.display_group:''):defaultDisplayGroup(bot.template);}
 function sidebarPreferences(){
@@ -308,7 +309,7 @@ function revealSidebarThread(key){
 function sidebarItems(){
   const d=S.data;
   const items = [
-    ...d.bots.map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,group:isRootOrchestrator(b)?null:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
+    ...d.bots.map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
     ...d.rooms.map((r) => ({ key:'room:'+r.id,parent:null,group:'rooms',name:r.name,av:roomAvatar(r,38),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.members.some(id=>bot(id)?.status.state==='working')?'working':'idle',last:d.last['room:'+r.id],fallback:`${r.members.length} agents`,created:r.created_at }))
   ].sort((a,b)=>(b.last?.at||b.created||0)-(a.last?.at||a.created||0));
   // Your own order (from dragging) wins; chats not placed yet stay on top, newest first.
@@ -342,7 +343,7 @@ function orchestratorRow(item,{ambiguous=false}={}){
   const active=threadKey()===item.key,unread=unreadThread(item.key),preview=item.last?(item.last.author==='user'?'You: ':'')+item.last.text:item.fallback||'Open the Orchestrator chat';
   return `<button type="button" class="side-item fixed-root ${active?'active':''} ${unread?'unread':''}" data-open="${item.key}" data-key="${item.key}" ${active?'aria-current="page"':''} aria-label="${esc(item.name)}${ambiguous?', Orchestrator setup candidate':', configured Hermes/Lumos contact'}${unread?', unread update':''}">
     <span class="av-wrap">${item.av}${item.state!=='idle'?`<span class="dot ${esc(item.state)}"></span>`:''}</span>
-    <span class="meta"><span class="row1"><span class="name">${esc(item.name)}</span>${unread?'<span class="side-unread-dot" aria-hidden="true"></span>':''}<span class="time">${item.last?stamp(item.last.at):''}</span></span><span class="side-orchestrator-contact">${ambiguous?'Orchestrator setup candidate':'Configured Hermes/Lumos contact'}</span><span class="sub">${esc(preview)}</span></span>
+    <span class="meta"><span class="row1"><span class="name">${esc(item.name)}</span>${unread?'<span class="side-unread-dot" aria-hidden="true"></span>':''}<span class="time">${item.last?stamp(item.last.at):''}</span></span><span class="side-orchestrator-contact">${ambiguous?'Orchestrator setup candidate':'Main Orchestrator · Hermes/Lumos contact'}</span><span class="sub">${esc(preview)}</span></span>
   </button>`;
 }
 function sidebarOrchestrator(rootItem,items,sections){
@@ -383,7 +384,7 @@ function renderSide() {
   const items=sidebarItems(),pending=d.approvals.length,scroll=$('.side-list')?.scrollTop||0,focused=document.activeElement,focusGroup=focused?.hasAttribute?.('data-display-group')?focused.getAttribute('data-display-group'):null,focusRoot=focused?.hasAttribute?.('data-orchestrator-toggle'),focusKey=focused?.dataset?.key||null,roots=items.filter(item=>item.rootCandidate);
   const layout=sidebarLayout(),groupItems=id=>items.filter(item=>item.group===id||sidebarGroupAncestors(layout,item.group).includes(id));
   const section=id=>{const group=SIDEBAR_GROUPS.find(group=>group.id===id),children=layout.groups.filter(child=>child.parent===id).map(child=>section(child.id)).join('');return sidebarGroup(group,items.filter(item=>item.group===id),children,groupItems(id));};
-  const renderedSections=layout.groups.filter(group=>group.parent===null).map(group=>section(group.id)).join('');
+  const topGroups=layout.groups.filter(group=>group.parent===null),renderedSections=projectsUI.visible()?projectsUI.compose(topGroups.filter(group=>group.id!=='rooms').map(group=>section(group.id)).join(''),topGroups.filter(group=>group.id==='rooms').map(group=>section(group.id)).join(''),items):topGroups.map(group=>section(group.id)).join('');
   const sections=sideQuery&&!renderedSections?'':'<div class="side-group-root-drop" data-sidebar-root-drop>Move group to top level</div>'+renderedSections+(!sideQuery&&!items.some(item=>!item.rootCandidate)?'<div class="side-empty">No subordinate agents or group chats yet.</div>':'');
   const ordering=sideQuery?'':(d.sideOrder?'<button class="side-reset" data-act="side-recent">↺ Sort agents by recent activity</button>':'')+'<div class="side-hint">Drag agents between groups. Drag headings to reorder; drop on a heading’s middle to nest.</div>';
   const grouped=sections?sections+ordering:sideQuery?'<div class="side-empty">No agents or group chats match</div>':`<div class="side-empty">No bots yet.<br><button class="link" data-act="market">Browse the Marketplace</button> or <button class="link" data-act="new-bot">make one</button>.</div>`;
@@ -416,8 +417,11 @@ renderSide = function () {
   _renderSide(); if (sideQuery.length >= 2) searchMessages(); // keep message hits after re-renders
 };
 
+// ---------- agent projects ----------
+const projectsUI=createProjectsUI({state:()=>S.data,esc,$,api,toast,modal,closeModal,popover,ICON,DISPLAY_GROUPS,openThread,refreshState,renderSide:()=>renderSide(),unreadThread,threadKey,stamp,prefs:()=>sidebarPreferences(),savePrefs:saveSidebarPreferences,revealed:revealedDisplayGroups,query:()=>sideQuery,bot,isRoot:isRootOrchestrator,botModal:(b,o)=>botModal(b,o)});
+
 // ---------- sidebar display moves ----------
-sidebarDrag=installSidebarDrag({state:()=>S.data,items:sidebarItems,filtered:()=>!!sideQuery,api,toast,buzz,refresh:refreshState,render:()=>renderSide(),reveal:revealDisplayGroup});
+sidebarDrag=installSidebarDrag({state:()=>S.data,items:sidebarItems,filtered:()=>!!sideQuery,api,toast,buzz,refresh:refreshState,render:()=>renderSide(),reveal:revealDisplayGroup,moveAgents:(ids,project)=>projectsUI.moveAgents(ids,project),moveMenu:(id,anchor)=>projectsUI.moveMenu(id,anchor)});
 
 // ---------- activity drawer ----------
 function renderAside() {
@@ -511,9 +515,9 @@ function renderMain() {
   main.innerHTML = `
     <header class="head">
       <button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-      <button class="title" data-act="${isBot ? 'edit-bot' : 'edit-room'}" title="${isBot ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name : r.name)}: ${isBot ? 'agent settings' : 'chat settings'}">
+      <button class="title" data-act="${isBot ? 'edit-bot' : 'edit-room'}" title="${isBot ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name + (projectsUI.headInfo(b) ? ', ' + (projectsUI.headInfo(b).sub || 'in project ' + projectsUI.headInfo(b).crumb) : '') : r.name)}: ${isBot ? 'agent settings' : 'chat settings'}">
         ${isBot ? avatar(b, 24) : roomAvatar(r, 24)}
-        <b>${esc(isBot ? b.name : r.name)}</b>
+        ${isBot ? projectsUI.headTitle(b, `<b>${esc(b.name)}</b>`) : `<b>${esc(r.name)}</b>`}
         ${isBot && b.status.state !== 'idle' ? `<span class="status ${b.status.state}">${esc(b.status.label)}</span>` : ''}
         <span class="title-chevron" aria-hidden="true">${ICON.chevron}</span>
       </button>
@@ -952,7 +956,7 @@ async function openThread(key) {
   if (prev) { sessionDraft.set(prev, $('#msg')?.value || ''); sessionModes.set(prev, $('#message-mode')?.value || 'context'); sessionFiles.set(prev, attachments); }
   attachments = sessionFiles.get(key) || [];
   S.current = { type, id: Number(id) };
-  sidebarPreferences();sideQuery='';const target=type==='bot'?bot(id):null;if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'?'rooms':displayGroup(target||{}));syncSidebarSeen();
+  sidebarPreferences();sideQuery='';const target=type==='bot'?bot(id):null;if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
   history.replaceState(null, '', '#' + key);
   S.loadingThread = true; S.messages = [];
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
@@ -1158,10 +1162,10 @@ function closeModal() {
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('.modal.sticky')) closeModal(); closePopover(); } });
 
-function botModal(b) {
+function botModal(b, opts = {}) {
   const isNew = !b;
   const toolOptions=S.data.toolCatalog||['shell','exec_command','write_stdin','apply_patch','read_file','write_file','list_files','view_image','skills','update_plan','request_user_input','capabilities','browser','shared_note','ask_worker','self_update'].map(name=>({name,description:''}));
-  b = b || { name: '', role: '', instructions: '', color: BOT_COLORS[S.data.bots.length % BOT_COLORS.length], shape: 'none/none', effort: 'medium', model: 'auto', default_model:'',
+  b = b || { project_id: opts.projectId ?? null, name: '', role: '', instructions: '', color: BOT_COLORS[S.data.bots.length % BOT_COLORS.length], shape: 'none/none', effort: 'medium', model: 'auto', default_model:'',
     approval_rules: ['shell(git push*)', 'shell(*Remove-Item*)', 'shell(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*','automation_schedule(enable)'], allow_rules: [] };
   const fixedRoot=isRootOrchestrator(b);
   let color = b.color;
@@ -1180,6 +1184,7 @@ function botModal(b) {
     <label class="field">Role (one line)<input id="f-role" value="${esc(b.role)}" placeholder="Gets my inbox to zero and drafts replies"></label>
     ${fixedRoot?`<div class="field">Sidebar position<input type="hidden" id="f-display-group" value="${esc(displayGroup(b))}"><span class="hint">The root Orchestrator stays first, above the display groups. Its position is fixed and its chat is separate from the team disclosure.</span></div>`:`<label class="field">Display group<select id="f-display-group">${DISPLAY_GROUPS.map(group=>`<option value="${esc(group.id)}" ${displayGroup(b)===group.id?'selected':''}>${esc(group.label)}</option>`).join('')}</select><span class="hint">Organizes the sidebar only. Agent communication, delegation, permissions and the parent agent stay unchanged.</span></label>`}
     <label class="field">Parent agent<select id="f-parent" ${fixedRoot?'disabled':''}><option value="">Independent agent</option>${S.data.bots.filter(p=>p.id!==b.id).map(p=>`<option value="${p.id}" ${Number(b.parent_bot_id)===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><span class="hint">${fixedRoot?'The root Orchestrator has no parent. Root setup manages this relationship.':'Register this worker as a subagent. Delegated tasks have their own checkpoints and results; cycles are blocked.'}</span></label>
+    ${projectsUI.botField(b, isNew, opts.projectId)}
     <label class="field">Specialist instructions<textarea id="f-instr" rows="10" placeholder="What this bot is for, how it should work, what tools or folders to use…">${esc(b.instructions)}</textarea><span class="hint">Combined with Nimbus’s shared system instructions for evidence, Windows tools, browser ownership, handoffs, recovery and truthful completion.</span></label>
     <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan. Also available from the Effort button in the chat header.</span></label>
     <div class="field model-order" id="f-model-order"><span>Model order</span><div class="mo-body muted">${isNew ? 'The default order (role ranking, Unsloth last) applies. You can change it after the bot is created.' : 'Loading…'}</div></div>
@@ -1199,7 +1204,7 @@ function botModal(b) {
   const botFormValue=()=>{
     const lines=id=>$(id,el).value.split('\n').map(value=>value.trim()).filter(Boolean),selected=[...el.querySelectorAll('[data-worker-tool]:checked')].map(input=>input.dataset.workerTool),selectedSet=new Set(selected),advertised=new Set(toolOptions.map(tool=>tool.name)),existing=b.tools?JSON.parse(b.tools):[];
     const tools=[...existing.filter(name=>!advertised.has(name)||selectedSet.has(name)),...selected.filter(name=>!existing.includes(name))];
-    return {name:$('#f-name',el).value.trim(),role:$('#f-role',el).value.trim(),instructions:$('#f-instr',el).value,color,shape:lookShape(look),display_group:$('#f-display-group',el).value,parent_bot_id:$('#f-parent',el).value?Number($('#f-parent',el).value):null,effort:$('#f-effort',el).value,tools,approval_rules:lines('#f-rules'),allow_rules:lines('#f-allow')};
+    return {name:$('#f-name',el).value.trim(),role:$('#f-role',el).value.trim(),instructions:$('#f-instr',el).value,color,shape:lookShape(look),display_group:$('#f-display-group',el).value,parent_bot_id:$('#f-parent',el).value?Number($('#f-parent',el).value):null,effort:$('#f-effort',el).value,tools,approval_rules:lines('#f-rules'),allow_rules:lines('#f-allow'),...projectsUI.botValue(el)};
   };
   // Compare editor values with their opening values, not stale server fields.
   // A display-only change must not resend or reorder runtime configuration.
@@ -1769,6 +1774,7 @@ document.addEventListener('click', async (e) => {
   }
   if (t.closest('#modal-root')) return;
   const cur = S.current?.type === 'bot' ? bot(S.current.id) : null;
+  if(projectsUI.click(t,e))return;
   if(t.hasAttribute('data-orchestrator-toggle')){
     if(sideQuery)return;
     sidebarPreferences();sidebarPrefs.rootCollapsed=t.getAttribute('aria-expanded')==='true';revealedOrchestratorBranch=false;saveSidebarPreferences();renderSide();document.querySelector('[data-orchestrator-toggle]')?.focus({preventScroll:true});return;
@@ -1794,10 +1800,11 @@ document.addEventListener('click', async (e) => {
   // Share the action dispatcher without duplicating desktop data-act selectors.
   const act = ({team:'team', activity:'panel', settings:'user-menu'})[t.dataset.phone] || t.dataset.act;
   if (act) closePopover();
+  if (act && projectsUI.action(act)) return;
   switch (act) {
     case 'mark-all-read': return markAllThreadsRead();
     case 'team': return runtimeUI.overview();
-    case 'new-menu': e.stopPropagation(); return popover(t, [['new-bot', 'New bot', ICON.plus], ['new-room', 'New group chat', ICON.compose], ['market', 'Browse Marketplace', ICON.grid]]);
+    case 'new-menu': e.stopPropagation(); return popover(t, [['new-bot', 'New bot', ICON.plus], ['new-project', 'New project', ICON.grid], ['new-room', 'New group chat', ICON.compose], ['market', 'Browse Marketplace', ICON.grid]]);
     case 'user-menu': {
       e.stopPropagation();
       // Menu rows show live state, so read it first. Failures just omit the count.
