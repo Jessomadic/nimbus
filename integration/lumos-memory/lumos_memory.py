@@ -143,6 +143,151 @@ def verbatim_message(content: str) -> bool:
     return bool(text) and (text.rstrip("\"'”’ ").endswith("?") or bool(_VERBATIM_MESSAGE.match(text)))
 
 
+# Recall is FTS5 over content+tags with no stemming, so "subs" never finds "subtitles" and
+# "gif" never finds "Gifs" unless one side carries the other form. Both sides now do: every
+# fact written here gets the forms below as tags (search_tags), every lookup is widened with
+# the same forms (expand_query), and the MCP server retags stored facts at startup
+# (retag_all) so facts written straight into the DB are covered too. Writers must still add
+# their own synonyms on fact_store add (MIN_WRITER_TAGS); these lists only cover the common ones.
+_RELATED_TERMS = (
+    # short forms and texting spellings
+    ("appointment", "appt"), ("appointments", "appts"), ("calendar", "cal"), ("calendars", "cals"),
+    ("schedule", "sched"), ("meeting", "mtg"), ("meetings", "mtgs"), ("tomorrow", "tmrw"), ("tomorrow", "tmw"),
+    ("tonight", "tn"), ("today", "tdy"), ("week", "wk"), ("weeks", "wks"), ("weekend", "wknd"),
+    ("month", "mo"), ("minute", "min"), ("minutes", "mins"), ("hour", "hr"), ("hours", "hrs"),
+    ("second", "sec"), ("birthday", "bday"), ("address", "addr"), ("location", "loc"), ("information", "info"),
+    ("message", "msg"), ("messages", "msgs"), ("text", "txt"), ("picture", "pic"), ("pictures", "pics"),
+    ("photo", "pic"), ("photos", "pics"), ("video", "vid"), ("videos", "vids"), ("document", "doc"),
+    ("documents", "docs"), ("download", "dl"), ("downloads", "dls"), ("application", "app"),
+    ("applications", "apps"), ("configuration", "config"), ("settings", "config"), ("database", "db"),
+    ("password", "pw"), ("subtitle", "sub"), ("subtitles", "subs"), ("captions", "cc"), ("episode", "ep"),
+    ("episodes", "eps"), ("season", "szn"), ("television", "tv"), ("english", "eng"), ("headache", "ha"),
+    ("migraine", "ha"), ("weather", "wx"), ("temperature", "temp"), ("percent", "pct"), ("number", "num"),
+    ("quantity", "qty"), ("approximately", "approx"), ("reimbursement", "reimb"), ("expense", "exp"),
+    ("receipt", "rcpt"), ("doctor", "dr"), ("prescription", "rx"), ("medication", "meds"),
+    ("medicine", "meds"), ("management", "mgmt"), ("manager", "mgr"), ("department", "dept"),
+    ("development", "dev"), ("developer", "dev"), ("environment", "env"), ("repository", "repo"),
+    ("directory", "dir"), ("thanks", "thx"), ("please", "pls"), ("resolution", "res"), ("summary", "tldr"),
+    ("permission", "perms"), ("automatic", "auto"), ("automatically", "auto"), ("maximum", "max"),
+    ("minimum", "min"), ("delete", "rm"), ("remove", "rm"),
+    # everyday synonyms
+    ("movie", "film"), ("movies", "films"), ("show", "series"), ("subtitle", "caption"),
+    ("subtitles", "captions"), ("vacation", "pto"), ("folder", "dir"), ("problem", "issue"), ("broken", "bug"),
+    ("error", "bug"), ("fix", "repair"), ("short", "brief"), ("concise", "brief"), ("appointment", "visit"),
+    ("calendar", "agenda"), ("photo", "image"), ("picture", "image"), ("doctor", "physician"),
+    ("dentist", "dental"), ("car", "vehicle"), ("phone", "cell"), ("laptop", "computer"), ("computer", "pc"),
+    ("purchase", "buy"), ("bill", "invoice"), ("payment", "pay"), ("salary", "pay"), ("money", "cash"),
+    ("boss", "supervisor"), ("job", "employment"), ("trip", "travel"), ("flight", "plane"), ("workout", "gym"),
+    ("kid", "child"), ("kids", "children"), ("cat", "kitty"), ("dog", "puppy"), ("email", "mail"),
+    ("text", "sms"), ("reaction", "tapback"), ("emoji", "emoticon"), ("lease", "rent"), ("sick", "ill"),
+    ("weather", "forecast"), ("package", "parcel"), ("delivery", "package"), ("password", "passcode"),
+    ("toner", "ink"), ("ink", "cartridge"), ("cleaning", "checkup"),
+)
+_RELATED_MAP: Dict[str, set] = {}
+for _a, _b in _RELATED_TERMS:
+    _RELATED_MAP.setdefault(_a, set()).add(_b)
+    _RELATED_MAP.setdefault(_b, set()).add(_a)
+_TAG_WORD = re.compile(r"[A-Za-z][A-Za-z0-9'-]*")
+MAX_TAGS = 120
+MIN_WRITER_TAGS = 3
+MISSING_TAGS_ERROR = (f"fact_store add needs tags: at least {MIN_WRITER_TAGS} comma-separated search words the user "
+                      "might type when this fact matters, including synonyms, short forms and texting spellings "
+                      "(for example \"dentist, dental, checkup, appt\"). Recall matches exact words only.")
+# Words with no plural, so "every" does not become "everies" and "six" does not become "sixes".
+_NO_NUMBER = frozenset("""
+    every each either neither many much several one two three four five six seven eight nine ten eleven twelve
+    twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion also always never
+    often usually sometimes already even ever else less least unless though although whether via per etc maybe
+    perhaps instead rather quite almost enough soon later yesterday ago away across along among around behind
+    beyond despite except inside outside toward towards upon within without only early really likely lately
+    mostly nearly fully new old next last first own same such whose whom english automatic specific basic
+    generic explicit implicit available possible important different recent current private personal common
+    general usual regular extra free sure able okay main whole entire certain various exact correct wrong
+""".split())
+_NO_NUMBER_SUFFIXES = ("ous", "ful", "ish", "less", "ive")
+_LY_NOUNS = frozenset({"assembly", "butterfly", "monopoly", "anomaly"})
+
+
+def _number_variants(word: str) -> List[str]:
+    """Singular <-> plural for a lowercase word (simple English rules; good enough for recall)."""
+    if len(word) < 3 or not word.isalpha() or word in _NO_NUMBER or word.endswith(_NO_NUMBER_SUFFIXES):
+        return []
+    if (word.endswith("ly") and len(word) >= 7 and word not in _LY_NOUNS) or \
+            (word.endswith("ed") and len(word) >= 5 and not word.endswith("eed")):
+        return []  # adverbs and past tenses have no plural
+    if word.endswith("ies") and len(word) > 4:
+        return [word[:-3] + "y"]
+    if word.endswith(("ches", "shes", "sses", "xes", "zes")):
+        return [word[:-2]]
+    if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return [word[:-1]]
+    if word.endswith("y") and word[-2] not in "aeiou":
+        return [word[:-1] + "ies"]
+    if word.endswith(("ch", "sh", "ss", "x", "z")):
+        return [word + "es"]
+    return [word + "s"]
+
+
+def _word_forms(text: str, extra: str = "") -> List[str]:
+    """Every form recall could need for the words of text (and of extra, read as lowercase search
+    words), closed under the rules: plural/singular, then related terms of those, until nothing new.
+    Capitalized words in text (names, or a sentence's first word) only lose a plural "s"."""
+    stop = getattr(_retrieval_mod, "_FTS_STOPWORDS", frozenset())
+    queue = [(w, w[:1].isupper()) for w in _TAG_WORD.findall(text or "")]
+    queue += [(w, False) for w in _TAG_WORD.findall((extra or "").lower())]
+    out: List[str] = []
+    seen: set = set()
+    while queue and len(out) < 4 * MAX_TAGS:
+        raw, capital = queue.pop(0)
+        word = raw.lower().strip("'-")
+        if not word or word in seen:
+            continue
+        seen.add(word)
+        if word in stop:
+            continue
+        out.append(word)
+        numbers = _number_variants(word)
+        if capital:
+            numbers = [v for v in numbers if len(v) < len(word)]
+        queue += [(v, False) for v in numbers + sorted(_RELATED_MAP.get(word, ()))]
+    return out
+
+
+def writer_tag_count(tags: Optional[str]) -> int:
+    return len({t.strip().lower() for t in (tags or "").split(",") if t.strip()})
+
+
+def search_tags(content: str, tags: Optional[str] = "") -> str:
+    """The writer's tags, then every plural/singular and related form of the content and tag words
+    that the content does not already contain. Idempotent: search_tags(c, search_tags(c, t)) is
+    the same string, so retagging stored facts never grows them."""
+    out: List[str] = []
+    seen: set = set()
+
+    def add(term: str) -> None:
+        key = term.strip().strip(".,;:!?\"'()[]{}").lower()
+        if key and key not in seen and len(out) < MAX_TAGS:
+            seen.add(key)
+            out.append(key)
+
+    for part in (tags or "").split(","):
+        add(part)
+    present = {w.lower() for w in _TAG_WORD.findall(content or "")}
+    for form in _word_forms(content, tags):
+        if form not in present:
+            add(form)
+    return ", ".join(out)
+
+
+def expand_query(query: str) -> str:
+    """The query plus the forms its words could be stored under ("subs" also looks for
+    "subtitles", "sub", "captions"), so a fact is found even when its tags lack that form."""
+    query = query or ""
+    present = {w.lower() for w in _TAG_WORD.findall(query)}
+    extra = [f for f in _word_forms(query.lower()) if f not in present]
+    return (query + " " + " ".join(extra)).strip() if extra else query
+
+
 def _scan_memory_content(content: str) -> Optional[str]:
     return first_threat_message(content, scope="strict") or (VERBATIM_MESSAGE_ERROR if verbatim_message(content) else None)
 
@@ -472,6 +617,7 @@ MEMORY_SCHEMA = {
             "new_text": {"type": "string", "description": (
                 "Alias for 'content' (single-op shape): the COMPLETE new entry for 'replace', not a patch of "
                 "old_text. If both are set, 'content' wins.")},
+            "tags": {"type": "string", "description": "Optional, for add: comma-separated search words for the fact copy of this entry: synonyms and short forms the user might write (for example \"appt, dentist, checkup\"). Plurals and common short forms are added automatically."},
             "operations": {
                 "type": "array",
                 "description": ("Batch shape: a list of operations applied atomically in one call against the "
@@ -484,6 +630,7 @@ MEMORY_SCHEMA = {
                         "content": {"type": "string", "description": "Entry content for add/replace. For replace, the COMPLETE new entry (whole entry is overwritten). Alias: 'new_text'."},
                         "new_text": {"type": "string", "description": "Alias for 'content' in a batch op."},
                         "old_text": {"type": "string", "description": "Substring identifying the entry for replace/remove."},
+                        "tags": {"type": "string", "description": "Optional search words for an add (see top-level tags)."},
                     },
                     "required": ["action"],
                 },
@@ -518,7 +665,11 @@ FACT_STORE_SCHEMA = {
             "entities": {"type": "array", "items": {"type": "string"}, "description": "Entity names for 'reason'."},
             "fact_id": {"type": "integer", "description": "Fact ID for 'update'/'remove'."},
             "category": {"type": "string", "enum": ["user_pref", "project", "tool", "general"]},
-            "tags": {"type": "string", "description": "Comma-separated tags."},
+            "tags": {"type": "string", "description": (
+                "Comma-separated search words for add/update: the words the user might use when this fact matters, "
+                "including synonyms, short forms and texting spellings (for example \"calendar, cal, schedule, "
+                "agenda, appt\"). Recall matches exact words only. Plurals and common short forms are added "
+                "automatically.")},
             "trust_delta": {"type": "number", "description": "Trust adjustment for 'update'."},
             "min_trust": {"type": "number", "description": "Minimum trust filter (default: 0.3)."},
             "limit": {"type": "integer", "description": "Max results (default: 10)."},
@@ -587,10 +738,13 @@ class FactMemory:
         s, r = self.store, self.retriever
         if a.get("action") in {"add", "update"} and a.get("content") and verbatim_message(a["content"]):
             return _tool_error(VERBATIM_MESSAGE_ERROR)
+        if a.get("action") == "add" and a.get("content") and writer_tag_count(a.get("tags")) < MIN_WRITER_TAGS:
+            return _tool_error(MISSING_TAGS_ERROR)
         actions = {
             "add": lambda: json.dumps({"fact_id": s.add_fact(a["content"], category=a.get("category", "general"),
-                                                             tags=a.get("tags", "")), "status": "added"}),
-            "search": lambda: _results(r.search(a["query"], category=a.get("category"),
+                                                             tags=search_tags(a["content"], a.get("tags"))),
+                                       "status": "added"}),
+            "search": lambda: _results(r.search(expand_query(a["query"]), category=a.get("category"),
                                                 min_trust=float(a.get("min_trust", self.min_trust)), limit=self._limit(a))),
             "probe": lambda: self._entity_query("probe", a),
             "related": lambda: self._entity_query("related", a),
@@ -600,7 +754,7 @@ class FactMemory:
             "update": lambda: json.dumps({"updated": s.update_fact(
                 int(a["fact_id"]), content=a.get("content"),
                 trust_delta=float(a["trust_delta"]) if "trust_delta" in a else None,
-                tags=a.get("tags"), category=a.get("category"))}),
+                tags=self._update_tags(a), category=a.get("category"))}),
             "remove": lambda: json.dumps({"removed": s.remove_fact(int(a["fact_id"]))}),
             "list": lambda: _results(s.list_facts(category=a.get("category"), min_trust=float(a.get("min_trust", 0.0)),
                                                   limit=self._limit(a)), key="facts"),
@@ -610,14 +764,38 @@ class FactMemory:
             return _tool_error(f"Unknown action: {action}")
         return actions[action]()
 
+    def _update_tags(self, a: Dict[str, Any]) -> Optional[str]:
+        """New content or tags get their search forms; the stored side fills in what the update omits."""
+        if a.get("content") is None and a.get("tags") is None:
+            return None
+        row = self.store._conn.execute("SELECT content, tags FROM facts WHERE fact_id = ?", (int(a["fact_id"]),)).fetchone()
+        if row is None:
+            return a.get("tags")
+        return search_tags(a.get("content") or row["content"], a["tags"] if a.get("tags") is not None else row["tags"])
+
+    def retag_all(self) -> int:
+        """Give every stored fact its search forms (facts written straight into the DB, or before
+        search tags existed). Leaves updated_at alone; returns how many facts changed."""
+        changed = 0
+        rows = self.store._conn.execute("SELECT fact_id, content, tags FROM facts").fetchall()
+        for row in rows:
+            tags = search_tags(row["content"], row["tags"])
+            if tags != (row["tags"] or ""):
+                with self.store._lock:
+                    self.store._conn.execute("UPDATE facts SET tags = ? WHERE fact_id = ?", (tags, row["fact_id"]))
+                    self.store._conn.commit()
+                changed += 1
+        return changed
+
     def fact_feedback(self, a: Dict[str, Any]) -> str:
         return json.dumps(self.store.record_feedback(int(a["fact_id"]), helpful=a["action"] == "helpful"))
 
-    def on_memory_write(self, action: str, target: str, content: str) -> None:
-        """Mirror built-in memory writes as facts (the plugin mirrors 'add' only)."""
+    def on_memory_write(self, action: str, target: str, content: str, tags: str = "") -> None:
+        """Mirror built-in memory writes as facts (the plugin mirrors 'add' only), with search tags."""
         if action == "add" and content and not verbatim_message(content):
             try:
-                self.store.add_fact(content, category="user_pref" if target == "user" else "general")
+                self.store.add_fact(content, category="user_pref" if target == "user" else "general",
+                                    tags=search_tags(content, tags))
             except Exception as e:
                 logger.debug("memory_write mirror failed: %s", e)
 
@@ -626,7 +804,7 @@ class FactMemory:
             return []
         out = []
         # Over-fetch so a skipped verbatim message does not cost a relevant fact its place.
-        for r in self.retriever.search(query, min_trust=self.min_trust, limit=limit * 2):
+        for r in self.retriever.search(expand_query(query), min_trust=self.min_trust, limit=limit * 2):
             if len(out) >= limit:
                 break
             if verbatim_message(r.get("content", "")):
@@ -656,7 +834,7 @@ class FactMemory:
             for patterns, category in _EXTRACT_CATEGORIES:
                 if any(p.search(probe) for p in patterns):
                     try:
-                        self.store.add_fact(content[:400], category=category)
+                        self.store.add_fact(content[:400], category=category, tags=search_tags(content[:400]))
                         extracted += 1
                     except Exception:
                         errors += 1
@@ -873,13 +1051,14 @@ class LumosMemory:
                     return json.dumps(_error("content is required for 'replace' action."))
                 result = (b.add(target, content) if action == "add" else
                           b.replace(target, old_text, content) if action == "replace" else b.remove(target, old_text))
-                ops = [{"action": action, "content": content, "old_text": old_text}]
+                ops = [{"action": action, "content": content, "old_text": old_text, "tags": args.get("tags")}]
             if result.get("success") is True:
                 if self.facts:
                     for op in ops:
                         if isinstance(op, dict):
                             self.facts.on_memory_write(str(op.get("action") or ""), target,
-                                                       str(op.get("content") or op.get("new_text") or ""))
+                                                       str(op.get("content") or op.get("new_text") or ""),
+                                                       str(op.get("tags") or args.get("tags") or ""))
                 try:
                     rendered = self.render()
                     if rendered:
