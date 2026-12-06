@@ -121,8 +121,30 @@ DEFAULT_MEMORY_CHAR_LIMIT = 2200
 DEFAULT_USER_CHAR_LIMIT = 1375
 
 
+# A fact is a statement about the owner or the world, never a copy of something they said.
+# Hermes auto-extract stored messages verbatim, and one-off requests came back as
+# "remembered facts" on later, unrelated turns (live 2026-12-05: an old "can you get synced
+# subtitles for ep 20?" derailed a Project Hail Mary subtitle check). Questions, requests and
+# conversational replies are refused on write and skipped on recall.
+_VERBATIM_MESSAGE = re.compile(
+    r"^(?:(?:can|could|would|will)\s+(?:you|we)\b|please\b|hello\b|(?:hi|hey)[\s,!.]|yeah\b|yes[\s,!.]"
+    r"|no,?\s+I\b|(?:ok|okay)[\s,!.]|so\s+(?:why|what|how|I)\b"
+    r"|commit\s+(?:this\s+|that\s+|it\s+)?to\s+memory\b|remember\s+(?:that|this)\b"
+    r"|I\s+(?:want|need)\s+(?:you\s+)?to\b|I\s+changed\s+my\s+mind\b"
+    r"|(?:how|what|why|when|where|who|which)\s+(?:do|does|did|is|are|was|were|can|could|should|would|will)\b)",
+    re.IGNORECASE)
+VERBATIM_MESSAGE_ERROR = ("This reads as a message, not a fact: a question, a request or a reply. Save what it "
+                          "durably tells you as a statement about the user (for example \"The user prefers ...\"), "
+                          "and do not save one-off requests at all.")
+
+
+def verbatim_message(content: str) -> bool:
+    text = (content or "").strip().lstrip("\"'“‘").strip()
+    return bool(text) and (text.rstrip("\"'”’ ").endswith("?") or bool(_VERBATIM_MESSAGE.match(text)))
+
+
 def _scan_memory_content(content: str) -> Optional[str]:
-    return first_threat_message(content, scope="strict")
+    return first_threat_message(content, scope="strict") or (VERBATIM_MESSAGE_ERROR if verbatim_message(content) else None)
 
 
 def _error(message: str, **extra) -> Dict[str, Any]:
@@ -563,6 +585,8 @@ class FactMemory:
 
     def fact_store(self, a: Dict[str, Any]) -> str:
         s, r = self.store, self.retriever
+        if a.get("action") in {"add", "update"} and a.get("content") and verbatim_message(a["content"]):
+            return _tool_error(VERBATIM_MESSAGE_ERROR)
         actions = {
             "add": lambda: json.dumps({"fact_id": s.add_fact(a["content"], category=a.get("category", "general"),
                                                              tags=a.get("tags", "")), "status": "added"}),
@@ -591,7 +615,7 @@ class FactMemory:
 
     def on_memory_write(self, action: str, target: str, content: str) -> None:
         """Mirror built-in memory writes as facts (the plugin mirrors 'add' only)."""
-        if action == "add" and content:
+        if action == "add" and content and not verbatim_message(content):
             try:
                 self.store.add_fact(content, category="user_pref" if target == "user" else "general")
             except Exception as e:
@@ -601,7 +625,12 @@ class FactMemory:
         if not query:
             return []
         out = []
-        for r in self.retriever.search(query, min_trust=self.min_trust, limit=limit):
+        # Over-fetch so a skipped verbatim message does not cost a relevant fact its place.
+        for r in self.retriever.search(query, min_trust=self.min_trust, limit=limit * 2):
+            if len(out) >= limit:
+                break
+            if verbatim_message(r.get("content", "")):
+                continue
             out.append({"fact_id": r.get("fact_id"), "content": r.get("content", ""), "category": r.get("category"),
                         "trust": r.get("trust_score"), "score": r.get("score")})
         return out
@@ -620,7 +649,7 @@ class FactMemory:
             content = msg.get("content", "") if msg.get("role") == "user" else None
             if content is None or is_compaction_summary_message(msg):
                 continue
-            if not isinstance(content, str) or len(content) < 10:
+            if not isinstance(content, str) or len(content) < 10 or verbatim_message(content):
                 continue
             scanned += 1
             probe = content[:max_chars]

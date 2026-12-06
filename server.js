@@ -961,8 +961,9 @@ function lumosMemoryHooks(){
     child.stdin.on('error',()=>{});child.stdin.end(input||'');
   });
   return {
+    // Recall only. Nothing saves the owner's messages as facts: durable facts come from the
+    // reviewed memory pass, and the memory server refuses message-like facts itself.
     prefetch:async text=>((await run(['--prefetch',String(text).slice(0,2000)],'',6000))?.facts||[]).map(f=>f.content),
-    extract:async messages=>{await run(['--extract'],JSON.stringify(messages),12000);},
   };
 }
 // Create or refresh the Lumos worker from the current imported generation

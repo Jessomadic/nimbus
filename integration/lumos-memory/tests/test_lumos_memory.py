@@ -336,6 +336,69 @@ class TestFacts(HomeCase):
         self.assertIn("Batch-added fact here.", {f["content"] for f in self.mem.facts.store.list_facts(limit=100)})
 
 
+class TestVerbatimMessages(HomeCase):
+    """Live 2026-12-05: a one-off request saved verbatim came back as a remembered fact and derailed
+    an unrelated subtitle check. Messages are never facts: refused on write, skipped on recall."""
+
+    MESSAGES = ["Can you get correct and synced subtitles for ep 20 and onward? I want it to match the English audio",
+                "I want you to make a payment tool so you can do what I said above",
+                "I want to make a project for the RebuildTheCulling repo",
+                "Hello there Lumos! You are a digital assistant to me.",
+                "commit to memory that I want english media whenever possible",
+                "Yeah that looks good. I like the format",
+                "No I want tests for the document injection",
+                "So why would I need an SMC.bin",
+                "How do I get the SMC.bin file and how do I use it",
+                "I changed my mind on how I want no headache to be counted.",
+                "What's the weather tomorrow?"]
+    FACTS = ["The user wants English media whenever possible.",
+             "No-headache windows count only when the user reports them.",
+             "Hi-res audio files live on the NAS.",
+             "Never delete anything without asking first.",
+             "Call the user by first name.",
+             "I prefer plain-language approval requests",
+             "Remembering birthdays matters to the user."]
+
+    def test_classifier(self):
+        for text in self.MESSAGES:
+            self.assertTrue(lm.verbatim_message(text), text)
+        for text in self.FACTS:
+            self.assertFalse(lm.verbatim_message(text), text)
+
+    def test_fact_store_refuses_messages_on_add_and_update(self):
+        before = len(self.mem.facts.store.list_facts(limit=1000))
+        for text in self.MESSAGES:
+            r = self.call("fact_store", action="add", content=text)
+            self.assertIn("reads as a message", r.get("error", ""), text)
+        self.assertEqual(len(self.mem.facts.store.list_facts(limit=1000)), before)
+        fid = self.call("fact_store", action="add", content="The user wants English media whenever possible.")["fact_id"]
+        r = self.call("fact_store", action="update", fact_id=fid, content=self.MESSAGES[0])
+        self.assertIn("reads as a message", r["error"])
+        self.assertTrue(self.call("fact_store", action="update", fact_id=fid, trust_delta=0.1)["updated"])
+
+    def test_memory_tool_refuses_messages_and_does_not_mirror_them(self):
+        before = self.raw("user")
+        r = self.call("memory", action="add", target="user", content=self.MESSAGES[1])
+        self.assertFalse(r["success"])
+        self.assertIn("reads as a message", r["error"])
+        self.assertEqual(self.raw("user"), before)
+        self.mem.facts.on_memory_write("add", "user", self.MESSAGES[0])
+        self.assertNotIn(self.MESSAGES[0], {f["content"] for f in self.mem.facts.store.list_facts(limit=1000)})
+
+    def test_recall_skips_messages_already_stored(self):
+        # Facts saved before this guard (or imported from an older home) bypass the write check.
+        store = self.mem.facts.store
+        store.add_fact(self.MESSAGES[0], category="user_pref")
+        good = store.add_fact("The user wants subtitles synced to the English audio track.", category="user_pref")
+        got = self.mem.facts.prefetch("check the accuracy of my movie subtitles")
+        self.assertIn(good, [f["fact_id"] for f in got])
+        self.assertFalse(any(lm.verbatim_message(f["content"]) for f in got), got)
+
+    def test_extract_never_saves_requests(self):
+        out = self.mem.facts.auto_extract([{"role": "user", "content": m} for m in self.MESSAGES])
+        self.assertEqual(out["extracted"], 0, out)
+
+
 class TestSessionSearch(HomeCase):
     def test_shapes(self):
         r = self.call("session_search", query="garden")
