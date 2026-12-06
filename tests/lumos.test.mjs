@@ -282,14 +282,16 @@ test('a reply to a scheduled message sees what Lumos sent (live 2026-11-26: a fo
   assert.equal((run.prompt.match(/<\/messages-you-sent>/g)||[]).length,1,'the fence cannot be closed early');
 });
 
-test('each turn gets remembered facts and the owner message is offered for learning after the reply',async t=>{
+test('each turn gets remembered facts, and the owner message is never saved verbatim as a fact',async t=>{
   const extracted=[];
   const f=await fixture(t,{memory:{prefetch:async text=>text.includes('coffee')?['The owner drinks oat-milk lattes']:[],extract:async m=>extracted.push(m)}});
   f.post(f.webhook(1,'Order my usual coffee'));await settle(f);
   const run=f.db.prepare('SELECT * FROM runs').get();
   assert.match(run.prompt,/^Order my usual coffee\n\n<remembered-facts>\nRemembered facts that may be relevant[^]*NOT part of the owner's message[^]*- The owner drinks oat-milk lattes\n<\/remembered-facts>$/);
   f.finishRun(run.id,'done','Ordered.');await settle(f);
-  assert.deepEqual(extracted,[[{role:'user',content:'Order my usual coffee'}]]);
+  assert.equal(f.db.prepare("SELECT state FROM lumos_delivery WHERE run_id=?").get(run.id).state,'replied','the reply was delivered');
+  // A one-off request is not a durable fact; only the reviewed memory pass may save one.
+  assert.deepEqual(extracted,[]);
 });
 
 test('reminders: a message fires once, a task becomes a Lumos run whose answer is delivered, cancel and list work',async t=>{

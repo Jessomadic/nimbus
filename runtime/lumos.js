@@ -353,9 +353,11 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       try{
         for(let i=0;i<parts.length;i++)await dispatchOpenBubbles(bot,{operationId:`reply-${d.run_id}-${i}`,kind:'text',text:parts[i]},{runId:d.run_id,openBubblesAuthority:authority});
         finish(d.run_id,'replied','success',null);
-        // Learn durable facts from the owner's message (best effort, like Hermes auto-extract).
+        // Durable facts come only from the quiet memory review, which proposes and checks
+        // them. Hermes auto-extract saved any message matching "I want/need…" verbatim, so
+        // one-off requests came back as remembered facts on later, unrelated turns (live
+        // 2026-12-05: an old "subtitles for ep 20" request derailed a Project Hail Mary one).
         const asked=q('SELECT payload FROM lumos_inbox WHERE run_id=?').get(d.run_id);
-        if(asked)memory.extract([{role:'user',content:String(JSON.parse(asked.payload).data?.text||'')}]).catch(()=>{});
         if(asked)maybeReview();
       }catch(error){finish(d.run_id,'uncertain','failure',error.message);}
     }
