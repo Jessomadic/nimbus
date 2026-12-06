@@ -349,10 +349,12 @@ test('every third reply starts a quiet review: proposals go to a validator on a 
   const reviewer=f.db.prepare('SELECT * FROM runs WHERE bot_id=8').get();
   assert.ok(reviewer,'reviewer run started');assert.equal(reviewer.source,'schedule');assert.match(reviewer.prompt,/metric units, turn 3/);
   f.db.prepare("UPDATE runs SET actual_model='claude-sonnet-5-5' WHERE id=?").run(reviewer.id);
-  f.finishRun(reviewer.id,'done','{"proposals":[{"target":"user","content":"Prefers metric units","category":"user_pref","evidence":"I always want metric units"}]}');
+  f.finishRun(reviewer.id,'done','{"proposals":[{"target":"user","content":"Prefers metric units","category":"user_pref","tags":"metric, units, km, kg, celsius","evidence":"I always want metric units"}]}');
   await settle(f);
   const validator=f.db.prepare('SELECT * FROM runs WHERE bot_id=9').get();
   assert.ok(validator,'validator run started');assert.match(validator.prompt,/Prefers metric units/);
+  assert.match(reviewer.prompt,/tags: 8 to 25 comma-separated/,'reviewer is asked for search tags');
+  assert.match(validator.prompt,/"tags":"metric, units, km, kg, celsius"/,'tags reach the validator');assert.match(validator.prompt,/with the category and the tags/);
   assert.equal(f.db.prepare('SELECT model FROM bots WHERE id=9').get().model,'terra','validator pinned to a different model than the Claude reviewer');
   f.db.prepare("UPDATE runs SET actual_model='gpt-5.6-terra' WHERE id=?").run(validator.id);f.finishRun(validator.id,'done','accepted');await settle(f);
   assert.equal(f.db.prepare('SELECT state FROM lumos_reviews').get().state,'done');

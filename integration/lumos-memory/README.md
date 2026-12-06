@@ -13,7 +13,7 @@ generation folder) and never reads or writes the Hermes originals.
 
 After every successful `memory` write the server (1) mirrors the write into facts the way
 the plugin's `on_memory_write` does: `add` ops become facts, `category=user_pref` for
-`target=user` and `general` otherwise, while replace and remove ops are not mirrored; and
+`target=user` and `general` otherwise, tagged like a `fact_store` add, while replace and remove ops are not mirrored; and
 (2) re-renders the `--render` file. That file holds a `MEMORY (your personal notes)` block
 followed by a `USER PROFILE (who the user is)` block, in Hermes' system-prompt format, with
 poisoned on-disk entries shown as `[BLOCKED: …]`. The render also happens once at server
@@ -88,7 +88,7 @@ The same hash goes into all four rules. Only `session_search` is `read`. `fact_s
 
 | Command | Output (one JSON line on stdout, UTF-8) |
 |---|---|
-| `server.py --home H --prefetch "<query>"` | `{"query", "facts": [{fact_id, content, category, trust, score}]}`: the top 5 facts with `min_trust` 0.3, as in the plugin's `prefetch`, skipping any fact that reads as a message (see below). The process finishes within 5 s; if the budget runs out it prints `"timed_out": true` with empty facts. It never creates `memory_store.db`. Measured at about 0.4 s on a 300-fact store. |
+| `server.py --home H --prefetch "<query>"` | `{"query", "facts": [{fact_id, content, category, trust, score}]}`: the top 5 facts with `min_trust` 0.3, as in the plugin's `prefetch`, with the query widened to plural, short and related forms, skipping any fact that reads as a message (see below). The process finishes within 5 s; if the budget runs out it prints `"timed_out": true` with empty facts. It never creates `memory_store.db`. Measured at about 0.4 s on a 300-fact store. |
 | `server.py --home H --extract < msgs.json` | Reads `[...]` or `{"messages": [...]}` and runs the plugin's auto-extract categories over `role=user` messages: preferences become `user_pref`, decisions become `project`, and each fact keeps the first 400 chars. It returns `{"extracted", "scanned", "errors", "truncated"}`. Limits: 8 MiB of input, 500 messages, 50 facts, 10 s (`--max-extract-*`, `--extract-budget-s`). It is best-effort and always exits 0; on bad input it reports an `"error"` key. Nimbus does not call it: it saved one-off requests verbatim as facts, and durable facts now come only from the reviewed memory pass. Messages that read as questions, requests or replies are skipped. |
 | `server.py --home H --render R --render-now` | Writes the render file and exits. |
 
@@ -107,8 +107,8 @@ category, is suppressed.
 
 ## Tool schemas
 
-* **memory**: `{target*: memory|user, action: add|replace|remove, content, old_text, new_text, operations: [{action*, content, new_text, old_text}]}`.
-  These are Hermes' `MEMORY_SCHEMA` parameters. The description text is lightly adapted:
+* **memory**: `{target*: memory|user, action: add|replace|remove, content, old_text, new_text, tags, operations: [{action*, content, new_text, old_text, tags}]}`.
+  These are Hermes' `MEMORY_SCHEMA` parameters plus `tags`, an addition: search words for the fact copy of an `add` (the memory file itself never holds them). The description text is lightly adapted:
   it points to `fact_store` instead of `skill_manage`.
   Behavior: entries are joined by `"\n§\n"`; limits are 2200 chars (memory) and 1375 (user),
   measured on the joined text; an add that would overflow is rejected with
@@ -122,7 +122,11 @@ category, is suppressed.
   Not ported, because they are Hermes runtime features: the approval gate and staging,
   the background-review delete gate, the per-turn consolidation-failure cap, and the
   frozen-snapshot prompt (Nimbus injects the render file instead).
-* **fact_store**: `{action*: add|search|probe|related|reason|contradict|update|remove|list, content, query, entity, entities[], fact_id, category: user_pref|project|tool|general, tags, trust_delta, min_trust, limit}`. This is the plugin's schema and handlers, with one addition: `add` and `update` refuse content that reads as a message rather than a fact (a question, a request such as "Can you…" or "I want you to…", or a reply such as "Yeah…"). The built-in `memory` tool refuses it too, and its mirror into facts skips it. Hermes auto-extract once stored such messages verbatim, and they came back as remembered facts on unrelated turns.
+* **fact_store**: `{action*: add|search|probe|related|reason|contradict|update|remove|list, content, query, entity, entities[], fact_id, category: user_pref|project|tool|general, tags, trust_delta, min_trust, limit}`. This is the plugin's schema and handlers, with one addition: `add` and `update` refuse content that reads as a message rather than a fact (a question, a request such as "Can you…" or "I want you to…", or a reply such as "Yeah…"). The built-in `memory` tool refuses it too, and its mirror into facts skips it. Hermes auto-extract once stored such messages verbatim, and they came back as remembered facts on unrelated turns. `tags` are search words. Recall is FTS5 over content and tags with no stemming, so both sides are widened:
+  * `add` requires at least 3 writer tags (synonyms, short forms, texting spellings) and refuses otherwise.
+  * `add` and `update` keep the writer's tags and append, through `search_tags`, every singular or plural form and related term of the content and tag words that the content lacks: short forms in both directions (`calendar`/`cal`, `subtitles`/`subs`, `appointment`/`appt`) and common synonyms (`toner`/`ink`/`cartridge`, `calendar`/`agenda`). Capitalized words only lose a plural `s`, so names are not pluralized. Words with no plural (`every`, `six`, adverbs, past tenses, common adjectives) get none. At most 120 tags, and the result is idempotent.
+  * `search` and the `--prefetch` lookup widen the query the same way (`expand_query`), so a fact with no tags is still found by "subs" or "ink".
+  * At startup the MCP server retags every stored fact that lacks its forms (`retag_all`), leaving `updated_at` alone. This covers facts written straight into the DB.
 * **fact_feedback**: `{action*: helpful|unhelpful, fact_id*}`. Helpful adds 0.05 to trust and increments `helpful_count`; unhelpful subtracts 0.10. Trust is clamped to [0, 1].
 * **session_search**: `{query, limit (default 3, max 10), sort: relevance|newest|oldest, session_id, around_message_id, window (default 20, max 100)}`.
   It has four shapes: discovery (`query`), scroll (`session_id` + `around_message_id`),
@@ -146,7 +150,7 @@ Hermes is stopped, or produce the copy with the SQLite backup API
 cd F:/Nimbus/integration/lumos-memory; F:/Projects/Lumos/HermesPilot/integrations/.venv/Scripts/python.exe -B -m unittest discover -s tests -v
 ```
 
-The suite has 40 tests. Each test builds a synthetic "Hermes home" in a temp dir (two
+The suite has 53 tests. Each test builds a synthetic "Hermes home" in a temp dir (two
 `§`-delimited memory files, a fact store made with the pinned store, and a state.db with
 the v23 FTS layout), copies it to a `lumos-home/gen-…` folder, and works only on the copy.
 `TestZZSourceHomeUnchanged` runs every operation, including the CLI subprocesses, and then

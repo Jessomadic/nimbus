@@ -148,6 +148,17 @@ def _startup_render(lm) -> None:
         logging.getLogger("lumos_memory").warning("initial render failed: %s", e)
 
 
+def _startup_retag(lm) -> None:
+    """Facts written straight into memory_store.db (or before search tags) get their search forms."""
+    try:
+        if lm.facts:
+            changed = lm.facts.retag_all()
+            if changed:
+                logging.getLogger("lumos_memory").info("retagged %d facts", changed)
+    except Exception as e:
+        logging.getLogger("lumos_memory").warning("startup retag failed: %s", e)
+
+
 def serve_mcp(lm) -> int:
     import anyio
     from mcp import types
@@ -230,6 +241,7 @@ def main(argv=None) -> int:
         return run_render_now(args)
     lm = _open(args)
     _startup_render(lm)
+    _startup_retag(lm)
     try:
         if args.transport == "mcp":
             try:
