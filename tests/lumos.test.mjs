@@ -294,6 +294,15 @@ test('each turn gets remembered facts, and the owner message is never saved verb
   assert.deepEqual(extracted,[]);
 });
 
+test('the server never wires Hermes auto-extract to the Lumos memory server',()=>{
+  // Live 2026-12-05: auto-extract had saved "can you get synced subtitles for ep 20?" as a fact,
+  // and it derailed an unrelated subtitle request weeks later.
+  const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
+  const hooks=server.slice(server.indexOf('function lumosMemoryHooks'),server.indexOf('function setupLumosWorker'));
+  assert.ok(hooks.includes("'--prefetch'"),'recall is still wired');
+  assert.doesNotMatch(hooks,/--extract|extract\s*:/,'nothing saves owner messages as facts');
+});
+
 test('reminders: a message fires once, a task becomes a Lumos run whose answer is delivered, cancel and list work',async t=>{
   const f=await fixture(t);
   f.post(f.webhook(1,'remind me later'));await settle(f);

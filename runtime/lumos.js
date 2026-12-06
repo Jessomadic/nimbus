@@ -79,7 +79,7 @@ export function failureReport(run,calls,isRead=()=>false){
   return lines.join('\n');
 }
 
-export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[],extract:async()=>{}},planTiers=async()=>[],log=console,clock={setInterval,clearInterval}}){
+export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},planTiers=async()=>[],log=console,clock={setInterval,clearInterval}}){
   db.exec(LUMOS_SCHEMA);
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
   const q=sql=>db.prepare(sql);
