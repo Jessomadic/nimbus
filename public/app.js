@@ -1124,6 +1124,11 @@ function themeLabel() {
   const p = getPrefs();
   return p.theme === 'system' ? `System (${resolveTheme(p, matchMedia('(prefers-color-scheme: dark)').matches).name})` : (THEMES[p.theme]?.name || THEMES.dark.name);
 }
+// Last known [passkeys, mfa] for the account menu, so it opens without a round trip.
+let signinState_ = null;
+function readSigninState() {
+  return Promise.all([api('/api/passkeys').catch(() => null), api('/api/mfa').catch(() => null)]).then((r) => (signinState_ = r));
+}
 // pk: GET /api/passkeys, mfa: GET /api/mfa (either may be null if the request failed).
 function signinState(pk, mfa) {
   const parts = [];
@@ -1134,7 +1139,7 @@ function signinState(pk, mfa) {
 // One entry for everything about signing in. Two-factor only exists for email accounts,
 // and passkeys only for the owner login, so each row appears only where it applies.
 async function signinModal() {
-  const [pk, mfa] = await Promise.all([api('/api/passkeys').catch(() => null), api('/api/mfa').catch(() => null)]);
+  const [pk, mfa] = await readSigninState();
   const hasPk = !!pk?.available, hasMfa = !!mfa?.available;
   if (hasPk && !hasMfa) return passkeysModal();
   if (hasMfa && !hasPk) return mfaModal();
@@ -1857,8 +1862,10 @@ document.addEventListener('click', async (e) => {
     case 'new-menu': e.stopPropagation(); return popover(t, [['new-bot', 'New bot', ICON.plus], ['new-project', 'New project', ICON.grid], ['new-room', 'New group chat', ICON.compose], ['market', 'Browse Marketplace', ICON.grid]]);
     case 'user-menu': {
       e.stopPropagation();
-      // Menu rows show live state, so read it first. Failures just omit the count.
-      const [pk, mfa] = await Promise.all([api('/api/passkeys').catch(() => null), api('/api/mfa').catch(() => null)]);
+      // Menu rows show sign-in state. The menu opens at once with the last known state (read at
+      // startup) and refreshes it for next time; only the very first open waits. Failures omit the count.
+      const fresh = readSigninState();
+      const [pk, mfa] = signinState_ || await fresh;
       return popover(t, [['appearance', 'Appearance', ICON.gear, themeLabel()], ['server', 'Server settings', ICON.monitor], ['log', 'Activity log', ICON.clock], ...(pk?.available || mfa?.available ? [['signin', 'Sign-in & security', ICON.lock, signinState(pk, mfa)]] : []), ['notify', 'Notifications', ICON.bell, NOTIFY_LABEL[notifyState()]], ...(window.NimbusApp ? [['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
     }
     case 'new-bot': return botModal();
@@ -2020,6 +2027,8 @@ applyTheme();
   else if(candidates.length===0&&matchMedia('(min-width:761px)').matches&&(first||S.data.bots[0]))openThread(first||'bot:'+S.data.bots[0].id);
   else renderMain();
   connect();
+  // Warm the account menu's sign-in state after the workspace is up, off the page-load path.
+  setTimeout(() => { readSigninState().catch(() => {}); }, 3000);
 })().catch(error => {
   console.error('Nimbus workspace startup failed:',error);
   if(location.pathname==='/login')return;

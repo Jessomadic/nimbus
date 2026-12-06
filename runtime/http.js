@@ -17,6 +17,7 @@ import {toolRequestSummary} from './tool-development-view.js';
 import {createTaskSubmission,orchestratorStatus} from './orchestrator.js';
 import {localKeyStatus,saveLocalKey,removeLocalKey} from './local-key.js';
 import {getLumos} from './lumos-registry.js';
+import {recentStatusCache} from './recent-status.js';
 const lumosState=()=>{try{return getLumos()?.status?.()||null;}catch{return null;}};
 
 export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAdmin, ownerRequest = () => false, authConfigured = () => false }) {
@@ -29,8 +30,15 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   route('POST','/api/tool-requests/:id/cancel',(req,res,p)=>json(res,200,toolDevelopment.cancel(p.id)));
   route('POST','/api/tool-requests/:id/retry',async(req,res,p)=>json(res,200,await toolDevelopment.retry(p.id,await body(req))));
   route('POST','/api/tool-requests/:id/continue',async(req,res,p)=>json(res,200,await toolDevelopment.continueStage(p.id,await body(req))));
+  // Provider status for the settings and team windows. With cold caches Codex takes about a
+  // second to start and Unsloth about as long to list its models, and every window waited for
+  // both. The windows now get the last answer at once and it is refreshed in the background
+  // (one refresh in flight per source). Changing a provider's settings drops the saved answers.
+  const lastStatus=recentStatusCache();
+  const recentStatus=(key,read)=>lastStatus.get(key,read);
+  const forgetStatus=()=>lastStatus.clear();
   route('GET','/api/runtime',async(req,res)=>{
-    const [cloud,local,hardware,claude]=await Promise.all([cloudStatus(),localCatalog(),resources(),claudeStatus()]);
+    const [cloud,local,hardware,claude]=await Promise.all([recentStatus('cloud',()=>cloudStatus()),recentStatus('local|'+config().local?.baseUrl,()=>localCatalog()),resources(),recentStatus('claude',()=>claudeStatus())]);
     const c=config();
     const live=lumosState();let contact;try{contact=orchestratorStatus(q('SELECT id,name,template,parent_bot_id,model,default_model,effort FROM bots ORDER BY id').all(),{lumos:live});}catch(error){contact={configured:false,error:error.message};}
     json(res,200,{cloud:{ok:cloud.ok,subscription:cloud.subscription,plan:cloud.plan,tiers:openaiCatalogTiers(cloud,config()),models:cloud.models,runtime:cloud.runtime,error:cloud.error},
@@ -48,14 +56,17 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   });
   route('GET','/api/runtime/config',(req,res)=>{const c=config();delete c.mcpServers;json(res,200,c);});
   route('PUT','/api/runtime/config',async(req,res)=>{
-    const patch=await body(req);
+    const patch=await body(req);forgetStatus();
     // Paid usage is the owner's decision: the local admin token (readable by agents) and an unauthenticated local caller cannot change billing.
     if(patch&&Object.hasOwn(patch,'billing')&&!ownerRequest(req))return json(res,403,{error:authConfigured()?'Only the signed-in owner can change paid usage':'Configure sign-in before allowing paid usage'});
     if(patch.lumos)throw new Error('Lumos settings are changed by Switch-LumosBackend.ps1 or nimbus.config.json, not this endpoint.');if(patch.mcpServers)throw new Error('Configure MCP definitions in the local configuration file; credentials are not returned through this endpoint.');
     try{const c=await updateRuntimeConfig(patch);approvePendingPermissions();delete c.mcpServers;broadcast('state_changed',{});json(res,200,c);}
     catch(error){const c=config();delete c.mcpServers;json(res,error.statusCode||500,{error:error.message,config:c});}
   });
-  route('GET','/api/tasks',(req,res)=>json(res,200,q('SELECT id,bot_id,thread,status,source,requested_model,actual_model,route_reason,fallback_reason,backend,input_tokens,output_tokens,started_at,ended_at,last_error,parent_run FROM runs ORDER BY id DESC LIMIT 200').all()));
+  // Columns stored after the (often megabyte-sized) checkpoint, such as last_error and source, make
+  // SQLite walk each checkpoint's overflow pages: about 50 MB of reads for this list on a cold
+  // cache. The list leaves them out; GET /api/runs/:id has them.
+  route('GET','/api/tasks',(req,res)=>json(res,200,q('SELECT id,bot_id,thread,status,requested_model,actual_model,route_reason,fallback_reason,backend,input_tokens,output_tokens,started_at,ended_at,parent_run FROM runs ORDER BY id DESC LIMIT 200').all()));
   route('POST','/api/tasks',submission(false));
   route('GET','/api/runs/:id',(req,res,p)=>json(res,200,taskResult(p.id)));
   // Which agent ran each task, for many tasks at once: a long conversation names dozens of them.
@@ -87,27 +98,27 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   // never returned by any endpoint.
   // The UI polls this; it shares the 30-second status cache instead of starting a process each time.
   route('GET','/api/claude/status',async(req,res)=>{const s=await claudeStatus();json(res,200,{ok:s.ok,enabled:s.enabled,mode:s.mode,plan:s.plan,tokenAt:s.tokenAt,limited:s.limited,models:s.models,allowedTiers:s.allowedTiers,excludedTiers:s.excludedTiers,error:s.error});});
-  route('POST','/api/claude/token',async(req,res)=>{
+  route('POST','/api/claude/token',async(req,res)=>{forgetStatus();
     const {token}=await body(req);
     try{await setClaudeToken(token);}catch(error){return json(res,400,{error:error.message});}
     broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode,error:s.error});
   });
-  route('DELETE','/api/claude/token',async(req,res)=>{await setClaudeToken('');broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode});});
+  route('DELETE','/api/claude/token',async(req,res)=>{forgetStatus();await setClaudeToken('');broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode});});
   // Unsloth Studio API key: DPAPI-encrypted file, never returned. Changing it is for the signed-in owner only,
   // so the local admin token (held by agents) cannot swap the key.
   const keyFailure=(res,error)=>json(res,error.statusCode||500,{error:error.statusCode?error.message:'Could not update the Unsloth API key'});
   route('GET','/api/local/key',async(req,res)=>json(res,200,await localKeyStatus()));
-  route('POST','/api/local/key',async(req,res)=>{
+  route('POST','/api/local/key',async(req,res)=>{forgetStatus();
     if(isAdmin?.(req))return json(res,403,{error:'Changing the Unsloth API key requires the signed-in owner, not local administration'});
     const input=await body(req,4096);
     try{const s=await saveLocalKey(input.key);broadcast('state_changed',{});json(res,200,s);}catch(error){keyFailure(res,error);}
   });
-  route('DELETE','/api/local/key',async(req,res)=>{
+  route('DELETE','/api/local/key',async(req,res)=>{forgetStatus();
     if(isAdmin?.(req))return json(res,403,{error:'Changing the Unsloth API key requires the signed-in owner, not local administration'});
     try{const s=await removeLocalKey();broadcast('state_changed',{});json(res,200,s);}catch(error){keyFailure(res,error);}
   });
   let login=null;
-  route('POST','/api/openai/login',async(req,res)=>{
+  route('POST','/api/openai/login',async(req,res)=>{forgetStatus();
     if(login)return json(res,409,{error:'A sign-in is already in progress'});
     const client=login=new CodexClient();
     try{
