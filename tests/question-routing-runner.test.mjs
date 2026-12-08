@@ -14,6 +14,10 @@ fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({cloud:{enabled:true,c
 // execution gets its own pinned checker below; conversation cannot do writes.
 const fakeCLI=String.raw`const fs=require('node:fs'),readline=require('node:readline');
 const send=x=>process.stdout.write(JSON.stringify(x)+'\n'),record=x=>fs.appendFileSync('provider.jsonl',JSON.stringify(x)+'\n');
+const ownerQuestions=[{question:'How should Nimbus store this project’s data?',options:[
+ {label:'Keep current storage',description:'Store the project with the team’s other data.'},
+ {label:'Use private storage',description:'Keep this project’s data in a separate registry.'}
+]}];
 let scenario,pending,index=0,childId,mode,question,turn;
 const finish=text=>{send({method:'item/completed',params:{item:{type:'agentMessage',text}}});send({method:'turn/completed',params:{turn:{status:'completed'}}});};
 const invoke=(name,args)=>{pending=name;record({kind:'call',name,args});send({id:1000+(++index),method:'item/tool/call',params:{tool:name,callId:'turn-'+turn+'-call-'+index,arguments:args}});};
@@ -23,7 +27,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    if(value?.error){finish('TOOL_ERROR: '+value.error);return;}
    if(pending==='ask_worker'){childId=value.runId;invoke('worker_result',{runId:childId});return;}
    if(pending==='worker_result'){finish(mode==='coordinator'?'Premature final with unanswered worker question':'Nested child question surfaced');return;}
-   if(pending==='question_inbox'){question=value.find(q=>q.status==='pending'&&q.audience==='coordinator');if(!question){finish('NO_PENDING_QUESTIONS');return;}const escalate=mode==='escalator'||mode==='sequence_attention'&&question.questions[0].question.includes('HUMAN');setTimeout(()=>invoke(escalate?'escalate_worker_question':'answer_worker_question',{questionId:question.id,expectedVersion:question.version,reason:escalate?'Owner preference is genuinely absent':'Original task explicitly authorizes the isolated implementation',...(escalate?{}:{answers:['Use the authorized isolated registry.']})}),100);return;}
+   if(pending==='question_inbox'){question=value.find(q=>q.status==='pending'&&q.audience==='coordinator');if(!question){finish('NO_PENDING_QUESTIONS');return;}const escalate=mode==='escalator'||mode==='sequence_attention'&&question.questions[0].question.includes('HUMAN');setTimeout(()=>invoke(escalate?'escalate_worker_question':'answer_worker_question',{questionId:question.id,expectedVersion:question.version,reason:escalate?'Owner preference is genuinely absent':'Original task explicitly authorizes the isolated implementation',...(escalate?{ownerQuestions}:{answers:['Use the authorized isolated registry.']})}),100);return;}
    if(pending==='answer_worker_question'){finish('COORDINATOR_ANSWER_RECORDED');return;}
    if(pending==='escalate_worker_question'){finish('Human choice pending');return;}
    if(pending==='request_user_input'){if(value.status!=='answered'||!value.continuation||!value.answerActor){finish('ANSWER_PROVENANCE_MISSING');return;}if(scenario.readOnlyAnswer){finish('READ_ONLY_ANSWER_COLLECTED');return;}invoke('write_file',{path:scenario.outputPath||'continued-proof.txt',content:JSON.stringify({actor:value.answerActor,answers:value.answers,questionId:value.id})});return;}
@@ -155,9 +159,14 @@ test('cloud completion waits without polling inference for escalated human answe
  const leader=runBot({botId:coordinator,thread:'bot:'+coordinator,prompt:'Resolve the actual owner preference',source:'api'}),pending=pendingFixture(leader,builder);
  await until(()=>questionRouter.get(pending.view.id).audience==='human'&&taskResult(leader).status==='waiting_input','human escalation did not park coordinator');
  const turns=captures(coordinator).filter(c=>c.kind==='turn').length;await delay(250);assert.equal(captures(coordinator).filter(c=>c.kind==='turn').length,turns);assert.equal(runtimeQueues().workers.active,0);
- const current=questionRouter.get(pending.view.id);questionRouter.answerHuman(current.id,['Owner preference supplied'],{authenticated:true,principal:'fixture-owner',expectedVersion:current.version});
+ const current=questionRouter.get(pending.view.id);
+ const escalation=captures(coordinator).find(c=>c.kind==='call'&&c.name==='escalate_worker_question');
+ assert.deepEqual(current.questions,escalation.args.ownerQuestions);
+ assert.deepEqual(JSON.parse(calls(pending.origin)[0].args).questions,pending.view.questions);
+ const choice=current.questions[0].options[1].label;
+ questionRouter.answerHuman(current.id,[choice],{authenticated:true,principal:'fixture-owner',expectedVersion:current.version});
  await done(leader);assert.equal(questionRouter.get(current.id).answerActor.kind,'human');assert.equal(taskResult(leader).reply,'HUMAN_ANSWER_COLLECTED');
- const card=JSON.parse(q("SELECT body FROM messages WHERE kind='question' AND thread=? AND json_extract(body,'$.questionId')=?").get('bot:'+coordinator,current.id).body);assert.equal(card.answerActor.principal,'fixture-owner');assert.equal(card.interactive,true);
+ const card=JSON.parse(q("SELECT body FROM messages WHERE kind='question' AND thread=? AND json_extract(body,'$.questionId')=?").get('bot:'+coordinator,current.id).body);assert.equal(card.answerActor.principal,'fixture-owner');assert.equal(card.interactive,true);assert.deepEqual(card.questions,current.questions);assert.deepEqual(card.answers,[choice]);
  stopRun(pending.origin);
 });
 

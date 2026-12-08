@@ -832,6 +832,9 @@ function clearAttachments() {
   attachments = []; drawAttachments();
 }
 
+const questionDrafts=new Map();
+const sendingQuestions=new Set();
+
 function renderMessage(m, prev) {
   if (m.author === 'user') return `<div class="msg user" data-mid="${m.id}">${renderFiles(m)}${m.body ? `<div class="bubble">${esc(m.body)}</div>` : ''}
     ${m.body ? `<div class="msg-actions"><button data-copy="${m.id}" title="Copy">Copy</button><button data-edit="${m.id}" title="Edit and resend">Edit</button><button data-retry="${m.id}" title="Send again">Retry</button></div>` : ''}</div>`;
@@ -844,7 +847,10 @@ function renderMessage(m, prev) {
     return renderToolRequestChain(m,{open:openCapabilityHistories.has(threadKey()+':'+capabilityRequest(m)?.requestId)});
   }
   if (m.kind === 'question') {
-    return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m,prev)}${renderQuestionCard(JSON.parse(m.body))}</div>`;
+    const question=JSON.parse(m.body),id=Number(question.questionId||question.id),version=Number(question.version||1);
+    const draft=questionDrafts.get(id);
+    if(draft&&(question.status!=='pending'||draft.version!==version))questionDrafts.delete(id);
+    return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m,prev)}${renderQuestionCard(question,{messageId:m.id,draft:questionDrafts.get(id)?.items,sending:sendingQuestions.has(`${id}:${version}`)})}</div>`;
   }
   return `<div class="msg bot ${m.kind === 'error' ? 'error' : ''}" data-mid="${m.id}" title="${clock(m.created_at)}">${speakerLabel(m, prev)}<div class="bubble md">${md(m.body)}</div>
     <div class="msg-actions"><button data-copy="${m.id}">Copy</button>${m.kind === 'error' ? '<button data-continue="1">Try again</button>' : `<button data-speak="${m.id}">▶ Read aloud</button><button data-continue="1">Continue</button>`}</div></div>`;
@@ -931,18 +937,78 @@ document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-tool-development]');if(!button)return;
   try{await runtimeUI.toolRequest(button.dataset.toolDevelopment);}catch(error){toast(error.message);}
 });
-document.addEventListener('change',e=>{
-  if(!e.target.matches('[data-question-choice]'))return;
-  const box=e.target.closest('[data-question-id]');box.querySelector(`[data-question-answer="${e.target.dataset.questionChoice}"]`).value=e.target.value;
+function readQuestionChoices(form){
+  return [...form.querySelectorAll('[data-question-choices]')].map(group=>{
+    const selected=group.querySelector('[data-question-choice]:checked');
+    const custom=group.querySelector('[data-question-answer]');
+    return {choice:selected?.value??null,custom:custom.value};
+  });
+}
+function saveQuestionDraft(form){
+  const card=form.closest('[data-question-id]');
+  questionDrafts.set(Number(card.dataset.questionId),{version:Number(card.dataset.questionVersion),items:readQuestionChoices(form)});
+  form.querySelector('[data-question-error]').textContent='';
+}
+function setQuestionSending(form,sending){
+  if(sending)form.setAttribute('aria-busy','true');
+  else form.removeAttribute('aria-busy');
+  for(const fieldset of form.querySelectorAll('[data-question-choices]'))fieldset.disabled=sending;
+  form.querySelector('[data-answer-question]').disabled=sending;
+}
+function showCustomQuestionAnswer(choice,visible){
+  const custom=choice.closest('[data-question-choices]').querySelector('[data-question-answer]');
+  custom.closest('label').hidden=!visible;
+  custom.disabled=!visible;
+  return custom;
+}
+const tappedQuestionGroups=new WeakSet();
+document.addEventListener('pointerdown',event=>{
+  const group=event.target.closest('.question-choice')?.closest('[data-question-choices]');
+  if(group)tappedQuestionGroups.add(group);
 });
-document.addEventListener('click',async e=>{
-  const button=e.target.closest('[data-answer-question]');if(!button)return;
-  const box=button.closest('[data-question-id]'),answers=[...box.querySelectorAll('[data-question-answer]')].map(f=>f.value.trim());
-  if(answers.some(a=>!a))return toast('Answer each question before submitting');
-  button.disabled=true;
-  try{await api(`/api/questions/${box.dataset.questionId}/answer`,{method:'POST',body:{answers,expectedVersion:Number(box.dataset.questionVersion),idempotencyKey:`question:${box.dataset.questionId}:${box.dataset.questionVersion}:human`}});toast('Answers sent');}
-  catch(error){button.disabled=false;toast(error.message);}
+document.addEventListener('keydown',event=>{
+  if(event.target.matches('[data-question-choice]'))tappedQuestionGroups.delete(event.target.closest('[data-question-choices]'));
 });
+document.addEventListener('change',event=>{
+  const choice=event.target;if(!choice.matches('[data-question-choice]'))return;
+  const other=choice.hasAttribute('data-question-other');
+  const custom=showCustomQuestionAnswer(choice,other);
+  // A tap can open the editor immediately. Arrow keys should keep focus in the radio group.
+  if(tappedQuestionGroups.delete(choice.closest('[data-question-choices]'))&&other)custom.focus();
+  saveQuestionDraft(choice.form);
+});
+document.addEventListener('input',event=>{
+  if(event.target.matches('[data-question-answer]'))saveQuestionDraft(event.target.form);
+});
+async function sendQuestionAnswer(form){
+  const card=form.closest('[data-question-id]');
+  const {questionId,questionVersion}=card.dataset,key=`${questionId}:${questionVersion}`;
+  if(sendingQuestions.has(key))return;
+  const answers=readQuestionChoices(form).map(({choice,custom})=>choice===''?custom.trim():choice);
+  const missing=answers.findIndex(answer=>!answer);
+  const failure=form.querySelector('[data-question-error]');
+  if(missing>=0){
+    const group=form.querySelector(`[data-question-choices="${missing}"]`);
+    const custom=group.querySelector('[data-question-answer]:enabled');
+    failure.textContent=custom?'Enter your answer for Other.':'Choose an answer before sending.';
+    (custom||group.querySelector('[data-question-choice]'))?.focus();
+    return;
+  }
+  failure.textContent='';
+  sendingQuestions.add(key);
+  setQuestionSending(form,true);
+  try{
+    await api(`/api/questions/${questionId}/answer`,{method:'POST',body:{answers,expectedVersion:Number(questionVersion),idempotencyKey:`question:${key}:human`}});
+    questionDrafts.delete(Number(questionId));
+    toast(answers.length===1?'Answer sent':'Answers sent');
+  }catch(error){
+    const currentForm=document.querySelector(`[data-question-id="${questionId}"][data-question-version="${questionVersion}"] [data-question-form]`);
+    if(currentForm){
+      setQuestionSending(currentForm,false);
+      currentForm.querySelector('[data-question-error]').textContent=error.message;
+    }else toast(error.message);
+  }finally{sendingQuestions.delete(key);}
+}
 
 function renderApproval(m, b, prev) {
   const a = JSON.parse(m.body);
@@ -1030,6 +1096,7 @@ function connect() {
     const m = JSON.parse(e.data);
     const i = S.messages.findIndex((x) => x.id === m.id);
     if (i < 0) return;
+    if(m.kind==='question'&&S.messages[i].body===m.body)return;
     S.messages[i] = m;
     if(capabilityRequest(m)){
       const th=$('#thread'),nearBottom=th&&threadScroll.following;
@@ -1948,6 +2015,10 @@ document.addEventListener('keydown', (e) => {
   }
 });
 document.addEventListener('submit', async (e) => {
+  if(e.target.matches('[data-question-form]')){
+    e.preventDefault();
+    return sendQuestionAnswer(e.target);
+  }
   if (e.target.id !== 'composer') return;
   e.preventDefault();
   const ta = $('#msg'); const text = ta.value.trim();

@@ -568,22 +568,36 @@ select option { background: var(--panel); color: var(--text); }
 .specialist-picks input { margin-top:3px; flex-shrink:0; }
 .specialist-picks b { display:block; color:var(--text); font-size:12px; }
 .specialist-picks small { display:block; color:var(--muted); font-size:11px; line-height:1.45; margin-top:4px; }
-.question-card { min-width:0; padding:18px; overflow-wrap:anywhere; }
+.question-card { min-width:0; width:min(34rem,100%); padding:clamp(12px,3vw,18px); overflow-wrap:anywhere; border-color:var(--line-strong); }
+.approval.question-card:not(.decided) { animation:none; }
 .question-card .question-status { display:block; color:var(--muted); font-size:12px; line-height:1.5; }
-.question-card .question-title { margin:14px 0 8px; font-size:18px; line-height:1.35; font-weight:650; color:var(--text); }
-.question-card .question-context, .question-card .question-prompt { margin:8px 0; line-height:1.6; }
-.question-card .question-prompt { color:var(--text); font-weight:550; }
+.question-card .question-title { margin:0 0 6px; font-size:18px; line-height:1.35; font-weight:650; color:var(--text); }
+.question-card .question-topic, .question-card .question-context { margin:5px 0; line-height:1.5; color:var(--muted); }
+.question-card .question-topic { font-size:12px; font-weight:650; }
 .question-card .question-recommendation { margin:14px 0; padding:12px 14px; background:var(--hover); border-left:3px solid var(--accent); border-radius:4px 10px 10px 4px; line-height:1.6; }
 .question-card .question-recommendation strong { display:block; margin-bottom:4px; font-size:12px; color:var(--muted); }
 .question-card .question-details { margin-top:12px; font-size:12px; color:var(--muted); }
 .question-card details summary { cursor:pointer; padding:8px 0; line-height:1.4; }
 .question-card .question-details p { white-space:pre-wrap; line-height:1.6; overflow-wrap:anywhere; }
 .question-card .question-override { margin-top:14px; border-top:1px solid var(--line); padding-top:4px; }
-.question-card .question-answer { margin-top:12px; }
-.question-card .question-answer textarea, .question-card .question-answer select { width:100%; box-sizing:border-box; }
+.question-card .question-choices { min-width:0; margin:12px 0 0; padding:0; border:0; display:grid; gap:6px; }
+.question-card .question-choice { display:grid; grid-template-columns:18px minmax(0,1fr); align-items:start; gap:10px; min-height:44px; padding:10px 11px; border:1px solid var(--line-strong); border-radius:9px; background:var(--panel); cursor:pointer; }
+.question-card .question-choice:hover { background:var(--hover); }
+.question-card .question-choice:has(input:checked) { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--panel)); }
+.question-card .question-choice:has(input:focus-visible) { outline:2px solid var(--accent); outline-offset:2px; }
+.question-card .question-choice input { accent-color:var(--accent); width:16px; height:16px; margin:2px 0 0; }
+.question-card .question-choice-label { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 8px; color:var(--text); font-weight:650; }
+.question-card .question-choice-recommended { border-radius:4px; padding:1px 5px; background:color-mix(in srgb,var(--accent) 17%,var(--panel)); color:var(--text); font-size:11px; font-weight:600; }
+.question-card .question-choice-description { display:block; margin-top:3px; color:var(--muted); font-size:13px; line-height:1.4; }
+.question-card .question-custom { margin:3px 0 0; }
+.question-card .question-custom[hidden] { display:none; }
+.question-card .question-custom textarea { width:100%; }
+.question-card .question-error { margin:0; color:var(--bad); }
+.question-card .question-error:not(:empty) { margin-top:10px; }
+.question-card .question-form .btn { margin-top:12px; min-height:44px; }
+.question-card .question-form .btn:disabled { cursor:default; opacity:.55; }
 .question-card .question-autonomy { margin:5px 0 12px; color:var(--muted); font-size:12px; line-height:1.5; }
-.question-card .question-item + .question-item { margin-top:20px; padding-top:6px; border-top:1px solid var(--line); }
-.question-card .question-delivery { font-size:11px; line-height:1.5; margin-top:14px; }
+.question-card .question-item + .question-item { margin-top:16px; padding-top:13px; border-top:1px solid var(--line); }
 
 /* Model order editor (bot settings) */
 .model-order > span:first-child { font-size: 12.5px; color: var(--muted); }

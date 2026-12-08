@@ -9,17 +9,47 @@ const fingerprint=value=>createHash('sha256').update(JSON.stringify(value)).dige
 const positive=value=>Number.isSafeInteger(value)&&value>0;
 function fail(message,code='question_conflict'){throw Object.assign(new Error(message),{code,statusCode:409});}
 
+const hasText=(value,limit)=>typeof value==='string'&&!!value.trim()&&value.length<=limit;
+
+function validateOptions(options){
+  if(!Array.isArray(options)||options.length>3)throw new Error('Provide up to 3 answer options per question');
+  // Keep the original string format byte-for-byte for journal replay and old questions.
+  if(options.every(option=>hasText(option,500)))return [...options];
+  if(options.some(option=>!hasText(option?.label,70)||!hasText(option?.description,240)||/[\r\n]/.test(option.label))) {
+    throw new Error('Each answer option needs a short label and a sentence explaining what happens if chosen');
+  }
+  const items=options.map(({label,description})=>({label:label.trim(),description:description.trim()}));
+  const labels=items.map(({label})=>label.normalize('NFKC').toLowerCase());
+  if(new Set(labels).size!==items.length||labels.some(label=>/^other(?:$|\s*\()|\(recommended\)$/i.test(label))) {
+    throw new Error('Use distinct choice labels. Put the recommendation first and leave Other and the Recommended label to Nimbus');
+  }
+  return items;
+}
+
 export function validateQuestions(questions){
-  if(!Array.isArray(questions)||!questions.length||questions.length>3||questions.some(item=>!item||typeof item!=='object'||Array.isArray(item)||typeof item.question!=='string'||!item.question.trim()||item.question.length>4000||item.options!==undefined&&(!Array.isArray(item.options)||item.options.length>3||item.options.some(o=>typeof o!=='string'||!o.trim()||o.length>500))))throw new Error('Provide 1 to 3 concise questions and up to 3 answer options each');
+  if(!Array.isArray(questions)||!questions.length||questions.length>3||questions.some(item=>!item||typeof item!=='object'||Array.isArray(item)||!hasText(item.question,4000)))throw new Error('Provide 1 to 3 concise questions');
   const limits={title:120,context:600,recommendation:600,details:4000};
   return questions.map(item=>{
-    const value={question:item.question,...(item.options?{options:[...item.options]}:{})};
+    const value={question:item.question};
+    if(item.options!==undefined)value.options=validateOptions(item.options);
     for(const [key,limit]of Object.entries(limits))if(item[key]!==undefined){
-      if(typeof item[key]!=='string'||!item[key].trim()||item[key].length>limit)throw new Error(`Question ${key} must be nonempty text of at most ${limit} characters`);
+      if(!hasText(item[key],limit))throw new Error(`Question ${key} must be nonempty text of at most ${limit} characters`);
       value[key]=item[key];
     }
     return value;
   });
+}
+
+function validateOwnerQuestions(items){
+  for(const item of items){
+    if(item.question.length>240||/[\r\n]/.test(item.question)) {
+      throw new Error('Ask the owner one direct question per item, in a single sentence of at most 240 characters. Put background in context or details');
+    }
+    if(!item.options||item.options.length<2||typeof item.options[0]==='string') {
+      throw new Error('Each owner question needs 2 or 3 options with label and description. Put the recommended option first. Nimbus adds Other');
+    }
+  }
+  return items;
 }
 
 // Host-owned routing, with no queue, network, provider, approval or tool-journal
@@ -35,7 +65,7 @@ export class QuestionRouter{
       question_id INTEGER PRIMARY KEY,origin_call_id TEXT NOT NULL,origin_fingerprint TEXT NOT NULL,
       coordinator_run_id INTEGER,project_key TEXT NOT NULL,audience TEXT NOT NULL,
       version INTEGER NOT NULL DEFAULT 1,answer_actor TEXT,reason TEXT,hold_reason TEXT,
-      delivered_at INTEGER,owner_request_id TEXT,UNIQUE(origin_call_id));
+      delivered_at INTEGER,owner_request_id TEXT,owner_questions TEXT,UNIQUE(origin_call_id));
     CREATE TABLE IF NOT EXISTS task_question_events(
       id INTEGER PRIMARY KEY AUTOINCREMENT,question_id INTEGER NOT NULL,event TEXT NOT NULL,
       version INTEGER NOT NULL,actor TEXT NOT NULL,details TEXT NOT NULL,created_at INTEGER DEFAULT(unixepoch()));
@@ -51,7 +81,9 @@ export class QuestionRouter{
       created_at INTEGER DEFAULT(unixepoch()));
     CREATE TABLE IF NOT EXISTS task_question_attention_members(
       question_id INTEGER PRIMARY KEY,run_id INTEGER NOT NULL,created_at INTEGER DEFAULT(unixepoch()));`);
-    if(!this.q('PRAGMA table_info(task_question_routes)').all().some(c=>c.name==='owner_request_id'))db.exec('ALTER TABLE task_question_routes ADD COLUMN owner_request_id TEXT');
+    const routeColumns=new Set(this.q('PRAGMA table_info(task_question_routes)').all().map(column=>column.name));
+    if(!routeColumns.has('owner_request_id'))db.exec('ALTER TABLE task_question_routes ADD COLUMN owner_request_id TEXT');
+    if(!routeColumns.has('owner_questions'))db.exec('ALTER TABLE task_question_routes ADD COLUMN owner_questions TEXT');
   }
   _clean(value){if(typeof value==='string')return this.sanitize(value);if(Array.isArray(value))return value.map(x=>this._clean(x));if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,this._clean(v)]));return value;}
   _atomic(fn){const key='question_'+(++this.serial);this.db.exec('SAVEPOINT '+key);try{const result=fn();this.db.exec('RELEASE '+key);return result;}catch(error){this.db.exec('ROLLBACK TO '+key);this.db.exec('RELEASE '+key);throw error;}}
@@ -59,7 +91,7 @@ export class QuestionRouter{
   _run(id){return positive(Number(id))?this.q('SELECT * FROM runs WHERE id=?').get(Number(id)):null;}
   _bot(run){return run?this.q('SELECT * FROM bots WHERE id=?').get(run.bot_id):null;}
   _policy(run){return run&&this._table('project_continuations')?this.q('SELECT * FROM project_continuations WHERE run_id=?').get(run.id):null;}
-  _row(id){return this.q('SELECT q.*,r.origin_call_id,r.origin_fingerprint,r.coordinator_run_id,r.project_key,r.audience,r.version,r.answer_actor,r.reason,r.hold_reason,r.delivered_at,r.owner_request_id FROM task_questions q LEFT JOIN task_question_routes r ON r.question_id=q.id WHERE q.id=?').get(Number(id));}
+  _row(id){return this.q('SELECT q.*,r.origin_call_id,r.origin_fingerprint,r.coordinator_run_id,r.project_key,r.audience,r.version,r.answer_actor,r.reason,r.hold_reason,r.delivered_at,r.owner_request_id,r.owner_questions FROM task_questions q LEFT JOIN task_question_routes r ON r.question_id=q.id WHERE q.id=?').get(Number(id));}
   _audit(row,event,actor,details={}){this.q('INSERT INTO task_question_events(question_id,event,version,actor,details) VALUES(?,?,?,?,?)').run(row.id,event,row.version||1,JSON.stringify(this._clean(actor)),JSON.stringify(this._clean(details)));}
   _publish(id){const view=this.get(id);try{this.emit('question.changed',view);}catch{/* durable state remains authoritative when a UI observer fails */}return view;}
   _hold(id,reason){
@@ -142,7 +174,7 @@ export class QuestionRouter{
   _outbox(row){
     const id='nimbus-question:'+row.id+':'+row.version;
     // No transcript, credentials, filesystem contents or provider context.
-    const payload={correlationId:id,questionId:row.id,version:row.version,questions:parse(row.questions),originRunId:row.run_id,coordinatorRunId:row.coordinator_run_id};
+    const payload={correlationId:id,questionId:row.id,version:row.version,questions:parse(row.owner_questions??row.questions),originRunId:row.run_id,coordinatorRunId:row.coordinator_run_id};
     this.q("INSERT OR IGNORE INTO task_question_outbox(correlation_id,question_id,question_version,intended_owner,state,payload) VALUES(?,?,?,?,'disabled',?)").run(id,row.id,row.version,this.humanOwner,JSON.stringify(payload));
     return id;
   }
@@ -159,6 +191,7 @@ export class QuestionRouter{
       // A child's hint cannot bypass its coordinator. Only the actual root
       // Orchestrator can request internal host recovery for its own question.
       const audience=rootQuestion?(destination||'human'):'coordinator',hold=!binding.authorized?'coordinator_ownership_requires_review':!coordinator?'host_rebind_required':null;
+      if(audience==='human')validateOwnerQuestions(items);
       const project=binding.projectKey;
       const id=Number(this.q('INSERT INTO task_questions(run_id,questions) VALUES(?,?)').run(runId,JSON.stringify(items)).lastInsertRowid);
       this.q('INSERT INTO task_question_routes(question_id,origin_call_id,origin_fingerprint,coordinator_run_id,project_key,audience,hold_reason,owner_request_id) VALUES(?,?,?,?,?,?,?,?)').run(id,callId,digest,coordinator?.id||null,project,audience,hold,binding.requestId);
@@ -176,7 +209,7 @@ export class QuestionRouter{
       else if(!holdReason&&row.audience==='coordinator'&&(!coordinator||!live.has(coordinator.status)||this._policy(coordinator)?.stopped||parse(coordinator.checkpoint,{})?.noProgress))holdReason='host_rebind_required';
     }
     const outbox=this.q('SELECT correlation_id,state FROM task_question_outbox WHERE question_id=? AND question_version=?').get(row.id,row.version||1);
-    const legacyActor=!row.origin_call_id&&row.status==='answered'?parse(this.q("SELECT actor FROM task_question_events WHERE question_id=? AND event='answered' ORDER BY id DESC LIMIT 1").get(row.id)?.actor):null,questions=parse(row.questions,[]);
+    const legacyActor=!row.origin_call_id&&row.status==='answered'?parse(this.q("SELECT actor FROM task_question_events WHERE question_id=? AND event='answered' ORDER BY id DESC LIMIT 1").get(row.id)?.actor):null,questions=parse(row.owner_questions??row.questions,[]);
     return{id:row.id,questionId:row.id,run_id:row.run_id,originRunId:row.run_id,originThread:origin?.thread||null,callId:row.origin_call_id||null,coordinatorRunId:row.coordinator_run_id||null,coordinatorBotId:coordinatorBot?.id||null,thread:coordinator?.thread||origin?.thread||null,projectKey:row.project_key||null,ownerRequestId:row.owner_request_id||null,questions:Array.isArray(questions)?questions:[],answers:parse(row.answers),status:row.status,audience:row.audience||'human',version:row.version||1,holdReason,answerActor:parse(row.answer_actor)||legacyActor,reason:row.reason||null,deliveredAt:row.delivered_at||null,correlationId:outbox?.correlation_id||null,transportStatus:outbox?outbox.state==='disabled'?'not_sent_disabled':outbox.state:null};
   }
   inbox(actor,{limit=20,includeAnswered=false}={}){
@@ -216,7 +249,19 @@ export class QuestionRouter{
           const updated=this._row(row.id);this._audit(updated,'escalated',identity,{reason:input.reason,destination:'coordinator',previousCoordinatorRunId:row.coordinator_run_id,coordinatorRunId:upstream.id});return this.get(row.id);
         }
         if(row.audience===destination)fail('Question already awaits this destination');
-        this.q("UPDATE task_question_routes SET audience=?,version=version+1,reason=?,hold_reason=NULL WHERE question_id=?").run(destination,this.sanitize(input.reason),row.id);
+        let ownerQuestions=null;
+        if(destination==='human'){
+          // Match the original answer positions without rewriting the worker's journal identity.
+          const original=parse(row.questions,[]);
+          if(input.ownerQuestions===undefined){
+            try{validateOwnerQuestions(validateQuestions(original));}catch(error){throw new Error(`Supply ownerQuestions to rewrite the worker's question before showing it to the owner. ${error.message}`);}
+          }else{
+            const rewritten=this._clean(validateQuestions(input.ownerQuestions));
+            if(rewritten.length!==original.length)throw new Error('Rephrase each original question in the same order');
+            ownerQuestions=JSON.stringify(validateOwnerQuestions(rewritten));
+          }
+        }
+        this.q("UPDATE task_question_routes SET audience=?,version=version+1,reason=?,hold_reason=NULL,owner_questions=? WHERE question_id=?").run(destination,this.sanitize(input.reason),ownerQuestions,row.id);
         const updated=this._row(row.id);if(destination==='human')this._outbox(updated);this._audit(updated,'escalated',identity,{reason:input.reason,destination});return this.get(row.id);
       });});return this._publish(result.id);
   }
