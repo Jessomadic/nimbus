@@ -22,6 +22,7 @@ import {LumosTopics} from './lumos-topics.js';
 import {cronMatches,isValidCron} from './cron.js';
 import {serviceManualRequested,MANUAL_ROUTE} from './lumos-manual.js';
 import {reviewedReadOnly} from './mcp-scope.js';
+import {isResumeRequest,candidateState,contextReply,heldNote,activeNote,noMatchNote,clarifyNote,pauseNotice,RESUME_MAX_AGE,RESUME_SCAN_DEPTH} from './lumos-continuity.js';
 
 export const LUMOS_SCHEMA=`CREATE TABLE IF NOT EXISTS lumos_inbox(guid TEXT PRIMARY KEY,received_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,run_id INTEGER,topic TEXT,error TEXT);
 CREATE TABLE IF NOT EXISTS lumos_delivery(run_id INTEGER PRIMARY KEY,guid TEXT NOT NULL,state TEXT NOT NULL,outcome TEXT,complete_state TEXT NOT NULL DEFAULT 'none',pause_noted INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at INTEGER NOT NULL);
@@ -183,6 +184,9 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       q("UPDATE lumos_inbox SET state='command' WHERE guid=?").run(row.guid);
       return note(row.guid,'cmd-'+row.guid,reply,'success');
     }
+    // A standalone "resume work" is decided here, before the topic classifier, so a
+    // classifier failure or a wrong guess cannot send it to an empty new topic.
+    if(!(data.attachments||[]).length&&isResumeRequest(text))return resumeRequest(row,payload,text);
     const files=await downloadAttachments(row.guid,data.attachments||[]);
     const {topic}=await topics.choose(text,{timeoutMs:l.topicTimeoutSeconds*1000});
     const context=files.length?'\n\nAttached files (use view_image for images, read_file or shell for other formats):\n'+files.map(f=>`- ${f.path||'(not downloaded: '+f.reason+')'} (${f.mime}, ${f.name})`).join('\n'):'';
@@ -195,11 +199,20 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     // are not in any run's history. The owner often replies to them (live 2026-11-26: a
     // follow-up question about the 18:30 scheduled check, and Lumos did not know what
     // it referred to). Offer the ones sent since their previous message.
+    const prompt=(text||'[The owner sent attachments without text.]')+context+sentSince(row)+recall;
+    startTopicRun(row,payload,text,files,topic,prompt);
+  }
+  function sentSince(row){
     const previous=q("SELECT MAX(received_at) t FROM lumos_inbox WHERE guid<>? AND received_at<=?").get(row.guid,row.received_at)?.t||0;
-    const own=q("SELECT text,updated_at FROM lumos_notes WHERE state='sent' AND id NOT LIKE 'cmd-%' AND updated_at>=? ORDER BY updated_at DESC LIMIT 3")
+    // Resume status replies are excluded as well: they quote an earlier request, and
+    // that text must never reach a later run as input.
+    const own=q("SELECT text,updated_at FROM lumos_notes WHERE state='sent' AND id NOT LIKE 'cmd-%' AND id NOT LIKE 'resume-%' AND updated_at>=? ORDER BY updated_at DESC LIMIT 3")
       .all(Math.max(previous,row.received_at-86400)).reverse();
-    const sentBlock=own.length?'\n\n<messages-you-sent>\nMessages you (Lumos) sent '+ownerName()+' outside this conversation since their previous message, such as scheduled checks and notices. They are NOT part of their message; it may be a reply to one of them.\n'+own.map(m=>`[sent ${new Date(m.updated_at*1000).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})}]\n`+String(m.text).slice(0,1500).replace(/<\/?messages-you-sent>/gi,'')).join('\n\n')+'\n</messages-you-sent>':'';
-    const prompt=(text||'[The owner sent attachments without text.]')+context+sentBlock+recall;
+    return own.length?'\n\n<messages-you-sent>\nMessages you (Lumos) sent '+ownerName()+' outside this conversation since their previous message, such as scheduled checks and notices. They are NOT part of their message; it may be a reply to one of them.\n'+own.map(m=>`[sent ${new Date(m.updated_at*1000).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})}]\n`+String(m.text).slice(0,1500).replace(/<\/?messages-you-sent>/gi,'')).join('\n\n')+'\n</messages-you-sent>':'';
+  }
+  // Creates the run for an owner request in its topic room (one transaction).
+  function startTopicRun(row,payload,text,files,topic,prompt){
+    const l=cfg();
     const runId=tx(()=>{
       let mapping=q('SELECT thread FROM ob_topic WHERE binding=? AND generation=? AND topic=?').get(BINDING,GENERATION,topic.id);
       if(!mapping){
@@ -222,6 +235,83 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     attachHostRun(runId,authority);
     bridge(`/api/v1/chat/${encodeURIComponent(route.chat)}/typing`,{method:'POST',body:{}}).catch(()=>{});
     enqueue(runId);
+    return runId;
+  }
+
+  // --- Resume requests -------------------------------------------------------
+  // Context only. A bare resume is answered directly in the same chat with an
+  // app-generated status note: it never starts a run, calls a tool (not even a
+  // read-only one), writes worker history, or changes, requeues or replays an
+  // earlier run, and the old prompt is never treated as authorization. Whatever
+  // the owner asks next is an ordinary new request.
+  const runHas=column=>q('PRAGMA table_info(runs)').all().some(c=>c.name===column);
+  function runCheckpoint(id){
+    if(!runHas('checkpoint'))return null;
+    try{return JSON.parse(q('SELECT checkpoint FROM runs WHERE id=?').get(id)?.checkpoint||'null');}catch{return null;}
+  }
+  // null means the actions cannot be read, which candidateState treats as held.
+  function runCalls(id){
+    try{return q('SELECT name,state FROM tool_calls WHERE run_id=?').all(id);}catch{return null;}
+  }
+  // Host-side facts that keep a run protected: an armed project continuation
+  // (Nimbus may continue it itself) or a denied approval. A missing table means none.
+  function runExtra(id){
+    let continuation=false,deniedApproval=false;
+    try{continuation=!!q('SELECT run_id FROM project_continuations WHERE run_id=? AND stopped=0').get(id);}catch{}
+    try{deniedApproval=!!q("SELECT id FROM approvals WHERE run_id=? AND status IN ('denied','rejected') LIMIT 1").get(id);}catch{}
+    return {continuation,deniedApproval};
+  }
+  // A topic room deleted in Nimbus keeps its ob_topic mapping; it is not offered.
+  function roomExists(thread){
+    const m=/^room:(\d+)$/.exec(String(thread));
+    if(!m)return true;
+    try{return !!q('SELECT id FROM rooms WHERE id=?').get(Number(m[1]));}catch{return false;}
+  }
+  // One candidate per topic: the newest unfinished owner request from this exact
+  // owner and chat, in a topic and room that still exist, received recently and
+  // not stopped by the owner.
+  function resumeCandidates(excludeGuid){
+    const l=cfg(),since=now()-RESUME_MAX_AGE,known=new Map(topics.topics().map(t=>[t.id,t])),byTopic=new Map();
+    for(const r of q("SELECT guid,received_at,payload,run_id,topic FROM lumos_inbox WHERE state='ingested' AND run_id IS NOT NULL AND topic IS NOT NULL AND guid<>? ORDER BY received_at DESC,guid DESC").all(excludeGuid)){
+      if(!byTopic.has(r.topic))byTopic.set(r.topic,[]);
+      byTopic.get(r.topic).push(r);
+    }
+    const out=[];
+    for(const [topicId,rows] of byTopic){
+      const topic=known.get(topicId),thread=q('SELECT thread FROM ob_topic WHERE binding=? AND generation=? AND topic=?').get(BINDING,GENERATION,topicId)?.thread;
+      if(!topic||!thread||!roomExists(thread))continue;
+      for(const r of rows.slice(0,RESUME_SCAN_DEPTH)){
+        if(r.received_at<since)break;
+        let p;try{p=JSON.parse(r.payload);}catch{break;}
+        // Another sender or chat ends the search for this topic: never borrow across identities.
+        if(p?.data?.sender!==route.owner||(p._lumos_event&&p._lumos_event.chat_guid!==route.chat))break;
+        const run=q('SELECT id,bot_id,thread,status,source,parent_run,last_error FROM runs WHERE id=?').get(r.run_id);
+        if(!run||run.bot_id!==l.botId||run.source!=='lumos'||run.parent_run||run.thread!==thread)break;
+        if(run.status==='stopped')break;
+        if(run.status==='done')continue;
+        const checkpoint=runCheckpoint(run.id),calls=runCalls(run.id),verdict=candidateState(run,checkpoint,calls,runExtra(run.id));
+        if(verdict.state!=='excluded')out.push({topic,thread,run,checkpoint,calls,verdict,row:r,payload:p});
+        break;
+      }
+    }
+    return out.sort((a,b)=>a.row.received_at-b.row.received_at||(a.row.guid<b.row.guid?-1:1));
+  }
+  async function resumeRequest(row){
+    const handled=reply=>{q("UPDATE lumos_inbox SET state='command' WHERE guid=?").run(row.guid);return note(row.guid,'resume-'+row.guid,reply,'success');};
+    const current=topics.current(),all=resumeCandidates(row.guid);
+    const pick=all.find(c=>c.topic.id===current)||(all.length===1?all[0]:null);
+    if(!pick){
+      if(!all.length)return handled(noMatchNote());
+      const listed=topics.topics().reverse().slice(0,8).map(t=>t.id);
+      return handled(clarifyNote(all.map(c=>({label:c.topic.label,state:c.verdict.state,number:listed.includes(c.topic.id)?listed.indexOf(c.topic.id)+1:null}))));
+    }
+    if(pick.verdict.state==='active')return handled(activeNote(pick.topic.label,pick.verdict.reason));
+    if(pick.verdict.state!=='recoverable')return handled(heldNote(pick.topic.label,pick.verdict.reason));
+    // The owner's next message in this chat belongs to the matched conversation.
+    topics.save(pick.topic);
+    const changedCount=pick.calls.filter(c=>c.state==='done'&&!isReadTool(c.name)).length;
+    return handled(contextReply({label:pick.topic.label,goal:pick.payload.data?.text,receivedAt:pick.row.received_at,
+      attachments:(pick.payload.data?.attachments||[]).length,status:pick.run.status,reason:pick.run.last_error,plan:pick.checkpoint?.plan,changedCount}));
   }
   async function chatCommand(name,arg){
     const l=cfg(),bot=q('SELECT model FROM bots WHERE id=?').get(l.botId);
@@ -333,7 +423,9 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       if(!run){finish(d.run_id,'completed','failure','Run disappeared');continue;}
       if(run.status==='paused'&&!d.pause_noted&&cfg().enabled){
         q('UPDATE lumos_delivery SET pause_noted=1 WHERE run_id=?').run(d.run_id);
-        await sendNote('pause-'+d.run_id,'I paused this request: '+String(run.last_error||'it needs attention').replace(/\s+/g,' ').slice(0,300)+' It will continue when that is resolved.');
+        // Say what will actually happen: a Lumos run continues by itself only when
+        // Nimbus owns its continuation; otherwise the owner is told how to resume.
+        await sendNote('pause-'+d.run_id,pauseNotice(run,runCheckpoint(d.run_id),runCalls(d.run_id),runExtra(d.run_id)));
         continue;
       }
       const outcome=TERMINAL[run.status];if(!outcome)continue;
