@@ -14,7 +14,13 @@ test('legacy checker question has an understandable summary with the complete or
   const html=renderQuestionCard({id:89,status:'pending',audience:'host',questions:[{question:original}]});
   assert.match(html,/Automatic recovery requested\. You do not need to answer/);assert.doesNotMatch(html,/Your input is needed|<details[^>]*\bopen\b/);
   assert.match(html,/<details class="question-details"><summary>Technical details<\/summary><p>The mandatory checker SHA/);
-  assert.match(html,/<details class="question-override"><summary>Answer yourself/);
+  // Internal recovery is resolved by Nimbus: no owner controls.
+  for(const card of [html,renderQuestionCard({id:89,status:'pending',audience:'host',hostRecovery:{runId:4321,status:'running'},questions:[{question:original}]})]){
+    assert.doesNotMatch(card,/Answer yourself|data-question-text-only|type="radio"|data-answer-question|<textarea/);
+    assert.match(card,/Nimbus is fixing an internal step/);
+  }
+  assert.match(renderQuestionCard({id:89,status:'pending',audience:'host',hostRecovery:{runId:4321,status:'running'},questions:[{question:original}]}),/Recovery task #4321 is working on it/);
+  assert.match(renderQuestionCard({id:89,status:'answered',audience:'host',answerActor:{kind:'runtime',source:'internal_recovery'},answers:['Done'],questions:[{question:original}]}),/Answered by Nimbus/);
 });
 
 test('real owner decisions retain choices and readable context; all supplied content is escaped',()=>{

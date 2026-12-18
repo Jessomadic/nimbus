@@ -10,6 +10,9 @@ const positive=value=>Number.isSafeInteger(value)&&value>0;
 function fail(message,code='question_conflict'){throw Object.assign(new Error(message),{code,statusCode:409});}
 
 const hasText=(value,limit)=>typeof value==='string'&&!!value.trim()&&value.length<=limit;
+// Internal (host) recovery never reaches the owner. A recovery task resolves it
+// with existing authority, or the runtime closes it with a stop-and-report answer.
+const hostRecoveryAskRefusal='Internal recovery tasks cannot ask the owner or request more recovery. If this needs authority beyond the current permissions, finish with a final reply that begins "BLOCKED:" and states exactly what is blocked and why.';
 
 function validateOptions(options){
   if(!Array.isArray(options)||options.length>3)throw new Error('Provide up to 3 answer options per question');
@@ -80,10 +83,14 @@ export class QuestionRouter{
       original_coordinator_run_id INTEGER,bot_id INTEGER NOT NULL,status TEXT NOT NULL,
       created_at INTEGER DEFAULT(unixepoch()));
     CREATE TABLE IF NOT EXISTS task_question_attention_members(
-      question_id INTEGER PRIMARY KEY,run_id INTEGER NOT NULL,created_at INTEGER DEFAULT(unixepoch()));`);
+      question_id INTEGER PRIMARY KEY,run_id INTEGER NOT NULL,created_at INTEGER DEFAULT(unixepoch()));
+    CREATE TABLE IF NOT EXISTS task_question_host_recovery(
+      question_id INTEGER PRIMARY KEY,run_id INTEGER UNIQUE,bot_id INTEGER,status TEXT NOT NULL,
+      deadline INTEGER NOT NULL,outcome TEXT,created_at INTEGER DEFAULT(unixepoch()),ended_at INTEGER,question_version INTEGER);`);
     const routeColumns=new Set(this.q('PRAGMA table_info(task_question_routes)').all().map(column=>column.name));
     if(!routeColumns.has('owner_request_id'))db.exec('ALTER TABLE task_question_routes ADD COLUMN owner_request_id TEXT');
     if(!routeColumns.has('owner_questions'))db.exec('ALTER TABLE task_question_routes ADD COLUMN owner_questions TEXT');
+    if(!this.q('PRAGMA table_info(task_question_host_recovery)').all().some(column=>column.name==='question_version'))db.exec('ALTER TABLE task_question_host_recovery ADD COLUMN question_version INTEGER');
   }
   _clean(value){if(typeof value==='string')return this.sanitize(value);if(Array.isArray(value))return value.map(x=>this._clean(x));if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,this._clean(v)]));return value;}
   _atomic(fn){const key='question_'+(++this.serial);this.db.exec('SAVEPOINT '+key);try{const result=fn();this.db.exec('RELEASE '+key);return result;}catch(error){this.db.exec('ROLLBACK TO '+key);this.db.exec('RELEASE '+key);throw error;}}
@@ -111,6 +118,9 @@ export class QuestionRouter{
     while(source){
       if(seen.has(source.id)||seen.size>=64)fail('Question attention ancestry requires reconciliation','question_owner_unsafe');seen.add(source.id);
       const attention=this.attentionForRun(source.id);if(!attention){const upstream=this._coordinator(source);return upstream?.id===source.id?null:upstream;}
+      // Attention for a task that never had a coordinator (for example a
+      // top-level Builder task) is itself the top: it reaches the owner directly.
+      if(attention.original_coordinator_run_id==null)return null;
       source=this._run(attention.original_coordinator_run_id);if(!source)fail('Original coordinator is missing','question_owner_unsafe');
       const unsafe=this._unsafe(source);if(unsafe&&unsafe!=='run_unavailable')fail('Original coordinator authority requires reconciliation: '+unsafe,'question_owner_unsafe');
     }
@@ -182,6 +192,7 @@ export class QuestionRouter{
     const items=this._clean(validateQuestions(questions));if(!positive(runId)||typeof callId!=='string'||!callId||callId.length>200)throw new Error('Question origin identity required');
     if(destination!==undefined&&!['host','human'].includes(destination))throw new Error('Choose human or host recovery');
     const digest=fingerprint({runId,questions:items,...(destination?{destination}:{})});
+    if(this.isHostRecoveryRun(runId))fail(hostRecoveryAskRefusal,'host_recovery_scope');
     const result=this._atomic(()=>{
       const existing=this.q('SELECT question_id,origin_fingerprint FROM task_question_routes WHERE origin_call_id=?').get(callId);
       if(existing){if(existing.origin_fingerprint!==digest)fail('Question call identity changed');return this.get(existing.question_id);}
@@ -210,7 +221,7 @@ export class QuestionRouter{
     }
     const outbox=this.q('SELECT correlation_id,state FROM task_question_outbox WHERE question_id=? AND question_version=?').get(row.id,row.version||1);
     const legacyActor=!row.origin_call_id&&row.status==='answered'?parse(this.q("SELECT actor FROM task_question_events WHERE question_id=? AND event='answered' ORDER BY id DESC LIMIT 1").get(row.id)?.actor):null,questions=parse(row.owner_questions??row.questions,[]);
-    return{id:row.id,questionId:row.id,run_id:row.run_id,originRunId:row.run_id,originThread:origin?.thread||null,callId:row.origin_call_id||null,coordinatorRunId:row.coordinator_run_id||null,coordinatorBotId:coordinatorBot?.id||null,thread:coordinator?.thread||origin?.thread||null,projectKey:row.project_key||null,ownerRequestId:row.owner_request_id||null,questions:Array.isArray(questions)?questions:[],answers:parse(row.answers),status:row.status,audience:row.audience||'human',version:row.version||1,holdReason,answerActor:parse(row.answer_actor)||legacyActor,reason:row.reason||null,deliveredAt:row.delivered_at||null,correlationId:outbox?.correlation_id||null,transportStatus:outbox?outbox.state==='disabled'?'not_sent_disabled':outbox.state:null};
+    return{id:row.id,questionId:row.id,run_id:row.run_id,originRunId:row.run_id,originThread:origin?.thread||null,callId:row.origin_call_id||null,coordinatorRunId:row.coordinator_run_id||null,coordinatorBotId:coordinatorBot?.id||null,thread:coordinator?.thread||origin?.thread||null,projectKey:row.project_key||null,ownerRequestId:row.owner_request_id||null,questions:Array.isArray(questions)?questions:[],answers:parse(row.answers),status:row.status,audience:row.audience||'human',version:row.version||1,holdReason,hostRecovery:this.hostRecoveryFor(row.id),answerActor:parse(row.answer_actor)||legacyActor,reason:row.reason||null,deliveredAt:row.delivered_at||null,correlationId:outbox?.correlation_id||null,transportStatus:outbox?outbox.state==='disabled'?'not_sent_disabled':outbox.state:null};
   }
   inbox(actor,{limit=20,includeAnswered=false}={}){
     const identity=this._actor(actor,null,{readOnly:true});limit=Math.max(1,Math.min(100,Math.trunc(Number(limit)||20)));
@@ -236,6 +247,7 @@ export class QuestionRouter{
     const result=this._atomic(()=>{const row=this._row(input.questionId),identity=this._actor(actor,null);if(!row)fail('Unknown question');
       return this._command(input.idempotencyKey,row.id,{action:'escalate',identity,...input},()=>{
         this._actor(actor,row);
+        if(this.isHostRecoveryRun(row.coordinator_run_id))fail(hostRecoveryAskRefusal,'host_recovery_scope');
         this._expected(row,input.expectedVersion);if(!['coordinator','host'].includes(row.audience))fail('Question already awaits the human');this._originSafe(row);
         if(typeof input.reason!=='string'||!input.reason.trim()||input.reason.length>4000)throw new Error('Explain the genuinely unresolved human input');
         const destination=input.destination??'human';
@@ -333,6 +345,103 @@ export class QuestionRouter{
       changed.push(this._publish(row.id));
     }
     }return changed;
+  }
+  // ---- Internal (host) recovery: resolved by Nimbus, never by the owner ----
+  hostRecoveryFor(questionId){const row=this.q('SELECT run_id,status,outcome,deadline FROM task_question_host_recovery WHERE question_id=?').get(Number(questionId));return row?{runId:row.run_id||null,status:row.status,outcome:row.outcome||null,deadline:row.deadline}:null;}
+  isHostRecoveryRun(runId){return positive(Number(runId))&&!!this.q('SELECT 1 FROM task_question_host_recovery WHERE run_id=?').get(Number(runId));}
+  pendingHost(){return this.q("SELECT q.id FROM task_questions q JOIN task_question_routes r ON r.question_id=q.id WHERE q.status='pending' AND r.audience='host' ORDER BY q.id").all().map(x=>x.id);}
+  openHostRecoveries(){return this.q("SELECT h.question_id,h.run_id,h.status,h.deadline,h.question_version,h.deadline<=unixepoch() AS expired FROM task_question_host_recovery h WHERE h.status IN ('waiting','running') ORDER BY h.question_id").all().map(x=>({...x,expired:!!x.expired}));}
+  // Each bot runs one task at a time, and the waiting task holds its own bot. A
+  // recovery task therefore needs another Orchestrator profile with nothing active.
+  _recoveryBot(row){
+    const busy=new Set(this.q("SELECT DISTINCT bot_id FROM runs WHERE status IN ('queued','routing','running','waiting_local','waiting_cloud','waiting_approval','waiting_input')").all().map(x=>x.bot_id));
+    const origin=this._run(row.run_id),preferred=[this._run(row.coordinator_run_id),this._coordinator(origin)].map(run=>this._bot(run)?.id).filter(Boolean);
+    const candidates=this.q("SELECT * FROM bots WHERE template='orchestrator' ORDER BY id").all().filter(bot=>bot.id!==origin?.bot_id)
+      .sort((a,b)=>(preferred.includes(a.id)?0:1)-(preferred.includes(b.id)?0:1)||a.id-b.id);
+    return{bot:candidates.find(bot=>!busy.has(bot.id))||null,any:candidates.length>0};
+  }
+  // Runtime-only. Inserts one queued recovery run per host question through the
+  // caller's synchronous callback; the caller enqueues after this commits.
+  beginHostRecovery(questionId,{create,deadlineSeconds=1800}={}){
+    const result=this._atomic(()=>{
+      const row=this._row(questionId);
+      if(!row||row.status!=='pending'||row.audience!=='host')return{questionId:Number(questionId),status:'not_needed',enqueue:false};
+      let prior=this.q('SELECT * FROM task_question_host_recovery WHERE question_id=?').get(row.id);
+      // A question that came back to internal recovery after an earlier attempt
+      // closed (for example a coordinator escalated it again) gets a new attempt.
+      if(prior&&!['waiting','running'].includes(prior.status)){this.q('DELETE FROM task_question_host_recovery WHERE question_id=?').run(row.id);prior=null;}
+      if(prior&&prior.status!=='waiting')return{questionId:row.id,runId:prior.run_id,status:'existing',enqueue:!!prior.run_id&&this._run(prior.run_id)?.status==='queued'};
+      if(prior&&this.q('SELECT deadline<=unixepoch() AS expired FROM task_question_host_recovery WHERE question_id=?').get(row.id).expired)return{questionId:row.id,status:'waiting',enqueue:false,reason:'time_limit_reached'};
+      try{this._originSafe(row);}catch(error){return{questionId:row.id,status:'origin_unavailable',enqueue:false,reason:error.message};}
+      // A task that is not running or waiting (interrupted, paused, queued) gains nothing
+      // from a recovery task now; it gets the closing answer when it resumes.
+      if(!['running','routing','waiting_input'].includes(this._run(row.run_id)?.status))return{questionId:row.id,status:'origin_not_waiting',enqueue:false};
+      if(typeof create!=='function')fail('Internal recovery insertion callback unavailable');
+      if(!positive(deadlineSeconds))throw new Error('Internal recovery needs a positive time limit');
+      const {bot,any}=this._recoveryBot(row);
+      if(!any)return{questionId:row.id,status:'unavailable',enqueue:false,reason:'No other Orchestrator profile can run internal recovery'};
+      if(!bot){
+        if(!prior){this.q("INSERT INTO task_question_host_recovery(question_id,status,deadline,question_version) VALUES(?,'waiting',unixepoch()+?,?)").run(row.id,Math.trunc(deadlineSeconds),row.version||1);this._audit(row,'host_recovery_waiting',{kind:'runtime'},{reason:'recovery_bot_busy'});}
+        return{questionId:row.id,status:'waiting',enqueue:false,reason:'recovery_bot_busy',changed:!prior};
+      }
+      const highWater=this.q('SELECT COALESCE(max(id),0) AS id FROM runs').get().id;
+      const runId=Number(create({botId:bot.id,questionId:row.id,originRunId:row.run_id,question:this.get(row.id)}));
+      const run=this._run(runId);
+      if(!positive(runId)||runId<=highWater||!run||run.bot_id!==bot.id||run.parent_run||run.status!=='queued')fail('Internal recovery insertion did not create the expected queued run');
+      if(prior)this.q("UPDATE task_question_host_recovery SET run_id=?,bot_id=?,status='running',deadline=unixepoch()+?,question_version=? WHERE question_id=?").run(runId,bot.id,Math.trunc(deadlineSeconds),row.version||1,row.id);
+      else this.q("INSERT INTO task_question_host_recovery(question_id,run_id,bot_id,status,deadline,question_version) VALUES(?,?,?,'running',unixepoch()+?,?)").run(row.id,runId,bot.id,Math.trunc(deadlineSeconds),row.version||1);
+      this._audit(row,'host_recovery_started',{kind:'runtime'},{recoveryRunId:runId,botId:bot.id,deadlineSeconds:Math.trunc(deadlineSeconds)});
+      return{questionId:row.id,runId,status:'queued',enqueue:true};
+    });
+    if(result.status==='queued'||result.changed)this._publish(result.questionId);return result;
+  }
+  // Owner-authenticated repair for a question that a coordinator sent to internal
+  // recovery only because its owner escalation failed. It becomes an owner question.
+  returnToOwner(id,host,reason){
+    const identity=this._host(host);
+    if(typeof reason!=='string'||!reason.trim()||reason.length>2000)throw new Error('Explain why this question belongs to the owner');
+    const result=this._atomic(()=>{
+      const row=this._row(id);if(!row)fail('Unknown question');this._expected(row,host.expectedVersion);
+      if(row.audience!=='host')fail('Only an internal recovery question can be returned to the owner','question_scope_denied');
+      const escalated=this.q("SELECT details FROM task_question_events WHERE question_id=? AND event='escalated' ORDER BY id DESC LIMIT 1").get(row.id);
+      if(parse(escalated?.details,{})?.destination!=='host')fail('Only a question escalated to internal recovery can be returned to the owner','question_scope_denied');
+      if(this.hostRecoveryFor(row.id))fail('Internal recovery already started for this question','question_conflict');
+      this._originSafe(row);
+      validateOwnerQuestions(validateQuestions(parse(row.owner_questions??row.questions,[])));
+      this.q("UPDATE task_question_routes SET audience='human',version=version+1,reason=?,hold_reason=NULL WHERE question_id=?").run(this.sanitize(reason),row.id);
+      const updated=this._row(row.id);this._outbox(updated);this._audit(updated,'returned_to_owner',identity,{reason});return this.get(row.id);
+    });return this._publish(result.id);
+  }
+  // Runtime-only. Answers a pending host question with the recovery result or the
+  // standard stop-and-report answer. Grants nothing; an unsafe origin expires instead.
+  resolveHostRecovery(questionId,{text,outcome,recoveryRunId=null,expectedVersion}){
+    if(typeof text!=='string'||!text.trim()||text.length>16000)throw new Error('Internal recovery answer must be nonempty text');
+    if(typeof outcome!=='string'||!/^[a-z_]{1,40}$/.test(outcome))throw new Error('Internal recovery outcome required');
+    const result=this._atomic(()=>{
+      const row=this._row(questionId);if(!row)return null;
+      const prior=this.q('SELECT status,question_version FROM task_question_host_recovery WHERE question_id=?').get(row.id);
+      const close=status=>prior?this.q('UPDATE task_question_host_recovery SET status=?,outcome=?,ended_at=unixepoch() WHERE question_id=?').run(status,outcome,row.id)
+        :this.q('INSERT INTO task_question_host_recovery(question_id,run_id,bot_id,status,deadline,outcome,ended_at) VALUES(?,NULL,NULL,?,unixepoch(),?,unixepoch())').run(row.id,status,outcome);
+      // A result for an earlier version of the question is never applied to a later one.
+      const stale=expectedVersion!==undefined&&expectedVersion!==(row.version||1);
+      if(row.status!=='pending'||row.audience!=='host'||stale){if(['waiting','running'].includes(prior?.status)){this.q("UPDATE task_question_host_recovery SET status='superseded',outcome=?,ended_at=unixepoch() WHERE question_id=?").run(outcome,row.id);}return{id:row.id,changed:false};}
+      let unsafe=null;try{this._originSafe(row);}catch(error){unsafe=error.message;}
+      if(unsafe){
+        this.q("UPDATE task_questions SET status='expired' WHERE id=? AND status='pending'").run(row.id);
+        this.q('UPDATE task_question_routes SET version=version+1,reason=?,hold_reason=NULL WHERE question_id=?').run(this.sanitize('Internal recovery closed: '+unsafe),row.id);
+        this.q("UPDATE task_question_outbox SET state='cancelled' WHERE question_id=?").run(row.id);
+        close('expired');this._audit(this._row(row.id),'host_recovery_expired',{kind:'runtime',recoveryRunId},{outcome,reason:unsafe});
+        return{id:row.id,changed:true};
+      }
+      const answers=this._clean(parse(row.questions,[]).map(()=>text));
+      this.q("UPDATE task_questions SET answers=?,status='answered' WHERE id=? AND status='pending'").run(JSON.stringify(answers),row.id);
+      this.q("UPDATE task_question_outbox SET state='resolved' WHERE question_id=? AND state!='cancelled'").run(row.id);
+      const identity={kind:'runtime',source:'internal_recovery',recoveryRunId};
+      this.q('UPDATE task_question_routes SET version=version+1,answer_actor=?,reason=?,hold_reason=NULL WHERE question_id=?').run(JSON.stringify(identity),this.sanitize('Internal recovery: '+outcome),row.id);
+      close(outcome);this._audit(this._row(row.id),'answered',identity,{answers,outcome});
+      return{id:row.id,changed:true};
+    });
+    if(!result)return null;return result.changed?this._publish(result.id):this.get(result.id);
   }
   attentionForRun(runId){const row=this.q('SELECT * FROM task_question_attention WHERE run_id=?').get(Number(runId));return row?{...row,questionIds:[row.question_id,...this.q('SELECT question_id FROM task_question_attention_members WHERE run_id=? ORDER BY question_id').all(Number(runId)).map(x=>x.question_id)]}:null;}
   // Runtime-only insertion callback. Commit route/run ownership before caller

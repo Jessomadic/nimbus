@@ -47,8 +47,8 @@ export function renderQuestionCard(question,{messageId,draft,sending=false}={}){
   const q=question||{},pending=q.status==='pending',interactive=q.interactive!==false;
   const human=pending&&(q.audience||'human')==='human'&&interactive;
   const host=pending&&q.audience==='host';
-  const actor=q.answerActor?.kind==='coordinator'?'Orchestrator':q.answerActor?.kind==='human'?(q.answerActor.principal==='local-admin'?'local administrator':q.answerActor.principal||'owner'):'the recorded respondent';
-  const title=q.status==='answered'?'Answered by '+actor:host?'Nimbus needs an internal repair':human?'Your input is needed':pending?q.holdReason?'Waiting for coordinator attention':q.audience==='human'?'Waiting for your answer in the Orchestrator chat':'The Orchestrator is reviewing this question':'Question closed';
+  const actor=q.answerActor?.kind==='runtime'?'Nimbus':q.answerActor?.kind==='coordinator'?'Orchestrator':q.answerActor?.kind==='human'?(q.answerActor.principal==='local-admin'?'local administrator':q.answerActor.principal||'owner'):'the recorded respondent';
+  const title=q.status==='answered'?'Answered by '+actor:host?'Nimbus is fixing an internal step':human?'Your input is needed':pending?q.holdReason?'Waiting for coordinator attention':q.audience==='human'?'Waiting for your answer in the Orchestrator chat':'The Orchestrator is reviewing this question':'Question closed';
   const items=Array.isArray(q.questions)?q.questions:[];
   const key=`question-${Number(messageId??q.questionId??q.id)}-${Number(q.version||1)}`;
   const itemViews=items.map((item,index)=>{
@@ -68,8 +68,9 @@ export function renderQuestionCard(question,{messageId,draft,sending=false}={}){
   const summaries=itemViews.map(item=>`<section class="question-item">${item.summary}${item.details}${item.answer}</section>`).join('');
   const form=content=>`<form class="question-form" data-question-form${sending?' aria-busy="true"':''}>${content}<p class="question-error" data-question-error role="status"></p><button class="btn primary" type="submit" data-answer-question${sending?' disabled':''}>${items.length>1?'Send answers':'Send answer'}</button></form>`;
   const humanForm=human&&items.length?form(itemViews.map(item=>`<section class="question-item">${item.summary}${item.choices}${item.details}</section>`).join('')):'';
-  const override=pending&&!human&&interactive&&items.length&&['coordinator','host'].includes(q.audience)?'<details class="question-override"><summary>Answer yourself</summary><p class="muted">Optional. Nimbus can continue resolving this without your answer.</p>'+form(itemViews.map(item=>item.choices).join(''))+'</details>':'';
+  // Internal recovery is Nimbus's to resolve: the owner gets status, never controls.
+  const override=pending&&!human&&interactive&&items.length&&q.audience==='coordinator'?'<details class="question-override"><summary>Answer yourself</summary><p class="muted">Optional. Nimbus can continue resolving this without your answer.</p>'+form(itemViews.map(item=>item.choices).join(''))+'</details>':'';
   const provenance=q.originRunId?`<p>Question from task #${Number(q.originRunId)}${q.coordinatorRunId?` · Coordinated by task #${Number(q.coordinatorRunId)}`:''}</p>`:'';
   const coordination=q.reason||provenance?`<details class="question-details question-coordination"><summary>Coordination details</summary>${provenance}${q.reason?`<p>${escape(q.reason)}</p>`:''}</details>`:'';
-  return `<div class="approval${pending?'':' decided'} question-card" data-question-id="${Number(q.questionId||q.id)}" data-question-version="${Number(q.version||1)}"><b class="question-status">${escape(title)}</b>${host?'<p class="question-autonomy">Automatic recovery requested. You do not need to answer.</p>':''}${humanForm||summaries}${override}${coordination}</div>`;
+  return `<div class="approval${pending?'':' decided'} question-card" data-question-id="${Number(q.questionId||q.id)}" data-question-version="${Number(q.version||1)}"><b class="question-status">${escape(title)}</b>${host?`<p class="question-autonomy">Automatic recovery requested. You do not need to answer.${q.hostRecovery?.runId?` Recovery task #${Number(q.hostRecovery.runId)} is working on it.`:''} If it can’t be resolved, the waiting task stops and reports why.</p>`:''}${humanForm||summaries}${override}${coordination}</div>`;
 }

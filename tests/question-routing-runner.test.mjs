@@ -43,11 +43,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  else if(m.method==='thread/start'){record({kind:'tools',tools:m.params.dynamicTools[0].tools.map(t=>t.name)});result={thread:{id:'fixture',ephemeral:true}};}
  else if(m.method==='turn/start'){
    scenario=JSON.parse(fs.readFileSync('scenario.json','utf8'));mode=scenario.mode;turn=fs.existsSync('turn.txt')?Number(fs.readFileSync('turn.txt'))+1:1;fs.writeFileSync('turn.txt',String(turn));const input=m.params.input[0].text;if(input.includes('Nimbus host question-attention assignment')&&mode!=='sequence_attention')mode='attention';record({kind:'turn',input,turn});send({id:m.id,result:{turn:{id:'fixture'}}});
+   if(input.includes('Nimbus internal recovery assignment')){const rm=(input.match(/RECOVERY_MODE_(\w+)/)||[])[1]||'';
+     if(rm.startsWith('gate')){const gate=require('node:path').join(${JSON.stringify(root)},rm);const wait=()=>fs.existsSync(gate)?finish('RECOVERED: released by '+rm):setTimeout(wait,20);wait();return;}
+     if(rm==='delegate'){invoke('ask_worker',{to:'1',task:'Provision the release environment.'});return;}
+     finish(rm==='blocked'?'BLOCKED: applying the release needs the owner.':'RECOVERED: saved assignment verified; continue the original task.');return;}
    if(input.includes('QUEUED_SECOND')){invoke('write_file',{path:'queued-proof.txt',content:'Queued task preserved'});return;}
    if(mode==='coordinator'&&turn===1||mode==='architect'){if(scenario.targetRun)invoke('worker_result',{runId:scenario.targetRun});else invoke('ask_worker',{executionScope:scenario.completionDescriptor?'execution':'conversation',...(scenario.completionDescriptor?{completionDescriptor:scenario.completionDescriptor}:{}),to:String(scenario.target),task:'Continue authorized isolated implementation and ask about the registry only if needed.'});return;}
    if(mode==='sequence_attention'){invoke('question_inbox',{});return;}
    if(mode==='coordinator'||mode==='attention'||mode==='escalator'){if(input.includes('Nimbus question state changed'))finish('HUMAN_ANSWER_COLLECTED');else invoke('question_inbox',{});return;}
-   if(mode==='host_recovery'){invoke('request_user_input',{destination:'host',questions:[{title:'Restore migration control',question:'Confirm the saved host assignment.'}]});return;}
+   if(mode==='host_recovery'){invoke('request_user_input',{destination:'host',questions:[{title:'Restore migration control',question:'Confirm the saved host assignment.'+(scenario.recovery?' RECOVERY_MODE_'+scenario.recovery:'')}]});return;}
    if(mode==='builder'||mode==='early_builder'){const retained=input.includes('This question is resolved.');if(retained){invoke('write_file',{path:'continued-proof.txt',content:'Retained answer used without replay'});}else{invoke('request_user_input',{questions:[{question:'Which authenticated adapter should the isolated implementation use?',options:['Existing adapter','Isolated registry']}]});if(mode==='early_builder')setTimeout(()=>finish('Still awaiting the adapter selection'),40);}return;}
    if(mode==='busy'){setTimeout(()=>finish('UNRELATED_COORDINATOR_FINISHED'),300);return;}
    finish('Unchanged final without answering');return;
@@ -74,19 +78,21 @@ function pendingFixture(ownerId,builderId,questions=[{question:'Choose the imple
  const view=questionRouter.create({runId:origin,callId,questions});return{origin,callId,view};
 }
 
-test('root host recovery stays off the human inbox, releases capacity, and continues the same task after host repair',async()=>{
+test('root host recovery stays off the human inbox, releases capacity, and continues the same task after internal recovery',async()=>{
  const owner=worker('Host recovery Orchestrator','host_recovery',{coordinator:true,tools:['request_user_input','write_file']});
+ worker('Recovery Orchestrator','busy',{coordinator:true});
  const leader=runBot({botId:owner,thread:'bot:'+owner,prompt:'Continue after internal host repair.',source:'api'});
- const ticket=await until(()=>questionRouter.pendingForRun(leader)[0],'root host question absent');
+ const ticket=questionRouter.get((await until(()=>q('SELECT id FROM task_questions WHERE run_id=?').get(leader),'root host question absent')).id);
  assert.equal(ticket.audience,'host');assert.equal(ticket.correlationId,null);assert.equal(questionRouter.listHuman().some(x=>x.id===ticket.id),false);
  const other=worker('Independent migration Builder','builder');
  const parallel=runBot({botId:other,thread:'bot:'+other,prompt:'QUEUED_SECOND independent authorized work',source:'api'});
- await done(parallel);assert.equal(questionRouter.get(ticket.id).status,'pending');assert.equal(taskResult(leader).status,'waiting_input');
- questionRouter.answerHuman(ticket.id,['Verified assignment restored.'],{authenticated:true,principal:'local-admin',expectedVersion:ticket.version});
+ await done(parallel);
  assert.equal((await done(leader)).reply,'ACTUAL_WORK_CONTINUED');
+ const recovery=questionRouter.get(ticket.id).hostRecovery;assert.ok(recovery.runId);assert.notEqual(q('SELECT bot_id FROM runs WHERE id=?').get(recovery.runId).bot_id,owner);
  const journal=calls(leader);assert.equal(journal.filter(x=>x.name==='request_user_input').length,1);assert.equal(journal.filter(x=>x.name==='write_file').length,1);
  assert.equal(JSON.parse(journal.find(x=>x.name==='request_user_input').args).destination,'host');
- assert.equal(JSON.parse(fs.readFileSync(path.join(botDir(owner),'continued-proof.txt'),'utf8')).actor.principal,'local-admin');
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(botDir(owner),'continued-proof.txt'),'utf8')).actor,{kind:'runtime',source:'internal_recovery',recoveryRunId:recovery.runId});
+ assert.equal(questionRouter.listHuman().length,0);
 });
 
 test('actual cloud runner routes Builder→Architect→Orchestrator, rejects premature final, continues same Builder and preserves its queue with one slot',async()=>{
@@ -275,3 +281,63 @@ test('same-scope orphan questions join existing attention while it awaits a huma
 });
 
 test.after(async()=>{await drainRuntime();db.close();process.chdir(before.cwd);if(before.data===undefined)delete process.env.NIMBUS_DATA;else process.env.NIMBUS_DATA=before.data;if(before.config===undefined)delete process.env.NIMBUS_CONFIG;else process.env.NIMBUS_CONFIG=before.config;console.log('Question runner evidence: '+root);});
+
+test('internal recovery is resolved by a recovery task and the same task continues without the owner',async()=>{
+ const owner=worker('Self-recovering Orchestrator','host_recovery',{coordinator:true,tools:['request_user_input','write_file']});
+ const leader=runBot({botId:owner,thread:'bot:'+owner,prompt:'Continue after internal host repair.',source:'api'});
+ const ticket=await until(()=>questionRouter.pendingForRun(leader)[0],'host question absent');
+ assert.equal(ticket.audience,'host');assert.equal(questionRouter.listHuman().some(x=>x.id===ticket.id),false);
+ const recovery=await until(()=>questionRouter.get(ticket.id).hostRecovery?.runId,'no recovery task started');
+ assert.match(q('SELECT prompt FROM runs WHERE id=?').get(recovery).prompt,/Nimbus internal recovery assignment for question #\d+ from task #\d+/);
+ assert.equal(q('SELECT parent_run FROM runs WHERE id=?').get(recovery).parent_run,null);
+ assert.equal((await done(leader)).reply,'ACTUAL_WORK_CONTINUED');
+ const answered=questionRouter.get(ticket.id);
+ assert.deepEqual(answered.answerActor,{kind:'runtime',source:'internal_recovery',recoveryRunId:recovery});
+ assert.match(answered.answers[0],/^Internal recovery task #\d+ result \(no new permission or authority was granted\):\nRECOVERED: saved assignment verified/);
+ assert.equal(answered.hostRecovery.status,'resolved');
+ assert.equal(calls(leader).filter(x=>x.name==='request_user_input').length,1);
+ assert.equal(q("SELECT count(*) n FROM task_question_events WHERE question_id=? AND event='host_recovery_started'").get(ticket.id).n,1);
+});
+
+test('a blocked recovery tells the waiting task to stop and report',async()=>{
+ for(const recoveryMode of ['blocked']){
+  const owner=worker('Blocked recovery '+recoveryMode,'host_recovery',{coordinator:true,tools:['request_user_input','write_file']});
+  fs.writeFileSync(path.join(botDir(owner),'scenario.json'),JSON.stringify({mode:'host_recovery',recovery:recoveryMode}));
+  const leader=runBot({botId:owner,thread:'bot:'+owner,prompt:'Continue after internal host repair.',source:'api'});
+  const ticket=await until(()=>questionRouter.pendingForRun(leader)[0],'host question absent');
+  const recovery=await until(()=>questionRouter.get(ticket.id).hostRecovery?.runId,'no recovery task started');
+  await done(leader);
+  const answered=questionRouter.get(ticket.id);assert.equal(answered.status,'answered');assert.equal(answered.answerActor.kind,'runtime');
+  if(recoveryMode==='blocked'){assert.equal(answered.hostRecovery.outcome,'blocked');assert.match(answered.answers[0],/BLOCKED: applying the release needs the owner\.[\s\S]*stop and report in your result/);}
+  else{
+   assert.equal(q('SELECT count(*) n FROM task_questions WHERE run_id=?').get(recovery).n,0,'the recovery task created no question');
+   assert.match(taskResult(recovery).reply,/TOOL_ERROR: .*Internal recovery tasks cannot ask the owner/);
+  }
+  assert.equal(questionRouter.listHuman().length,0);
+ }
+});
+
+test('a recovery task has only inspection tools and cannot delegate',async()=>{
+ const owner=worker('Delegating recovery','host_recovery',{coordinator:true,tools:['request_user_input','write_file']});
+ fs.writeFileSync(path.join(botDir(owner),'scenario.json'),JSON.stringify({mode:'host_recovery',recovery:'delegate'}));
+ const leader=runBot({botId:owner,thread:'bot:'+owner,prompt:'Continue after internal host repair.',source:'api'});
+ const ticketId=(await until(()=>q('SELECT id FROM task_questions WHERE run_id=?').get(leader),'host question absent')).id;
+ await done(leader);
+ const view=questionRouter.get(ticketId),recovery=view.hostRecovery.runId;
+ assert.equal(q('SELECT count(*) n FROM runs WHERE parent_run=?').get(recovery).n,0,'no worker was delegated');
+ assert.match(view.answers[0],/TOOL_ERROR/);assert.equal(view.answerActor.kind,'runtime');
+ assert.equal(questionRouter.listHuman().length,0);
+ assert.equal(q("SELECT count(*) n FROM approvals WHERE run_id=?").get(recovery).n,0);
+});
+
+test('stopping the waiting task stops its recovery task',async()=>{
+ const owner=worker('Stopped origin','host_recovery',{coordinator:true,tools:['request_user_input','write_file']});
+ fs.writeFileSync(path.join(botDir(owner),'scenario.json'),JSON.stringify({mode:'host_recovery',recovery:'gatestop'}));
+ const leader=runBot({botId:owner,thread:'bot:'+owner,prompt:'Continue after internal host repair.',source:'api'});
+ const ticket=await until(()=>{const id=q('SELECT id FROM task_questions WHERE run_id=?').get(leader)?.id;const v=id&&questionRouter.get(id);return v?.hostRecovery?.runId&&v;},'recovery never started');
+ stopRun(leader);
+ await until(()=>q('SELECT status FROM runs WHERE id=?').get(ticket.hostRecovery.runId).status==='stopped','recovery task not stopped');
+ await until(()=>questionRouter.get(ticket.id).hostRecovery.status==='superseded','recovery not superseded');
+ assert.equal(questionRouter.get(ticket.id).status,'expired');assert.equal(questionRouter.get(ticket.id).answers,null);
+ fs.writeFileSync(path.join(root,'gatestop'),'open');
+});
