@@ -104,11 +104,65 @@ function recordQuestionAttentionError(questionId,error){
 export function reconcileQuestionAttention(){
   questionRouter.reconcile();
   for(const row of q("SELECT id FROM task_questions WHERE status='pending'").all())try{ensureQuestionAttention(row.id);}catch(error){recordQuestionAttentionError(row.id,error);}
+  reconcileHostRecovery();
+}
+// Internal (host) recovery is resolved by Nimbus, never by the owner: a recovery
+// task gets one attempt within this limit, then the runtime answers on its own.
+export const HOST_RECOVERY_SECONDS=30*60;
+export const HOST_RECOVERY_TOOLS=new Set(['team_status','task_history','tool_request_status','capabilities','update_plan','shared_note']);
+export const HOST_RECOVERY_CLOSED='Nimbus could not resolve this internal recovery step automatically. No permission, approval or new authority was granted. Do not retry the blocked step. Continue only work that does not depend on it; otherwise stop and report in your result what was blocked and why.';
+const HOST_RECOVERY_BLOCKED='This cannot be resolved within the current permissions, and nothing was granted. Do not retry the blocked step. Continue only work that does not depend on it; otherwise stop and report in your result what was blocked and why.';
+function hostRecoveryPrompt({questionId,originRunId,question}){
+  const items=(question?.questions||[]).map(({question:text,title,context,details})=>({question:text,title,context,details}));
+  return 'Nimbus internal recovery assignment for question #'+questionId+' from task #'+originRunId+'. That task is waiting and asked for internal (host) recovery:\n'+JSON.stringify(items)+
+    (question?.reason?'\nReason given: '+question.reason:'')+
+    '\nInvestigate it with the inspection tools available to you (team status, task history, tool request status, capabilities) and the evidence in the question. You cannot delegate, run commands, change files, start lifecycle work or ask anyone: this assignment only investigates and answers. Never ask the owner. Do not claim that anything was granted, applied or changed.'+
+    '\nYour final reply is delivered as the answer to the waiting task, so state concretely what you verified and what that task can do next with its own existing permissions. If resolving it needs anything beyond them (for example applying a release, new permissions, provisioning an environment, or an action only the owner can take), begin your final reply with "BLOCKED:" and state exactly what is blocked and why.';
+}
+export function reconcileHostRecovery(){
+  if(shuttingDown)return;
+  for(const id of questionRouter.pendingHost()){
+    try{
+      const result=questionRouter.beginHostRecovery(id,{deadlineSeconds:HOST_RECOVERY_SECONDS,create:binding=>insertQueuedRun(db,{botId:binding.botId,thread:'bot:'+binding.botId,prompt:hostRecoveryPrompt(binding),source:'api',parentRun:null,originRequestId:'internal-recovery:'+binding.questionId},redact)});
+      if(result.enqueue)enqueueCommittedRun(result.runId);
+      else if(['origin_unavailable','origin_not_waiting','unavailable'].includes(result.status))questionRouter.resolveHostRecovery(id,{text:HOST_RECOVERY_CLOSED,outcome:result.status==='unavailable'?'recovery_unavailable':result.status});
+    }catch(error){
+      event(questionRouter.get(id)?.originRunId||null,'question.internal_recovery_unavailable',{questionId:id,error:redact(error.message)});
+      try{questionRouter.resolveHostRecovery(id,{text:HOST_RECOVERY_CLOSED,outcome:'recovery_unavailable'});}catch(closeError){recordQuestionAttentionError(id,closeError);}
+    }
+  }
+  const liveRun=status=>!['done','error','stopped','needs_review'].includes(status);
+  for(const open of questionRouter.openHostRecoveries()){
+    try{
+      const run=open.run_id?q('SELECT status FROM runs WHERE id=?').get(open.run_id):null;
+      const view=questionRouter.get(open.question_id),expectedVersion=open.question_version??undefined;
+      // The question closed another way (stopped, set aside, answered, moved): stop the attempt.
+      if(!view||view.status!=='pending'||view.audience!=='host'||expectedVersion!==undefined&&expectedVersion!==view.version){
+        if(run&&liveRun(run.status))stopRun(open.run_id);
+        questionRouter.resolveHostRecovery(open.question_id,{text:HOST_RECOVERY_CLOSED,outcome:'superseded',recoveryRunId:open.run_id,expectedVersion:-1});continue;
+      }
+      // Still waiting for a free Orchestrator profile: only the time limit closes it.
+      if(open.status==='waiting'){if(open.expired)questionRouter.resolveHostRecovery(open.question_id,{text:HOST_RECOVERY_CLOSED,outcome:'timed_out',expectedVersion});continue;}
+      if(run?.status==='done'){
+        const reply=String(q("SELECT body FROM messages WHERE run_id=? AND kind IN ('text','quiet') ORDER BY id DESC LIMIT 1").get(open.run_id)?.body||'').trim();
+        const blocked=/^BLOCKED:/i.test(reply);
+        const text=!reply?HOST_RECOVERY_CLOSED:('Internal recovery task #'+open.run_id+' result (no new permission or authority was granted):\n'+reply.slice(0,14000)+(blocked?'\n'+HOST_RECOVERY_BLOCKED:''));
+        questionRouter.resolveHostRecovery(open.question_id,{text,outcome:!reply?'no_result':blocked?'blocked':'resolved',recoveryRunId:open.run_id,expectedVersion});
+      }else if(!run||['error','stopped','needs_review','interrupted','paused'].includes(run.status)||open.expired){
+        // An interrupted (restart) or paused attempt is not resumed: the waiting task gets an answer now.
+        if(run&&liveRun(run.status))stopRun(open.run_id);
+        questionRouter.resolveHostRecovery(open.question_id,{text:HOST_RECOVERY_CLOSED,outcome:open.expired?'timed_out':'recovery_failed',recoveryRunId:open.run_id,expectedVersion});
+      }
+    }catch(error){recordQuestionAttentionError(open.question_id,error);}
+  }
 }
 export const questionRouter=new QuestionRouter({db,resolveCoordinator:resolveQuestionCoordinator,emit:(name,view)=>{
   projectQuestion(view);broadcast(name,view);
   if(view.status==='pending'&&view.audience==='coordinator'&&!questionAttentionPending.has(view.id)){
     questionAttentionPending.add(view.id);queueMicrotask(()=>{try{ensureQuestionAttention(view.id);}catch(error){recordQuestionAttentionError(view.id,error);}finally{questionAttentionPending.delete(view.id);}});
+  }
+  if(view.status==='pending'&&view.audience==='host'&&!view.hostRecovery&&!questionAttentionPending.has(view.id)){
+    questionAttentionPending.add(view.id);queueMicrotask(()=>{try{reconcileHostRecovery();}catch(error){recordQuestionAttentionError(view.id,error);}finally{questionAttentionPending.delete(view.id);}});
   }
 }});
 setQuestionRouter(questionRouter);
@@ -580,6 +634,9 @@ async function execute(runId,prompt) {
     }
     const attention=questionRouter.attentionForRun?.(runId);
     if(attention){const names=new Set(['question_inbox','answer_worker_question','escalate_worker_question','team_status','task_history','shared_note']);available={...available,tools:available.tools.filter(tool=>names.has(tool.function.name)),bindings:new Map()};}
+    // Internal recovery tasks investigate and answer; they cannot delegate, ask,
+    // request lifecycle work or use any tool that can raise an owner approval.
+    else if(questionRouter.isHostRecoveryRun(runId)){available={...available,tools:available.tools.filter(tool=>HOST_RECOVERY_TOOLS.has(tool.function.name)),bindings:new Map()};}
     const allowed=new Set(available.tools.map(t=>t.function.name));
     const currentExecutionPreflight=()=>executionPreflight(available.tools,config().workers.permissionMode);
     const continueIncompleteStage=()=>{

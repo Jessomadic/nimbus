@@ -15,8 +15,9 @@ function writeJSON(file, value) {
 }
 
 export class Maintenance {
-  constructor({ root, dataDir, requestRestart } = {}) {
+  constructor({ root, dataDir, requestRestart, validationIdleMs = 5 * 60 * 1000 } = {}) {
     this.root = path.resolve(root); this.data = path.resolve(dataDir);
+    this.validationIdleMs = validationIdleMs;
     this.dir = path.join(this.data, 'updates'); this.requestRestart = requestRestart;
     this.busy = false;
   }
@@ -104,7 +105,9 @@ export class Maintenance {
       // Node propagates this internal flag and otherwise hides child failures.
       const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
       const output = await capture(process.execPath, ['--no-warnings', '--test', '--test-reporter=tap', '--test-concurrency=1', ...tests],
-        { cwd: this.root, timeout: 600000, signal, env, diagnosticTail:true });
+        // No overall limit: the suite keeps growing. It is stopped only when it
+        // stops producing output (a stall), or when the caller cancels it.
+        { cwd: this.root, timeout: null, idleTimeout: this.validationIdleMs, signal, env, diagnosticTail:true });
       receipt.checks.push({ name: 'Nimbus tests', pass: true, output: output.slice(-12000), ...keepOutput(output) });
       signal?.throwIfAborted();
       if (this.inventory().hash !== source.hash) throw new Error('Source changed during validation; validate again');

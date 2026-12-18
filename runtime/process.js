@@ -12,10 +12,13 @@ export function launch(command,args=[],options={}){
  }
  return spawn(command,args,{windowsHide:true,...options});
 }
-export async function capture(command,args=[],{timeout=15000,signal,input,closeGraceMs=2000,diagnosticTail=false,resultEvidence=false,...options}={}){
+// timeout: overall limit in ms; null or Infinity means none.
+// idleTimeout: stop only after this long with no stdout/stderr output, so a
+// long command that keeps making progress is never cut off.
+export async function capture(command,args=[],{timeout=15000,idleTimeout=null,signal,input,closeGraceMs=2000,diagnosticTail=false,resultEvidence=false,...options}={}){
  signal?.throwIfAborted();
  const facts={schema:'nimbus.process-evidence.v1',pid:null,startedAt:new Date().toISOString(),closedAt:null,exitCode:null,signal:null,timedOut:false,aborted:false,killRequested:false,killExitCode:null,killSignal:null,killError:null,descendantsTerminated:null};
- const prefixDecoders={out:new StringDecoder('utf8'),err:new StringDecoder('utf8')},prefixBytes={out:0,err:0};const seen={out:0,err:0};let out='',err='',child,timer,grace;
+ const prefixDecoders={out:new StringDecoder('utf8'),err:new StringDecoder('utf8')},prefixBytes={out:0,err:0};const seen={out:0,err:0};let out='',err='',child,timer,idleTimer,grace;
  const successLimit=2000000,successDecoder=new StringDecoder('utf8');let successOut='';
  const tails=diagnosticTail===true?Object.fromEntries(['out','err'].map(kind=>[kind,{text:'',clipped:false,decoder:new StringDecoder('utf8')}])):null;
  // A raw rolling suffix cannot reconstruct a multiline secret after its header
@@ -33,7 +36,7 @@ export async function capture(command,args=[],{timeout=15000,signal,input,closeG
  };
  return await new Promise((resolve,reject)=>{
  let settled=false;
- const done=(error)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(grace);signal?.removeEventListener('abort',abort);
+ const done=(error)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(idleTimer);clearTimeout(grace);signal?.removeEventListener('abort',abort);
  if(error){const e=failureEvidence();
  // Only already-redacted, bounded complete diagnostic lines may appear in the
  // compatibility error label. Raw capture buffers remain outside the message.
@@ -47,8 +50,9 @@ export async function capture(command,args=[],{timeout=15000,signal,input,closeG
  }else child.kill();}catch(e){facts.killError=e.code||'kill error';}
  grace=setTimeout(()=>{child.stdout?.destroy();child.stderr?.destroy();child.unref();done('Process timed out or cancelled; close unknown');},closeGraceMs);};
  const abort=()=>{facts.aborted=true;stop();};
+ const armIdle=()=>{if(idleTimeout==null||!Number.isFinite(idleTimeout)||settled||facts.killRequested)return;clearTimeout(idleTimer);idleTimer=setTimeout(()=>{facts.timedOut=true;facts.stalled=true;stop();},idleTimeout);};
  try{child=launch(command,args,{stdio:['pipe','pipe','pipe'],...options});facts.pid=child.pid??null;}catch(e){done('Process spawn failed');return;}
- const collect=(kind,c)=>{if(kind==='out'&&seen.out<successLimit)successOut+=successDecoder.write(c.subarray(0,Math.max(0,successLimit-seen.out)));seen[kind]+=c.length;const cap=limits[kind==='out'?'stdout':'stderr']+4096;
+ const collect=(kind,c)=>{armIdle();if(kind==='out'&&seen.out<successLimit)successOut+=successDecoder.write(c.subarray(0,Math.max(0,successLimit-seen.out)));seen[kind]+=c.length;const cap=limits[kind==='out'?'stdout':'stderr']+4096;
  if(tails){const tail=tails[kind],text=tail.decoder.write(c),probe=secretProbe[kind]+text;
  if(/-----BEGIN(?:\s|$)/i.test(probe))suppress();
  secretProbe[kind]=probe.slice(-10);
@@ -58,9 +62,10 @@ export async function capture(command,args=[],{timeout=15000,signal,input,closeG
  child.stdout.on('data',c=>collect('out',c));child.stderr.on('data',c=>collect('err',c));
  child.on('error',()=>done('Process spawn failed'));
  child.on('close',(code,s)=>{facts.closedAt=new Date().toISOString();facts.exitCode=code;facts.signal=s;
- done(facts.timedOut?'Process timed out':facts.aborted?'Process cancelled':code!==0?'Process failed ('+code+')':null);});
+ done(facts.stalled?'Process stalled (no output for '+idleTimeout/1000+'s)':facts.timedOut?'Process timed out':facts.aborted?'Process cancelled':code!==0?'Process failed ('+code+')':null);});
  child.stdin.on('error',()=>{});child.stdin.end(input);
- timer=setTimeout(()=>{facts.timedOut=true;stop();},timeout);
+ if(timeout!=null&&Number.isFinite(timeout))timer=setTimeout(()=>{facts.timedOut=true;stop();},timeout);
+ armIdle();
  signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
  });
 }
