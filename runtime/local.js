@@ -83,6 +83,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     requireEnabled();
     // No time limit: a long prompt on a partly offloaded model can take many minutes.
     // Stopping the task (signal) cancels it.
+    const started = Date.now();
     const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal });
     if (!response.ok) throw localError('local_http', `request failed (${response.status}): ${(await response.text()).slice(0, 600)}`);
     let data;
@@ -91,7 +92,11 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     if (!message) throw localError('local_empty', 'the local model returned no assistant message');
     if (data.choices[0].finish_reason === 'length') throw localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained');
     lastFailure = null;
-    return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens };
+    // Output tokens per second for this step, timed here: Unsloth's reply has no timings.
+    // With the prompt mostly cached, almost all of the time is generation.
+    const seconds = (Date.now() - started) / 1000, output = data.usage?.completion_tokens;
+    const tokensPerSecond = Number.isFinite(output) && output > 0 && seconds > 0 ? Math.round(output / seconds * 10) / 10 : undefined;
+    return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, tokensPerSecond };
     }
   }, session);
 }

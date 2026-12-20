@@ -874,6 +874,7 @@ function traceStats(t) {
   if(t.model) bits.push(`<span>${esc(t.model)}</span>`);
   if (t.tokens && typeof t.tokens==='object') bits.push(`<span title="Tokens read / written this run. Cached input was served from the model's prompt cache instead of being processed again.">${fmtTok(t.tokens.in)} in${t.tokens.cached?` (${fmtTok(t.tokens.cached)} cached)`:''} · ${fmtTok(t.tokens.out)} out</span>`);
   else if(typeof t.tokens==='number')bits.push(`<span>${fmtTok(t.tokens)} tokens</span>`);
+  if (t.tokens && Number.isFinite(t.tokens.tps)) bits.push(`<span title="Output tokens per second in the latest local model step">${t.tokens.tps} tok/s</span>`);
   if (t.context && t.contextWindow) {
     const win = t.contextWindow, pc = Math.min(100, Math.round((t.context / win) * 100));
     bits.push(`<span class="ctx ${pc >= 80 ? 'hot' : pc >= 60 ? 'warm' : ''}" title="Context in use: ${t.context.toLocaleString()} of ${win.toLocaleString()} tokens. Near full, start a New chat (memory is kept).">ctx ${pc}%</span>`);

@@ -764,7 +764,7 @@ async function execute(runId,prompt) {
             const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight()},...input],{tools:available.tools,signal,c,session:'run:'+runId});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
-            recordUsage(runId,r.usage,body);body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
+            recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
             body.model=r.model;
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];

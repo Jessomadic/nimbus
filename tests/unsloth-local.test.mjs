@@ -194,6 +194,11 @@ test('without a recommendation the server default sampling is used, and structur
   await localChat(user,{c:cfg(f.port),guard:noGuard,jsonSchema:{type:'object',properties:{},additionalProperties:false}});
   assert.equal(f.s.lastChat.temperature,0.2);
 });
+test('a local step reports its output tokens per second',async t=>{
+  const f=await fake({loaded:['m/one'],ctx:131072,chatDelay:200});t.after(f.close);
+  const r=await localChat(user,{c:cfg(f.port),guard:noGuard});
+  assert.ok(Number.isFinite(r.tokensPerSecond)&&r.tokensPerSecond>0&&r.tokensPerSecond<20,'1 token in about 0.2 s: '+r.tokensPerSecond);
+});
 test('availability is cached for about 15 seconds',async t=>{
   const f=await fake();const c=cfg(f.port);
   assert.equal((await localAvailability(c,{fresh:true})).available,true);
