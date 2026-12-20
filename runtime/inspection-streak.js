@@ -74,3 +74,20 @@ export function resultHint(name, result) {
   if (name !== 'shell' || !result || result.exitCode !== 0 || result.output || result.stderr) return null;
   return { note: 'The command printed nothing. If you were reading part of a file, you are past its end.' };
 }
+
+// The same failure again and again although the model changes things in between: its
+// changes are not reaching the failure. Usually the model is filtering the output down to
+// a line that does not say what failed (task 2761: 20 patches, one assertion line).
+// A notice every 4 identical failed outcomes; never a pause, since hard bugs take tries.
+const OUTCOMES = new Set(['exec_command', 'write_stdin', 'run_checks', 'shell']);
+const SAME_FAILURE_EVERY = 4;
+export function observeSameOutcome(state, name, args, result) {
+  if (!OUTCOMES.has(name) || !result || !Number.isInteger(result.exitCode) || result.status === 'running') return { notice: '' };
+  const failedRun = result.exitCode !== 0 || result.pass === false || result.timedOut === true;
+  if (!failedRun) { if (name === 'run_checks') delete state.sameFailure; return { notice: '' }; }
+  const fingerprint = createHash('sha256').update(JSON.stringify([result.exitCode, String(result.output ?? '').trim().slice(-4000), String(result.stderr ?? '').trim().slice(-2000), result.pass ?? null])).digest('hex');
+  const count = state.sameFailure?.fingerprint === fingerprint ? state.sameFailure.count + 1 : 1;
+  state.sameFailure = { fingerprint, count };
+  if (count % SAME_FAILURE_EVERY) return { notice: '' };
+  return { notice: `Your last ${count} failed commands ended with exactly the same output even though you changed things in between, so your changes are not reaching the failure. Run the failing command once and read its complete output (do not filter it with Select-String, findstr or similar), find the exact failing test and line, and change your approach, or report what is blocking you.` };
+}

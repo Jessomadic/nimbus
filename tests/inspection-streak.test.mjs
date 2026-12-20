@@ -98,3 +98,23 @@ test('a shell command that printed nothing says so, so the model can tell it is 
   assert.equal(resultHint('shell',{exitCode:1,output:'',stderr:''}),null);
   assert.equal(resultHint('read_file',empty),null);
 });
+
+// Task 2761 patched and reran a failing test 20 times, filtering the output down to one
+// assertion line, so the outcome never changed and it never saw which test failed.
+import {observeSameOutcome} from '../runtime/inspection-streak.js';
+const failed=(id,output='  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:\n')=>({id,pid:1,status:'failed',exitCode:1,output});
+test('the same failure after changes gets a notice every 4 failed runs, never a pause',()=>{
+  const state={};let notes=[];
+  for(let i=0;i<12;i++){observeSameOutcome(state,'apply_patch',{edits:[i]},{files:[{sha256:'h'+i}]});observeSameOutcome(state,'exec_command',{command:'Get-Content x'},{id:'r'+i,status:'done',exitCode:0,output:'line'});notes.push(observeSameOutcome(state,'write_stdin',{sessionId:'s'+i},failed('s'+i)).notice);}
+  assert.deepEqual(notes.map(n=>!!n),[false,false,false,true,false,false,false,true,false,false,false,true]);
+  assert.match(notes[3],/last 4 failed commands ended with exactly the same output/);assert.match(notes[3],/do not filter/);
+  assert.equal(state.noProgress,undefined);
+});
+test('a different failure, or a passing check, restarts the count',()=>{
+  const state={};
+  for(let i=0;i<3;i++)observeSameOutcome(state,'exec_command',{},failed('a'+i));
+  observeSameOutcome(state,'exec_command',{},failed('b','not ok 3 - something else'));
+  for(let i=0;i<3;i++)assert.equal(observeSameOutcome(state,'exec_command',{},failed('c'+i)).notice,'');
+  observeSameOutcome(state,'run_checks',{},{pass:true,exitCode:0,command:{executable:'node'}});
+  for(let i=0;i<3;i++)assert.equal(observeSameOutcome(state,'exec_command',{},failed('d'+i)).notice,'');
+});
