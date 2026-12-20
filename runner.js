@@ -61,6 +61,7 @@ import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
+import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff} from './runtime/delegation-rules.js';
 import {observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 
 export const botStatus = new Map();
@@ -687,6 +688,8 @@ async function execute(runId,prompt) {
       state.messages.push({role:'assistant',content:null,tool_calls:[{id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});save();
       let result=await journalTool({id:callId,runId,name,args,signal,execute:async()=>{
         if(conversationOnly){const scopeError=conversationToolError(name,args);if(scopeError)return scopeError;}
+        {const pinned=pinnedByActiveTask(q,runId,writeTargets(name,args,{botDir:path.join(DATA_DIR,'bots',String(bot.id)),sharedRoot:path.join(DATA_DIR,'shared')}));
+         if(pinned)return{error:`${pinned.path} is pinned by running task #${pinned.run}: its check verifies this exact file, so changing it now would make that check fail. Wait for task #${pinned.run} to finish, or write somewhere else.`,code:'pinned_by_running_task',notExecuted:true};}
         if(!allowed.has(name))return{error:`Tool not enabled for this worker: ${name}`,gapType:coreTools.some(tool=>tool.function.name===name)?'permission_denied':'not_advertised',nextStep:bot.template==='orchestrator'?'Use team_status and delegate the investigation or execution to a capable specialist with ask_worker.':'Inspect tool_catalog and capabilities. Existing disabled tools need an assignment/permission change; request_tool is for a genuinely absent implementation.'};
         if(attention&&name==='shared_note'&&args.content!==undefined)return{error:'A question-attention task may only read retained project notes; no project or source write authority was granted.',denied:true};
         if(attention&&name==='task_history'&&args.action!==undefined)return{error:'Question attention only supports read-only task history arguments.',denied:true};
@@ -720,7 +723,11 @@ async function execute(runId,prompt) {
           },
           askWorker:async request=>askFromWorker(bot,run,request),workerResult:async id=>{
             const owned=q('SELECT id,parent_run,status FROM runs WHERE id=?').get(Number(id));
-            if(!owned||owned.parent_run!==runId)throw new Error('Only collect tasks delegated by this run');
+            const delegator=owned?.parent_run!=null?q('SELECT id,bot_id,status FROM runs WHERE id=?').get(owned.parent_run):null;
+            const how=collectable({child:owned,parent:delegator,runId,botId:bot.id});
+            if(!how)throw new Error('Only collect tasks delegated by this run, or finished tasks delegated by an earlier, ended task of this same worker');
+            // Finished work an earlier task of this worker delegated before it ended.
+            if(how==='orphan')return{...taskResult(id),collectedFrom:delegator.id,note:`Delegated by this worker's earlier task #${delegator.id}, which ended before collecting it.`};
             const drop=release;release=null;drop?.();markTraceWaiting(runId,'worker_result',true,'delegated');setStatus(bot.id,'waiting','Waiting for delegated work');
             try{
               const until=Date.now()+60000;
@@ -781,6 +788,7 @@ async function execute(runId,prompt) {
         } else {
           for(;;){
           takeContext();
+          {const off=providerOff(tier,config());if(off)throw Object.assign(new Error(off+'; this task stays paused instead of using it. Checkpoint retained.'),{pause:true,code:'provider_disabled'});}
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
           const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:state.messages,tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
@@ -895,6 +903,8 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   const matches=q('SELECT id,name,tools FROM bots').all().filter(b=>String(b.id)===String(to).replace(/^#/,'')||b.name.toLowerCase()===String(to).toLowerCase());
   if(matches.length!==1)throw new Error('Choose a worker by its exact name or ID');
   const target=matches[0];const completionOwnedRoot=path.join(DATA_DIR,'bots',String(target.id),'artifacts');
+  // One project per task (owner's rule): delegation stays in the project the task already works in.
+  {const conflict=projectConflict(q,run.id,target.id);if(conflict)return{status:'setup_hold',hold:true,knownNonexecution:true,code:'project_scope',target:{id:target.id,name:target.name},error:`${target.name} belongs to the ${conflict.targetProject} project, but this task's work is already in the ${conflict.project} project. Choose a worker in ${conflict.project} or one with no project. No child was created.`};}
   if(executionScope==='execution'){
     let enabled;
     try{const names=JSON.parse(target.tools||'[]');if(!Array.isArray(names)||names.some(name=>typeof name!=='string'))throw new Error('Invalid tool list');enabled=new Set(names);}
