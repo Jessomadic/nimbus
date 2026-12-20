@@ -3,7 +3,7 @@ import { createRuntimeUI } from './runtime.js';
 import {renderQuestionCard} from './question-card.js';
 import {installDownloads} from './downloads.js';
 installDownloads({report:message=>toast(message)});
-import {traceWaitingLabel} from './trace-state.js';
+import {chatProgress} from './chat-progress.js';
 import {createTraceWorkerLabels} from './trace-workers.js';
 import {describeTraceStep,traceToolName,traceTechnicalDetails} from './trace-activity.js';
 import {followThreadBottom} from './thread-scroll.js';
@@ -538,7 +538,7 @@ function renderMain() {
     </header>
     <div class="thread" id="thread"><div class="thread-inner">${renderMessages()}</div></div>
     <div class="composer">
-      <div class="composer-context"><label>Send as <select id="message-mode" aria-label="Message mode"><option value="context">Add context</option><option value="task">New task</option></select></label><span id="context-hint">While a task runs, context joins it at the next model step.</span></div>
+      <div class="composer-context"><label>Send as <select id="message-mode" aria-label="Message mode"><option value="context">Add context</option><option value="task">New task</option></select></label><button type="button" data-latest hidden>↓ Latest</button><span id="context-hint">While a task runs, context joins it at the next model step.</span></div>
       <div class="attach-list" id="attach-list"></div>
       <form id="composer">
         <button type="button" class="plus" data-act="attach" aria-label="Attach files">${ICON.clip}</button>
@@ -552,7 +552,9 @@ function renderMain() {
   attachAutocorrect($('#msg'));
   if (isRecording() || browserStop) micState('recording'); // re-render during dictation
   const th = $('#thread');
-  threadScroll = followThreadBottom(th);
+  const latest = $('[data-latest]');
+  threadScroll = followThreadBottom(th, following => { latest.hidden = following; });
+  latest.addEventListener('click', () => threadScroll.bottom());
   threadScroll.bottom();
   const ta = $('#msg');
   const draft = sessionDraft.get(threadKey());
@@ -568,6 +570,29 @@ function renderMain() {
 }
 const sessionDraft = new Map();
 const sessionModes = new Map(), sessionFiles = new Map(), sessionSendErrors = new Map();
+// A crash can leave a saved progress message running after its worker goes
+// idle. Confirm the outcome without rewriting history or delaying chat load.
+function checkIdleProgress(messages) {
+  const lookups = new Map();
+  for (const m of messages) {
+    if (m.kind !== 'trace' || !m.run_id || bot(m.author)?.status?.state !== 'idle') continue;
+    const trace = JSON.parse(m.body);
+    if (trace.status !== 'running') continue;
+    if (!lookups.has(m.run_id)) lookups.set(m.run_id, api('/api/runs/' + m.run_id));
+    lookups.get(m.run_id).then(run => {
+      if (!run.ended_at || !['done','stopped','interrupted','error','paused','needs_review'].includes(run.status)) return;
+      const i = S.messages.indexOf(m);
+      if (i === -1 || m.thread !== threadKey()) return; // Replaced by a live update or a different chat.
+      trace.status = run.status;
+      trace.ended = run.ended_at * 1000;
+      const updated = S.messages[i] = {...m, body:JSON.stringify(trace)};
+      const el = document.querySelector(`[data-mid="${m.id}"]`);
+      if (el) el.outerHTML = renderMessage(updated,S.messages[i-1]);
+      if (threadScroll?.following) threadScroll.bottom();
+    }).catch(() => {}); // A missing record is not evidence that work ended.
+  }
+}
+
 let threadLoadSeq = 0;
 async function refreshThreadMessages(key) {
   const seq = ++threadLoadSeq;
@@ -588,6 +613,7 @@ async function refreshThreadMessages(key) {
     if (followLatest) threadScroll.bottom();
     else th.scrollTop = previousTop;
   }
+  checkIdleProgress(S.messages);
   // A load answered before the live stream opened can miss what was posted in between.
   // Only within one server run: after a restart the next hello decides.
   if (S.helloSeq && S.threadSeq && S.helloSeq.split(':')[0] === S.threadSeq.split(':')[0] && missedEvents(S.threadSeq, S.helloSeq)) refreshThreadMessages(key).catch(e => toast(e.message));
@@ -856,14 +882,7 @@ function renderMessage(m, prev) {
     <div class="msg-actions"><button data-copy="${m.id}">Copy</button>${m.kind === 'error' ? '<button data-continue="1">Try again</button>' : `<button data-speak="${m.id}">▶ Read aloud</button><button data-continue="1">Continue</button>`}</div></div>`;
 }
 
-// While a bot works, the label cycles through cloud-themed phrases. The phrase is picked from the
-// elapsed time, so re-renders never make it jump, and every live trace stays in step.
-const WORK_PHRASES = ['Thinking', 'Gathering clouds', 'Connecting the dots', 'Drifting through ideas', 'Brewing a plan',
-  'Reading the sky', 'Condensing thoughts', 'Tinkering', 'Chasing a hunch', 'Weaving it together', 'Polishing', 'Almost there, probably'];
-const PHRASE_MS = 3500;
-// Clamped at 0: the server's clock can be ahead of this device's, which made the index negative ("undefined").
 const elapsedMs = (started) => Math.max(0, Date.now() - (Number(started) || Date.now()));
-const workPhrase = (started) => WORK_PHRASES[Math.floor(elapsedMs(started) / PHRASE_MS) % WORK_PHRASES.length];
 const fmtDur = (secs) => (secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s` : `${secs}s`);
 const LOADER = '<span class="loader" aria-hidden="true"><i></i><i></i><i></i></span>';
 
@@ -903,37 +922,98 @@ const traceWorkerLabel=createTraceWorkerLabels({
       const message=S.messages.find(message=>String(message.id)===span.dataset.traceWorker);
       if(!message)continue;
       const step=JSON.parse(message.body).steps[Number(span.dataset.traceStep)];
-      if(step)span.textContent=' (worker: '+traceWorkerLabel(step,message)+')';
+      if(step)span.textContent=traceWorkerLabel(step,message);
     }
   }
 });
+const tracePages = new Map(); // End of the page being read, or null to follow the latest steps.
+const pageSize = 12;
+const openTraceCalls = new Set();
+
+function renderTraceDetails(m, t) {
+  const mark = {done:'✓', waiting:'⏸', error:'✗', rejected:'✗', stopped:'■', skipped:'–'};
+  const total = t.steps.length;
+  const end = Math.min(tracePages.get(m.id) ?? total, total);
+  const start = Math.max(0, end - pageSize);
+  const pager = total > pageSize ? `<div class="trace-pages">
+    <button data-trace-page="${start}" ${start ? '' : 'disabled'}>Earlier</button>
+    <span>${start + 1}–${end} of ${total}</span>
+    <button data-trace-page="${end + pageSize}" ${end === total ? 'disabled' : ''}>Newer</button>
+  </div>` : '';
+  const rows = t.steps.slice(start,end).map((s,offset) => {
+    const index = start + offset;
+    const worker = ['ask_worker','worker_result'].includes(traceToolName(s))
+      ? ` <span class="trace-worker" data-trace-worker="${m.id}" data-trace-step="${index}">${esc(traceWorkerLabel(s,m))}</span>` : '';
+    const text = esc(describeTraceStep(s)) + worker;
+    const key = m.id + ':' + (s.id ?? index);
+    return `<div class="step"><span class="mark ${esc(s.state)}" aria-label="${esc(s.state)}">${Object.hasOwn(mark,s.state) ? mark[s.state] : ''}</span>${traceToolName(s)
+      ? `<details class="trace-call" data-trace-call="${esc(key)}" ${openTraceCalls.has(key)?'open':''}><summary title="Show tool details">${text}</summary><pre aria-label="Tool details">${esc(traceTechnicalDetails(s))}</pre></details>`
+      : `<span>${text}</span>`}</div>`;
+  }).join('');
+  const plan = t.plan?.steps?.length ? `<div class="task-plan"><b>Full plan</b>${t.plan.explanation ? `<p>${esc(t.plan.explanation)}</p>` : ''}
+    <ol>${t.plan.steps.map(s => `<li>${s.status==='completed'?'✓ ':s.status==='in_progress'?'→ ':''}${esc(s.step)}</li>`).join('')}</ol></div>` : '';
+  return `<div class="trace-history" id="history-${m.id}">${pager}
+    <div class="steps">${rows}</div>${plan}
+    <div class="sp">${traceStats(t).replace(/^ · /,'')}</div>
+    ${t.status==='running' && t.lastThought ? `<div class="thought">${esc(t.lastThought)}</div>` : ''}
+  </div>`;
+}
+
 function renderTrace(m, prev) {
   const t = JSON.parse(m.body);
   const running = t.status === 'running';
   if (t.status === 'done' && !t.steps.length && !t.model) return `<div data-mid="${m.id}" hidden></div>`;
   const secs = Math.round((t.ended ? Math.max(0, t.ended - t.started) : elapsedMs(t.started)) / 1000);
-  const dur = fmtDur(secs);
-  const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
-  const waitingLabel = running ? traceWaitingLabel(t.steps) : null;
-  const waiting = !!waitingLabel;
-  const label = running ? (waitingLabel || (t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : `<span class="shimmer" data-phrase>${workPhrase(t.started)}</span>`)) :
-    t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'waiting_tool'?'Waiting for a new tool':t.status === 'stopped' ? 'Stopped' : t.status === 'interrupted' ? 'Interrupted' : t.status === 'paused' ? 'Task paused' : t.status === 'needs_review' ? 'Action needs review' : 'Run failed';
-  const open = running || openTraces.has(m.id);
-  return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<details class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" ${open ? 'open' : ''} data-started="${t.started}">
-    <summary>${running ? LOADER : ICON.chevron}<span>${label}</span><span class="sp"><span data-dur>${dur}</span>${traceStats(t)}</span>${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}</summary>
-    <div class="steps">
-      ${t.plan?`<div class="task-plan">${t.plan.explanation?`<p>${esc(t.plan.explanation)}</p>`:''}<ol>${t.plan.steps.map(s=>`<li>${s.status==='completed'?'✓ ':s.status==='in_progress'?'→ ':''}${esc(s.step)}</li>`).join('')}</ol></div>`:''}
-      ${t.steps.map((s,index) => {
-        const text=`${esc(describeTraceStep(s))}<span class="trace-worker" data-trace-worker="${m.id}" data-trace-step="${index}"> (worker: ${esc(traceWorkerLabel(s,m))})</span>`;
-        const key=m.id+':'+(s.id??index);
-        return `<div class="step"><span class="mark ${s.state}">${mark[s.state] ?? ''}</span>${traceToolName(s)?`<details class="trace-call" data-trace-call="${esc(key)}" ${openTraceCalls.has(key)?'open':''}><summary title="Show tool details">${text}</summary><pre aria-label="Tool details">${esc(traceTechnicalDetails(s))}</pre></details>`:`<span>${text}</span>`}</div>`;
-      }).join('')}
-      ${running && t.lastThought ? `<div class="thought">${esc(t.lastThought)}</div>` : ''}
-    </div>
-  </details></div>`;
+  const {title,rows,waiting} = chatProgress(t);
+  const open = tracePages.has(m.id);
+  const milestones = rows.map(row => {
+    const [state,icon] = row.status === 'completed' ? ['Done','✓'] : row.status === 'in_progress' ? ['Current','●'] : ['Next','○'];
+    return `<li class="milestone-${state}"><span aria-hidden="true">${icon}</span><span class="sr">${state}</span>${esc(row.label)}</li>`;
+  }).join('');
+  return `<div class="msg bot progress-message ${running ? 'active-progress' : ''}" data-mid="${m.id}">${speakerLabel(m,running ? null : prev)}
+    <section class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" aria-label="Task progress" data-started="${t.started}">
+      <div class="progress-heading">${running ? LOADER : ''}
+        <strong>${esc(title)}</strong><span data-dur>${fmtDur(secs)}</span>
+        ${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}
+      </div>
+      ${milestones ? `<ul class="milestones" aria-label="Milestones">${milestones}</ul>` : ''}
+      <button class="trace-toggle" data-trace-toggle aria-expanded="${open}" ${open ? `aria-controls="history-${m.id}"` : ''}>Details ${ICON.chevron}</button>
+      ${open ? renderTraceDetails(m,t) : ''}
+    </section></div>`;
 }
-const openTraces = new Set();
-const openTraceCalls = new Set();
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-trace-toggle],[data-trace-page]');
+  if (!button) return;
+  const container = button.closest('[data-mid]');
+  const id = Number(container.dataset.mid);
+  const message = S.messages.find(m => m.id === id);
+  if (!message) return;
+  const trace = $('.trace',container);
+  const pager = button.hasAttribute('data-trace-page');
+  const earlier = button.matches(':first-child');
+  const open = pager || !tracePages.has(id);
+  const toggle = $('[data-trace-toggle]',trace);
+  const previousY = toggle.getBoundingClientRect().top;
+  const t = JSON.parse(message.body);
+  const end = Number(button.dataset.tracePage);
+  if (open) tracePages.set(id, pager && end < t.steps.length ? end : null);
+  else tracePages.delete(id);
+  toggle.setAttribute('aria-expanded',String(open));
+  $('.trace-history',trace)?.remove();
+  if (open) {
+    trace.insertAdjacentHTML('beforeend',renderTraceDetails(message,t));
+    toggle.setAttribute('aria-controls','history-' + id);
+    if (pager) {
+      const which = earlier ? 'first-child' : 'last-child';
+      ($('.trace-pages button:' + which + ':enabled',trace) || $('.trace-pages button:enabled',trace) || toggle).focus({preventScroll:true});
+    }
+    // Expanding a log at the bottom must not scroll past its first screen.
+    const th = $('#thread');
+    th.scrollTop += toggle.getBoundingClientRect().top - previousY;
+    threadScroll.sync();
+  } else toggle.removeAttribute('aria-controls');
+});
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-tool-development]');if(!button)return;
   try{await runtimeUI.toolRequest(button.dataset.toolDevelopment);}catch(error){toast(error.message);}
@@ -983,6 +1063,7 @@ document.addEventListener('input',event=>{
 });
 async function sendQuestionAnswer(form){
   const card=form.closest('[data-question-id]');
+  const submittedThread=threadKey(), submittedScroll=threadScroll;
   const {questionId,questionVersion}=card.dataset,key=`${questionId}:${questionVersion}`;
   if(sendingQuestions.has(key))return;
   const answers=readQuestionChoices(form).map(({choice,custom})=>choice===''?custom.trim():choice);
@@ -1001,6 +1082,12 @@ async function sendQuestionAnswer(form){
   try{
     await api(`/api/questions/${questionId}/answer`,{method:'POST',body:{answers,expectedVersion:Number(questionVersion),idempotencyKey:`question:${key}:human`}});
     questionDrafts.delete(Number(questionId));
+    // A live update may already have replaced the card. Only follow this submission
+    // in the same open chat, never after a failed answer or a switch to another chat.
+    if(threadKey()===submittedThread && threadScroll===submittedScroll){
+      threadScroll.bottom();
+      if(card.isConnected)refreshThreadMessages(submittedThread).catch(()=>{});
+    }
     toast(answers.length===1?'Answer sent':'Answers sent');
   }catch(error){
     const currentForm=document.querySelector(`[data-question-id="${questionId}"][data-question-version="${questionVersion}"] [data-question-form]`);
@@ -1107,7 +1194,21 @@ function connect() {
     if (el) {
       const th = $('#thread');
       const nearBottom = threadScroll.following;
+      const active = el.contains(document.activeElement) ? document.activeElement : null;
+      const callKey = active?.closest('[data-trace-call]')?.dataset.traceCall;
+      const control = active?.matches('[data-trace-toggle],[data-stop],[data-trace-page]') ? active : null;
+      const offset = el.querySelector('.trace-history')?.scrollTop;
       el.outerHTML = renderMessage(m, S.messages[i - 1]);
+      if (m.kind === 'trace' && (callKey || control || offset)) {
+        const fresh = document.querySelector(`[data-mid="${m.id}"]`);
+        const log = fresh.querySelector('.trace-history');
+        if (log && offset) log.scrollTop = offset;
+        const target = callKey ? [...fresh.querySelectorAll('[data-trace-call]')].find(item => item.dataset.traceCall === callKey)?.querySelector('summary')
+          : control?.matches('[data-stop]') ? fresh.querySelector('[data-stop]')
+          : control?.matches('[data-trace-page]') ? [...fresh.querySelectorAll('[data-trace-page]')].find(item => item.textContent===control.textContent)
+          : control && fresh.querySelector('[data-trace-toggle]');
+        target?.focus({preventScroll:true});
+      }
       if (nearBottom) threadScroll.bottom();
     }
   });
@@ -1138,16 +1239,11 @@ function updateHeaderBits() {
   const bell = $('.head [data-act="panel"]');
   if (bell) bell.innerHTML = ICON.bell + (S.data.approvals.length ? `<i class="count hot">${S.data.approvals.length}</i>` : '');
 }
-setInterval(() => { // tick live timers and rotate phrases in place, so animations don't restart
-  document.querySelectorAll('details.trace.live').forEach((el) => {
+setInterval(() => { // Keep the elapsed time independent of progress updates.
+  document.querySelectorAll('.trace.live').forEach((el) => {
     const started = Number(el.dataset.started);
     const dur = $('[data-dur]', el);
     if (dur) dur.textContent = fmtDur(Math.round(elapsedMs(started) / 1000));
-    const ph = $('[data-phrase]', el), next = workPhrase(started);
-    if (ph && ph.textContent !== next) {
-      ph.classList.add('out');
-      setTimeout(() => { ph.textContent = next; ph.classList.remove('out'); }, 250);
-    }
   });
 }, 1000);
 
@@ -1986,7 +2082,6 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('toggle', (e) => {
   if(e.target.matches?.('details[data-trace-call]')){const key=e.target.dataset.traceCall;e.target.open?openTraceCalls.add(key):openTraceCalls.delete(key);}
   if(e.target.matches?.('details[data-capability-history]')){const key=threadKey()+':'+e.target.dataset.capabilityHistory;e.target.open?openCapabilityHistories.add(key):openCapabilityHistories.delete(key);}
-  if (e.target.matches?.('details.trace')) { const id = Number(e.target.closest('[data-mid]').dataset.mid); e.target.open ? openTraces.add(id) : openTraces.delete(id); }
 }, true);
 document.addEventListener('input', (e) => {
   if (e.target.id === 'msg') { autosize(e.target); slashHint(e.target.value); }

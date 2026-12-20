@@ -33,14 +33,19 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       });
       let release;
       const gate = new Promise(resolve => { release = resolve; });
+      let respond;
       const histories = {1: history(1), 2: history(2), 3: history(3)};
+      histories[2].push({id:2201,thread:'bot:2',author:2,kind:'trace',run_id:301,body:JSON.stringify(body),created_at:1793210042});
       const state = {bots: [bot(1, 'Orchestrator', 'orchestrator'), bot(2, 'Builder', 'builder', 'engineering'), bot(3, 'Knowledge Curator', 'knowledge-curator', 'research')], rooms: [], last: {}, routines: [], upNext: [], learned: [], approvals: [], computers: [], usage: {}, settings: {}};
+      state.bots[0].status.state='working';
       await page.route('**/*', async route => {
         const request = route.request(), url = new URL(request.url());
         if (url.hostname !== 'nimbus.test') return route.abort();
         if (url.pathname.startsWith('/api/')) {
+          if (url.pathname === '/api/questions/17/answer' && respond) return respond(route);
           if (request.method() !== 'GET') mutations.push(url.pathname);
           reads.push(url.pathname);
+          if (url.pathname === '/api/runs/301') return route.fulfill({json:{status:'interrupted',ended_at:1793210050}});
           const thread = decodeURIComponent(url.pathname).match(/^\/api\/threads\/bot:(\d+)\/messages$/);
           if (thread) { await gate; return route.fulfill({json: histories[thread[1]]}); }
           return route.fulfill({json: url.pathname === '/api/state' ? state : url.pathname === '/api/run-owners' ? (url.searchParams.get('ids').split(',').includes('353') ? {353: 3} : {}) : {}});
@@ -55,6 +60,13 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       release();
       await page.getByText('Newest message for worker 1', {exact: true}).waitFor();
       await atBottom(page);
+      const progress = page.locator('.trace');
+      assert.equal(await progress.locator('.progress-heading strong').innerText(), 'Running checks');
+      assert.equal(await progress.locator('.milestones li').count(), 2);
+      assert.equal(await progress.locator('.step').count(), 0);
+      assert.doesNotMatch(await progress.innerText(), /gpt-6|task_history|worker:|tokens|README/);
+      if (artifacts) await progress.screenshot({path: artifacts + '/progress-' + name + '-' + width + '.png'});
+      await progress.getByRole('button', {name:'Details'}).click();
       const summaries = page.locator('.trace-call > summary');
       assert.match(await summaries.nth(0).innerText(), /Checking team progress and recent work/);
       assert.match(await summaries.nth(1).innerText(), /Reviewing task #344’s history/);
@@ -105,11 +117,68 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       for (const id of [2, 1]) {
         await page.evaluate(id => { location.hash = 'bot:' + id; }, id);
         await page.getByText('Newest message for worker ' + id, {exact: true}).waitFor({state: 'attached'});
+        if (id === 2) {
+          await page.getByText('Interrupted',{exact:true}).waitFor();
+          assert.equal(await page.locator('[data-stop]').count(),0);
+        }
         await atBottom(page);
       }
       if (artifacts) await page.screenshot({path: artifacts + '/chat-bottom-' + name + '-' + width + '.png'});
+      // A long, changing trace is bounded even when its history is open.
+      const emit = (event,message) => page.evaluate(([type,m]) => window.nimbusTestEvents.dispatchEvent(new MessageEvent(type,{data:JSON.stringify(m)})),[event,message]);
+      const long = {...body,steps:Array.from({length:1060},(_,i) => ({...action('read_file',{path:'file-'+i+'.txt'}),id:i}))};
+      await emit('message_update',{...retainedTrace,body:JSON.stringify(long)});
+      const toggle = progress.locator('[data-trace-toggle]');
+      if(await toggle.getAttribute('aria-expanded')==='false') await toggle.click();
+      assert.equal(await progress.locator('.step').count(),12);
+      await progress.getByRole('button',{name:'Earlier'}).click();
+      const pageRange = await progress.locator('.trace-pages span').innerText();
+      assert.equal(pageRange,'1037–1048 of 1060');
+      long.steps.push(action('write_file',{path:'new.txt'}));
+      await emit('message_update',{...retainedTrace,body:JSON.stringify(long)});
+      assert.equal(await progress.locator('.trace-pages span').innerText(),'1037–1048 of 1061');
+      await toggle.click();
+      assert.equal(await progress.locator('.step').count(),0);
+      await page.locator('[data-latest]').evaluate(el=>el.click());
+      await atBottom(page);
+
+      // Two questions keep the first one away from the bottom, as can happen
+      // when several workers ask for input in the same thread.
+      const question = {questionId:17,status:'pending',audience:'human',version:1,questions:[{question:'Where should the report go?',options:['Shared folder','Desktop']}]};
+      const card = {...next,id:1410,kind:'question',body:JSON.stringify(question)};
+      await emit('message',card);
+      const other = {...question,questionId:18,questions:[{question:'Choose a day',options:['Monday','Tuesday'],context:'Additional information. '.repeat(220)}]};
+      await emit('message',{...card,id:1411,body:JSON.stringify(other)});
+      const first = page.locator('[data-question-id="17"]');
+      await first.getByRole('radio',{name:/Shared folder/}).check();
+      const send = first.locator('[data-answer-question]');
+      respond = route => route.fulfill({status:409,json:{error:'Please retry'}});
+      await send.click();
+      await first.getByText('Please retry').waitFor();
+      await settled(page);
+      assert.equal(await page.locator('[data-latest]').isVisible(),true,'a failed answer stays in place');
+      const answered = {...question,status:'answered',version:2,answers:['Shared folder'],answerActor:{kind:'human',principal:'owner'}};
+      respond = async route => {
+        await emit('message_update',{...card,body:JSON.stringify(answered)});
+        await route.fulfill({json:{ok:true}});
+      };
+      await send.click();
+      await atBottom(page);
+      await emit('message_update',{...card,id:1411,body:JSON.stringify({...answered,questionId:18})});
+      await emit('message_update',{...retainedTrace,body:JSON.stringify(body)});
+      await atBottom(page);
+      const box = await progress.boundingBox();
+      const answerBox = await first.boundingBox();
+      assert.ok(box.y >= answerBox.y + answerBox.height - 1,'live progress follows the answered question');
+      await page.locator('#thread').evaluate(el=>{el.scrollTop=230;});
+      await page.locator('[data-latest]').waitFor();
+      await emit('message_update',{...retainedTrace,body:JSON.stringify(long)});
+      await settled(page);
+      assert.ok(Math.abs(await page.locator('#thread').evaluate(el=>el.scrollTop)-230)<2);
+      await page.locator('[data-latest]').click();
+      await atBottom(page);
       assert.equal(reads.filter(path => path === '/api/run-owners').length, 1, 'worker lookup remains deduplicated and batched');
-      assert.equal(reads.filter(path => path.startsWith('/api/runs/')).length, 0, 'no per-task lookups');
+      assert.deepEqual(reads.filter(path => path.startsWith('/api/runs/')), ['/api/runs/301'], 'only the stale trace on an idle worker requires a lookup');
       assert.deepEqual(mutations, []);
       assert.deepEqual(errors, []);
       await page.close();

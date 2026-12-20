@@ -72,5 +72,14 @@ export function renderQuestionCard(question,{messageId,draft,sending=false}={}){
   const override=pending&&!human&&interactive&&items.length&&q.audience==='coordinator'?'<details class="question-override"><summary>Answer yourself</summary><p class="muted">Optional. Nimbus can continue resolving this without your answer.</p>'+form(itemViews.map(item=>item.choices).join(''))+'</details>':'';
   const provenance=q.originRunId?`<p>Question from task #${Number(q.originRunId)}${q.coordinatorRunId?` · Coordinated by task #${Number(q.coordinatorRunId)}`:''}</p>`:'';
   const coordination=q.reason||provenance?`<details class="question-details question-coordination"><summary>Coordination details</summary>${provenance}${q.reason?`<p>${escape(q.reason)}</p>`:''}</details>`:'';
+  if(q.status==='answered'){
+    const answers=items.map((_,index)=>q.answers?.[index]||'No answer recorded');
+    const preview=q.answerActor?.kind==='human'||!q.answerActor
+      ? answers.join(' · ') : 'View question and answer';
+    return `<details class="approval decided question-card answer-receipt" data-question-id="${Number(q.questionId||q.id)}" data-question-version="${Number(q.version||1)}">
+      <summary>${q.answerActor?.kind==='human'?'Answer saved':escape(title)}<span class="answer-preview">${escape(preview)}</span></summary>
+      ${q.answerActor?.kind==='human'?`<p class="question-status">${escape(title)}</p>`:''}
+      ${summaries}${coordination}</details>`;
+  }
   return `<div class="approval${pending?'':' decided'} question-card" data-question-id="${Number(q.questionId||q.id)}" data-question-version="${Number(q.version||1)}"><b class="question-status">${escape(title)}</b>${host?`<p class="question-autonomy">Automatic recovery requested. You do not need to answer.${q.hostRecovery?.runId?` Recovery task #${Number(q.hostRecovery.runId)} is working on it.`:''} If it can’t be resolved, the waiting task stops and reports why.</p>`:''}${humanForm||summaries}${override}${coordination}</div>`;
 }

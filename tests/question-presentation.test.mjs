@@ -111,7 +111,11 @@ for(const [name,engine,viewport] of [
   await other.click();
   assert.equal(await custom.inputValue(),'Next Wednesday');
   await send.click();
-  await page.getByText('Next Wednesday',{exact:false}).waitFor();
+  const receipt=page.locator('.answer-receipt');
+  await receipt.locator('.answer-preview').filter({hasText:'Next Wednesday'}).waitFor();
+  assert.equal(await receipt.getAttribute('open'),null);
+  await receipt.locator(':scope > summary').click();
+  await receipt.locator('.question-recorded-answer').filter({hasText:'Next Wednesday'}).waitFor();
   assert.deepEqual(requests,[{answers:['Team reports','Next Wednesday'],expectedVersion:1,idempotencyKey:`question:${id}:1:human`}]);
   assert.deepEqual(database(db=>JSON.parse(db.prepare('SELECT answers FROM task_questions WHERE id=?').get(id).answers)),['Team reports','Next Wednesday']);
   assert.equal(await send.count(),0);
