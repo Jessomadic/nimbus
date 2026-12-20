@@ -559,6 +559,8 @@ async function execute(runId,prompt) {
     }
     q("UPDATE runs SET status='routing',started_at=COALESCE(started_at,unixepoch()),ended_at=NULL WHERE id=?").run(runId);
     const body={steps:[],status:'running',effort:bot.effort,started:Date.now(),source:run.source};
+    // A resumed assignment keeps the same plan until the worker revises it.
+    if (Array.isArray(state.plan?.steps) && state.plan.steps.length) body.plan=state.plan;
     const msg=addMessage(run.thread,bot.id,'trace',body,runId); trace={id:msg.id,body,waited:0,waitStart:null}; traces.set(runId,trace);
     // Resume the exact durable local wait, never invoke request_user_input again.
     for(const call of q("SELECT * FROM tool_calls WHERE run_id=? AND state IN ('running','uncertain')").all(runId)){

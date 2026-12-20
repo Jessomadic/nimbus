@@ -130,6 +130,16 @@ test('real runner: forty actions beyond elapsed cap and bounded control',async()
  }catch(error){retainFailure(id,'elapsed '+mode+': '+String(error.stack||error));throw error;}finally{Date.now=now;saveConfig({workers:{executionMode:'bounded',maxSteps:2}});}
  }
 });
+test('a worker keeps its own milestone plan when continuing a saved assignment',async()=>{
+ const b=worker('Resume with plan','child');
+ const id=runBot({botId:b,thread:'bot:'+b,prompt:'Resume the assignment',source:'api'});
+ const plan={steps:[{step:'Read request',status:'completed'},{step:'Review answer',status:'in_progress'}]};
+ const state={messages:[{role:'user',content:'Resume the assignment'}],instructions:'Continue the saved work.',steps:2,plan};
+ q('UPDATE runs SET checkpoint=? WHERE id=?').run(JSON.stringify(state),id);
+ await waitFor(id,'done');
+ const row=q("SELECT body FROM messages WHERE kind='trace' AND run_id=? ORDER BY id DESC LIMIT 1").get(id);
+ assert.deepEqual(JSON.parse(row.body).plan,plan);
+});
 test('real runner loop stops',async()=>{
  saveConfig({workers:{executionMode:'progress'}});
  try{const b=worker('Loop','poll_loop'),id=runBot({botId:b,thread:'bot:'+b,prompt:'No progress',source:'api'});await waitFor(id,'paused');assert.equal(calls(id).length,16);assert.equal(checkpoint(id).noProgress,true);}

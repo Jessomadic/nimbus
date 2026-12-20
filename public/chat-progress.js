@@ -81,6 +81,25 @@ const waits = {
   'The Orchestrator is resolving a question': 'Nimbus is resolving a question'
 };
 
+// Only this worker's own plan has a known denominator. Tool calls, tokens,
+// child tasks and the three-row display window are not units of completion.
+export function taskCompletion(trace) {
+  if (trace.status === 'done') return {percent:100, reason:'This worker finished the assignment.'};
+  const steps = trace.plan?.steps;
+  if (!Array.isArray(steps) || !steps.length ||
+      steps.some(item => !['pending','in_progress','completed'].includes(item?.status))) {
+    return {percent:null, reason:'No milestone plan is available for this assignment.'};
+  }
+  const count = steps.filter(item => item.status === 'completed').length;
+  if (count === steps.length) {
+    return {percent:99, reason:'All milestones are checked off. The task is still open.'};
+  }
+  return {
+    percent: Math.round(100 * count / steps.length),
+    reason: count + ' of ' + steps.length + ' milestones completed by this worker.'
+  };
+}
+
 export function chatProgress(trace) {
   const {steps, status} = trace;
   const live = status === 'running';

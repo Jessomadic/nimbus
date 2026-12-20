@@ -7,7 +7,7 @@ import {chromium, webkit} from 'playwright';
 const publicRoot = new URL('../public/', import.meta.url);
 const action = (tool, input, state = 'done') => ({id: tool, tool, text: `${tool}(${JSON.stringify(input).slice(0, 120)})`, state});
 const body = {
-  status: 'running', started: Date.now() - 50000, model: 'gpt-6.1-sol',
+  status: 'running', started: Date.now() - 50000, model: 'unsloth/Qwen4-35B-A3B-GGUF', tokens:{in:2140,out:361,tps:47.8},
   plan: {steps: [{step: 'Recover complete owner work order and milestone evidence', status: 'in_progress'}, {step: 'Review compatibility and validate the result', status: 'pending'}]},
   steps: [action('team_status', {includeRecent: true, limit: 30, runLimit: 3}), action('task_history', {runId: 344, limit: 15, maxChars: 26000}), action('tool_catalog', {query: 'read_file', details: true, limit: 5}), action('ask_worker', {to: '3', task: 'Retrieve the complete work order and canonical milestone evidence without changing project files. '.repeat(3)}), action('self_update', {action: 'status'}), action('worker_result', {runId: 353}), action('update_plan', {steps: [{step: 'Review compatibility', status: 'in_progress'}]}), action('read_file', {path: 'F:\\Nimbus\\README.md'}), action('run_checks', {runner: 'node_test'}, 'running')]
 };
@@ -67,7 +67,26 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       assert.equal(await progress.locator('.progress-heading strong').innerText(), 'Running checks');
       assert.equal(await progress.locator('.milestones li').count(), 2);
       assert.equal(await progress.locator('.step').count(), 0);
-      assert.doesNotMatch(await progress.innerText(), /gpt-6|task_history|worker:|tokens|README/);
+      assert.doesNotMatch(await progress.innerText(), /task_history|worker:|tokens|README/);
+      const stats=progress.locator('.assignment-stats');
+      assert.match(await stats.innerText(),/Qwen4-35B-A3B/);
+      assert.match(await stats.innerText(),/47.8 tok\/s/);
+      assert.equal(await stats.locator('.assignment-percent').innerText(),'0% done');
+      const original=histories[1].find(row=>row.kind==='trace');
+      const updateProgress=async value=>page.evaluate(m=>window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update',{data:JSON.stringify(m)})),{...original,body:JSON.stringify(value)});
+      const plan={steps:['Review the request','Find the cause','Update the chat','Test the changes','Share the results'].map((step,i)=>({step,status:i<3?'completed':i===3?'in_progress':'pending'}))};
+      await updateProgress({...body,plan});
+      assert.equal(await stats.locator('.assignment-percent').innerText(),'60% done');
+      assert.equal(await progress.locator('progress').getAttribute('value'),'60');
+      assert.equal(await stats.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+      if (artifacts) await progress.screenshot({path: artifacts + '/completion-' + name + '-' + width + '.png'});
+      await updateProgress({...body,plan:null,model:'very-long-name-'.repeat(10)});
+      assert.match(await stats.innerText(),/No estimate/);
+      assert.equal(await stats.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+      assert.equal(await progress.locator('progress').count(),0);
+      await updateProgress({...body,status:'done'});
+      assert.equal(await stats.locator('.assignment-percent').innerText(),'100% done');
+      await updateProgress(body);
       if (artifacts) await progress.screenshot({path: artifacts + '/progress-' + name + '-' + width + '.png'});
       await progress.getByRole('button', {name:'Details'}).click();
       const summaries = page.locator('.step-purpose');

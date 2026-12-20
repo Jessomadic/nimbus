@@ -3,7 +3,7 @@ import { createRuntimeUI } from './runtime.js';
 import {renderQuestionCard} from './question-card.js';
 import {installDownloads} from './downloads.js';
 installDownloads({report:message=>toast(message)});
-import {chatProgress, milestone} from './chat-progress.js';
+import {chatProgress, milestone, taskCompletion} from './chat-progress.js';
 import {createTraceWorkerLabels} from './trace-workers.js';
 import {traceToolName} from './trace-activity.js';
 import {createStepHistory} from './step-history.js';
@@ -946,6 +946,18 @@ const stepHistory = createStepHistory({
   }
 });
 
+function assignmentStats(t) {
+  const {percent,reason} = taskCompletion(t);
+  const model = String(t.model || '').replace(/^unsloth\//i, '').replace(/-GGUF$/i, '');
+  const speed = t.tokens?.tps;
+  const known = percent !== null;
+  return `<div class="assignment-stats">
+    ${model ? `<span class="assignment-model" title="${esc(t.model)}">${esc(model)}</span>` : ''}
+    ${Number.isFinite(speed) ? `<span title="Output tokens per second in the latest model step">${speed} tok/s</span>` : ''}
+    <span class="${known ? 'assignment-percent' : 'assignment-estimate'}" title="${esc(reason)}">${known ? percent+'% done' : 'No estimate'}</span>
+  </div>${known && t.status !== 'done' ? `<progress class="assignment-meter" value="${percent}" max="100" aria-label="Estimated progress on this worker’s assignment" aria-valuetext="${percent}% done. ${esc(reason)}"></progress>` : ''}`;
+}
+
 function renderTraceDetails(m, t) {
   const mark = {done:'✓', waiting:'⏸', error:'✗', rejected:'✗', stopped:'■', skipped:'–'};
   const total = t.steps.length;
@@ -974,6 +986,7 @@ function renderTraceDetails(m, t) {
   }).join('');
   const stats = traceStats(t).replace(/^ · /,'');
   return `<div class="trace-history" id="history-${m.id}">${pager}
+    <p class="assignment-basis">${esc(taskCompletion(t).reason)}</p>
     <div class="steps">${rows || 'No steps recorded yet.'}</div>
     ${plan ? extra('task-plan','Work plan',`<ol>${plan}</ol>`) : ''}
     ${stats ? extra('usage','Model usage',`<div class="sp">${stats}</div>`) : ''}
@@ -997,6 +1010,7 @@ function renderTrace(m, prev) {
         <strong>${esc(title)}</strong><span data-dur>${fmtDur(secs)}</span>
         ${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}
       </div>
+      ${assignmentStats(t)}
       ${milestones ? `<ul class="milestones" aria-label="Milestones">${milestones}</ul>` : ''}
       <button class="trace-toggle" data-trace-toggle aria-expanded="${open}" ${open ? `aria-controls="history-${m.id}"` : ''}>Details ${ICON.chevron}</button>
       ${open ? renderTraceDetails(m,t) : ''}

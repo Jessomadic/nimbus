@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chatProgress} from '../public/chat-progress.js';
+import {chatProgress,taskCompletion} from '../public/chat-progress.js';
 
 const trace = (steps, plan) => ({status:'running', steps, plan});
 test('a long activity log becomes a small window around the current milestone', () => {
@@ -43,4 +43,27 @@ test('waiting, paused and failed work take precedence over ordinary activity', (
   assert.equal(chatProgress({status:'needs_review',steps}).title,'Needs your review');
   assert.equal(chatProgress({status:'error',steps}).title,'Task failed');
   assert.equal(chatProgress(trace([{tool:'unknown',state:'error'}])).title,'Reviewing a problem');
+});
+
+test('the entire assignment counts equally regardless of history size, tokens or other workers',()=>{
+  const steps=Array.from({length:8},(_,i)=>({step:'Review the files',status:i<5?'completed':i===5?'in_progress':'pending'}));
+  const t={...trace(Array(1500).fill({tool:'team_status',state:'done'}),{steps}),tokens:{tps:42},delegations:[{status:'done'}],parent_run:5};
+  assert.equal(chatProgress(t).rows.length,1);
+  assert.equal(taskCompletion(t).percent,63);
+  assert.match(taskCompletion(t).reason,/5 of 8/);
+  steps.push({step:'Review again',status:'pending'});
+  assert.equal(taskCompletion(t).percent,56);
+  t.status='paused';
+  assert.equal(taskCompletion(t).percent,56);
+  t.status='done';
+  assert.equal(taskCompletion(t).percent,100);
+});
+
+test('unknown scope has no invented estimate and an open assignment cannot reach 100%',()=>{
+  for(const status of ['running','paused','stopped','interrupted','error','needs_review']){
+    for(const steps of [undefined,[],[null],[{status:'unknown'}]])assert.equal(taskCompletion({status,plan:{steps}}).percent,null);
+    assert.equal(taskCompletion({status,plan:{steps:[{status:'completed'}]}}).percent,99);
+  }
+  assert.equal(taskCompletion({status:'running',plan:{steps:[{status:'pending'}]}}).percent,0);
+  assert.equal(taskCompletion({status:'done'}).percent,100);
 });
