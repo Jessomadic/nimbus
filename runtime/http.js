@@ -1,3 +1,4 @@
+import {commandPurposes} from '../public/step-history.js';
 import {reviewAction} from './action-review.js';
 import { q, db } from '../db.js';
 import { broadcast } from '../events.js';
@@ -76,7 +77,13 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
     if(ids.length)for(const r of q(`SELECT id,bot_id FROM runs WHERE id IN (${ids.map(()=>'?').join(',')})`).all(...ids))owners[r.id]=r.bot_id;
     json(res,200,owners);
   });
-  route('GET','/api/runs/:id/events',(req,res,p)=>json(res,200,{events:events(Number(p.id)),tools:q('SELECT * FROM tool_calls WHERE run_id=? ORDER BY started_at,id').all(Number(p.id))}));
+  route('GET','/api/runs/:id/events',(req,res,p,url)=>{
+    if (url?.searchParams.get('view') === 'purposes') {
+      const calls = q("SELECT id,name,args FROM tool_calls WHERE run_id=? AND name IN ('shell','exec_command')").all(Number(p.id));
+      return json(res,200,{purposes:commandPurposes(calls)});
+    }
+    json(res,200,{events:events(Number(p.id)),tools:q('SELECT * FROM tool_calls WHERE run_id=? ORDER BY started_at,id').all(Number(p.id))});
+  });
   route('POST','/api/runs/:id/resume',async(req,res,p)=>json(res,200,{runId:resumeRun(p.id,await body(req))}));
   route('POST','/api/tool-calls/:id/resolve',async(req,res,p)=>{
     if(!await reviewAuthority?.(req,res))return;

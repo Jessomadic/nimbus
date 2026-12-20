@@ -3,9 +3,10 @@ import { createRuntimeUI } from './runtime.js';
 import {renderQuestionCard} from './question-card.js';
 import {installDownloads} from './downloads.js';
 installDownloads({report:message=>toast(message)});
-import {chatProgress} from './chat-progress.js';
+import {chatProgress, milestone} from './chat-progress.js';
 import {createTraceWorkerLabels} from './trace-workers.js';
-import {describeTraceStep,traceToolName,traceTechnicalDetails} from './trace-activity.js';
+import {traceToolName} from './trace-activity.js';
+import {createStepHistory} from './step-history.js';
 import {followThreadBottom} from './thread-scroll.js';
 import {capabilityRequest,groupToolRequestMessages,renderToolRequestChain} from './tool-request-chain.js';
 import {hierarchyRows} from './team-tree.js';
@@ -928,7 +929,22 @@ const traceWorkerLabel=createTraceWorkerLabels({
 });
 const tracePages = new Map(); // End of the page being read, or null to follow the latest steps.
 const pageSize = 12;
-const openTraceCalls = new Set();
+const openTraceExtras = new Set();
+const stepHistory = createStepHistory({
+  load: id => api(`/api/runs/${id}/events?view=purposes`),
+  changed: runId => {
+    // Only update rows still on screen. A different page, thread or live
+    // trace may have replaced the one that requested the descriptions.
+    for (const message of S.messages) {
+      if (message.kind !== 'trace' || message.run_id !== runId || !tracePages.has(message.id)) continue;
+      const steps = JSON.parse(message.body).steps;
+      for (const item of document.querySelectorAll(`#history-${message.id} [data-purpose-index]`)) {
+        const step = steps[Number(item.dataset.purposeIndex)];
+        if (step) item.textContent = stepHistory(step,runId);
+      }
+    }
+  }
+});
 
 function renderTraceDetails(m, t) {
   const mark = {done:'✓', waiting:'⏸', error:'✗', rejected:'✗', stopped:'■', skipped:'–'};
@@ -944,18 +960,23 @@ function renderTraceDetails(m, t) {
     const index = start + offset;
     const worker = ['ask_worker','worker_result'].includes(traceToolName(s))
       ? ` <span class="trace-worker" data-trace-worker="${m.id}" data-trace-step="${index}">${esc(traceWorkerLabel(s,m))}</span>` : '';
-    const text = esc(describeTraceStep(s)) + worker;
-    const key = m.id + ':' + (s.id ?? index);
-    return `<div class="step"><span class="mark ${esc(s.state)}" aria-label="${esc(s.state)}">${Object.hasOwn(mark,s.state) ? mark[s.state] : ''}</span>${traceToolName(s)
-      ? `<details class="trace-call" data-trace-call="${esc(key)}" ${openTraceCalls.has(key)?'open':''}><summary title="Show tool details">${text}</summary><pre aria-label="Tool details">${esc(traceTechnicalDetails(s))}</pre></details>`
-      : `<span>${text}</span>`}</div>`;
+    const text = stepHistory(s,m.run_id);
+    return `<div class="step"><span class="mark ${esc(s.state)}" aria-label="${esc(s.state)}">${Object.hasOwn(mark,s.state) ? mark[s.state] : ''}</span>
+      <div class="step-purpose"><span data-purpose-index="${index}">${esc(text)}</span>${worker}</div></div>`;
   }).join('');
-  const plan = t.plan?.steps?.length ? `<div class="task-plan"><b>Full plan</b>${t.plan.explanation ? `<p>${esc(t.plan.explanation)}</p>` : ''}
-    <ol>${t.plan.steps.map(s => `<li>${s.status==='completed'?'✓ ':s.status==='in_progress'?'→ ':''}${esc(s.step)}</li>`).join('')}</ol></div>` : '';
+  const extra = (name, label, content) => {
+    const key = m.id + ':' + name;
+    return `<details class="trace-extra ${name}" data-trace-extra="${key}" ${openTraceExtras.has(key)?'open':''}><summary>${label}</summary>${content}</details>`;
+  };
+  const plan = (t.plan?.steps || []).map(s => {
+    const label = milestone(s.step);
+    return label ? `<li>${s.status==='completed'?'✓ ':s.status==='in_progress'?'→ ':''}${esc(label)}</li>` : '';
+  }).join('');
+  const stats = traceStats(t).replace(/^ · /,'');
   return `<div class="trace-history" id="history-${m.id}">${pager}
-    <div class="steps">${rows}</div>${plan}
-    <div class="sp">${traceStats(t).replace(/^ · /,'')}</div>
-    ${t.status==='running' && t.lastThought ? `<div class="thought">${esc(t.lastThought)}</div>` : ''}
+    <div class="steps">${rows || 'No steps recorded yet.'}</div>
+    ${plan ? extra('task-plan','Work plan',`<ol>${plan}</ol>`) : ''}
+    ${stats ? extra('usage','Model usage',`<div class="sp">${stats}</div>`) : ''}
   </div>`;
 }
 
@@ -1195,15 +1216,15 @@ function connect() {
       const th = $('#thread');
       const nearBottom = threadScroll.following;
       const active = el.contains(document.activeElement) ? document.activeElement : null;
-      const callKey = active?.closest('[data-trace-call]')?.dataset.traceCall;
+      const extraKey = active?.closest('[data-trace-extra]')?.dataset.traceExtra;
       const control = active?.matches('[data-trace-toggle],[data-stop],[data-trace-page]') ? active : null;
       const offset = el.querySelector('.trace-history')?.scrollTop;
       el.outerHTML = renderMessage(m, S.messages[i - 1]);
-      if (m.kind === 'trace' && (callKey || control || offset)) {
+      if (m.kind === 'trace' && (extraKey || control || offset)) {
         const fresh = document.querySelector(`[data-mid="${m.id}"]`);
         const log = fresh.querySelector('.trace-history');
         if (log && offset) log.scrollTop = offset;
-        const target = callKey ? [...fresh.querySelectorAll('[data-trace-call]')].find(item => item.dataset.traceCall === callKey)?.querySelector('summary')
+        const target = extraKey ? [...fresh.querySelectorAll('[data-trace-extra]')].find(item => item.dataset.traceExtra === extraKey)?.querySelector('summary')
           : control?.matches('[data-stop]') ? fresh.querySelector('[data-stop]')
           : control?.matches('[data-trace-page]') ? [...fresh.querySelectorAll('[data-trace-page]')].find(item => item.textContent===control.textContent)
           : control && fresh.querySelector('[data-trace-toggle]');
@@ -2080,7 +2101,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.id === 'file-pick') { addFiles(e.target.files); e.target.value = ''; return; }
 });
 document.addEventListener('toggle', (e) => {
-  if(e.target.matches?.('details[data-trace-call]')){const key=e.target.dataset.traceCall;e.target.open?openTraceCalls.add(key):openTraceCalls.delete(key);}
+  if(e.target.matches?.('details[data-trace-extra]')){const key=e.target.dataset.traceExtra;e.target.open?openTraceExtras.add(key):openTraceExtras.delete(key);}
   if(e.target.matches?.('details[data-capability-history]')){const key=threadKey()+':'+e.target.dataset.capabilityHistory;e.target.open?openCapabilityHistories.add(key):openCapabilityHistories.delete(key);}
 }, true);
 document.addEventListener('input', (e) => {

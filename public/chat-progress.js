@@ -48,7 +48,7 @@ function category(step) {
   return 'command';
 }
 
-function milestone(text) {
+export function milestone(text) {
   const line = String(text || '').trim().replace(/\s+/g, ' ');
   if (!line) return '';
   if (/\bwork order\b/i.test(line)) return 'Review the original request';
@@ -62,7 +62,7 @@ function milestone(text) {
   if (/^(?:read|review|inspect)\b.*(?:pinned checker|patches|impl report)/i.test(line)) return 'Review the proposed changes';
   if (/^(?:retrieve|verify|read)\b.*(?:guide|instructions)\b/i.test(line)) return 'Review the instructions';
   if (/^(assess|confirm|clarify)\b.*\b(scope|requirements?|criteria)\b/i.test(line)) return 'Confirm the requirements';
-  if (/^.{1,56}$/u.test(line) && !/\b(?:checker|fixture|artifact|codebase|egress|probe|OTLP|OTel|deps|npm|node|git|hash|orchestrator|SHA|baseline)\b|[+<>]/i.test(line) && !/[/\\{}$;=]|\w_\w|\w\.(?:[mc]?js|json|md|py|ts|ps1)\b|--\w|[a-f0-9]{12}/i.test(line)) return line;
+  if (/^[\p{L}\d ,’'.!?-]{1,56}$/u.test(line) && !/\b(?:Get-\w+|Set-\w+|Remove-\w+|Select-\w+|Invoke-\w+|import|curl|grep|python|powershell|pwsh|mkdir|echo|rm|cd|ls|cat|bash|cmd|rg|dir|sudo|pip|npx|require)\b/i.test(line) && !/\b(?:checker|fixture|artifact|codebase|egress|probe|OTLP|OTel|deps|npm|node|git|hash|orchestrator|SHA|baseline)\b|[+<>]/i.test(line) && !/[/\\{}$;=]|\w_\w|\w\.(?:[mc]?js|json|md|py|ts|ps1)\b|--\w|[a-f0-9]{12}/i.test(line)) return line;
   if (/^(read|inspect|review|locate|find|identify|audit)\b/i.test(line)) return 'Review the relevant files';
   if (/^(add|write|extend|update)\b.{0,24}\btests?\b/i.test(line)) return 'Update the tests';
   if (/^(run|test|verify|validate|check|re-?run)\b/i.test(line)) return 'Check the results';

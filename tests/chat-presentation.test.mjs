@@ -45,6 +45,9 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
           if (url.pathname === '/api/questions/17/answer' && respond) return respond(route);
           if (request.method() !== 'GET') mutations.push(url.pathname);
           reads.push(url.pathname);
+          if (url.pathname === '/api/runs/344/events' && url.searchParams.get('view') === 'purposes') return route.fulfill({json:{tools:[
+            {id:'344:script',name:'exec_command',args:JSON.stringify({command:"import fs from 'node:fs'; tracing.startRunSpan(); tracing.chatSpan(); tracing.toolCallSpan();"})}
+          ]}});
           if (url.pathname === '/api/runs/301') return route.fulfill({json:{status:'interrupted',ended_at:1793210050}});
           const thread = decodeURIComponent(url.pathname).match(/^\/api\/threads\/bot:(\d+)\/messages$/);
           if (thread) { await gate; return route.fulfill({json: histories[thread[1]]}); }
@@ -67,10 +70,10 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       assert.doesNotMatch(await progress.innerText(), /gpt-6|task_history|worker:|tokens|README/);
       if (artifacts) await progress.screenshot({path: artifacts + '/progress-' + name + '-' + width + '.png'});
       await progress.getByRole('button', {name:'Details'}).click();
-      const summaries = page.locator('.trace-call > summary');
-      assert.match(await summaries.nth(0).innerText(), /Checking team progress and recent work/);
-      assert.match(await summaries.nth(1).innerText(), /Reviewing task #344’s history/);
-      assert.match(await summaries.nth(3).innerText(), /Handing off work: Retrieve the complete work order/);
+      const summaries = page.locator('.step-purpose');
+      assert.match(await summaries.nth(0).innerText(), /Checked how the team is progressing/);
+      assert.match(await summaries.nth(1).innerText(), /Reviewed earlier work on this task/);
+      assert.match(await summaries.nth(3).innerText(), /Assigned part of the task to a teammate/);
       await page.waitForFunction(() => [...document.querySelectorAll('.trace-worker')].filter(el => el.textContent.includes('Knowledge Curator')).length === 2);
       assert.doesNotMatch(await summaries.allInnerTexts().then(text => text.join('\n')), /task_history\(|maxChars|runLimit/);
       assert.equal(await page.locator('.trace .mark.done').count(), 8);
@@ -82,20 +85,34 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       const hostileBody = structuredClone(body);
       hostileBody.steps[7] = action('read_file', {path: '<img src=x onerror="window.traceInjected=true">'});
       await page.evaluate(message => window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update', {data: JSON.stringify(message)})), {...retainedTrace, body: JSON.stringify(hostileBody)});
-      assert.match(await summaries.nth(7).innerText(), /<img src=x/);
-      assert.equal(await page.locator('.trace-call img').count(), 0);
+      assert.equal(await summaries.nth(7).innerText(), 'Reviewed the project files');
+      assert.equal(await page.locator('.trace img').count(), 0);
       assert.equal(await page.evaluate(() => !!window.traceInjected), false);
       await page.evaluate(message => window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update', {data: JSON.stringify(message)})), retainedTrace);
-      const details = page.locator('.trace-call').nth(1);
+      const details = page.locator('.task-plan');
       await details.locator('summary').focus();
       await page.keyboard.press('Enter');
-      await details.locator('pre').waitFor({state: 'visible'});
-      assert.equal(await details.locator('pre').innerText(), 'task_history({"runId":344,"limit":15,"maxChars":26000})');
+      await details.locator('ol').waitFor({state: 'visible'});
+      assert.match(await details.innerText(), /Review the original request/);
       await settled(page);
-      await page.evaluate(message => window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update', {data: JSON.stringify(message)})), histories[1].find(row => row.kind === 'trace'));
+      await page.evaluate(message => window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update', {data: JSON.stringify(message)})), retainedTrace);
       assert.equal(await details.getAttribute('open'), '');
       await details.locator('summary').focus();
       await page.keyboard.press('Enter');
+      const scripted = {...body, lastThought:'node --test private.js', plan:{explanation:'Get-Content secret',steps:[{step:'Run node --test private.js'}]},steps:[
+        {...action('exec_command',{command:"@' import fs from 'node:fs';" + ' '.repeat(200)}),id:'script',label:'Running a command: import fs'},
+        action('shell',{command:'git status'}),
+        action('code_search',{query:'__resetTracingStateForTests|flushSpans'})
+      ]};
+      await page.evaluate(message => window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update', {data: JSON.stringify(message)})), {...retainedTrace,body:JSON.stringify(scripted)});
+      await progress.getByText('Checked whether messages and actions appear under the same task').waitFor();
+      assert.match(await progress.innerText(), /Checked which files have changed/);
+      assert.doesNotMatch(await progress.textContent(), /Get-Content|node:fs|import fs|git status|private.js|resetTracing|flushSpans|Running a command/);
+      assert.equal(await progress.locator('pre, .trace-call').count(),0);
+      const mark=await progress.locator('.mark').first().boundingBox();
+      const line=await summaries.first().boundingBox();
+      assert.ok(Math.abs(mark.y-line.y)<6, 'step marks align with their own text');
+      await page.evaluate(message => window.nimbusTestEvents.dispatchEvent(new MessageEvent('message_update', {data: JSON.stringify(message)})), retainedTrace);
       await page.locator('#thread').evaluate(el => { el.scrollTop = el.scrollHeight; });
       await settled(page);
       // Simulate an attachment taking its final size after the first render.
@@ -178,7 +195,7 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(name + ' a
       await page.locator('[data-latest]').click();
       await atBottom(page);
       assert.equal(reads.filter(path => path === '/api/run-owners').length, 1, 'worker lookup remains deduplicated and batched');
-      assert.deepEqual(reads.filter(path => path.startsWith('/api/runs/')), ['/api/runs/301'], 'only the stale trace on an idle worker requires a lookup');
+      assert.deepEqual(reads.filter(path => path.startsWith('/api/runs/')), ['/api/runs/344/events','/api/runs/301'], 'one truncated script lookup and one stale run check');
       assert.deepEqual(mutations, []);
       assert.deepEqual(errors, []);
       await page.close();
