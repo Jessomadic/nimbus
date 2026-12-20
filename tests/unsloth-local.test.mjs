@@ -23,6 +23,7 @@ async function fake(state={}){
     const active=s.loaded[0]||null;
     if(req.url==='/v1/models')return json(200,{object:'list',data:['m/one','m/two'].map(id=>({id,object:'model',owned_by:'unsloth-studio',loaded:s.loaded.includes(id),status:{value:s.loaded.includes(id)?'loaded':'unloaded'},native_context_length:262144,...(s.loaded.includes(id)?{context_length:s.ctx,max_context_length:Math.max(65536,s.ctx)}:{})}))});
     if(req.url==='/v1/status')return json(200,{active_model:active,loaded:s.loaded,context_length:active?s.ctx:null,max_context_length:active?Math.max(65536,s.ctx):null,parallel_slots:active?s.slots:null,supports_tools:!!active,load_in_flight:false});
+    if(req.url.startsWith('/api/inference/sampling-defaults')){s.samplingLookups=(s.samplingLookups||0)+1;if(s.noSampling)return json(404,{error:'not found'});return json(200,{temperature:1.0,top_p:0.95,top_k:20,min_p:0.0,presence_penalty:0.0});}
     if(req.url==='/v1/load-progress')return json(200,{phase:null,bytes_loaded:0,bytes_total:0,fraction:0,warning:null});
     if(req.url==='/v1/load'){
       s.loads.push(JSON.parse(raw));
@@ -165,6 +166,23 @@ test('two agents on the one local slot are not interleaved step by step, so each
   assert.equal(seen.length,8);
   const switches=seen.filter((x,i)=>i&&x[0]!==seen[i-1][0]).length;
   assert.ok(switches<=1,'agents were interleaved: '+seen.join(','));
+});
+// A fixed low temperature makes Qwen-family models repeat themselves endlessly; the model
+// maker's recommended sampling (from Unsloth) is used instead, looked up once per model.
+test('chats use the model maker recommended sampling, looked up once, not a fixed low temperature',async t=>{
+  const f=await fake({loaded:['m/one'],ctx:131072});t.after(f.close);
+  const c=cfg(f.port);
+  await localChat(user,{c,guard:noGuard});await localChat(user,{c,guard:noGuard});
+  const body=f.s.lastChat;
+  assert.equal(body.temperature,1.0);assert.equal(body.top_p,0.95);assert.equal(body.top_k,20);assert.equal(body.min_p,0.0);
+  assert.equal(f.s.samplingLookups,1,'looked up once per model, not per step');
+});
+test('without a recommendation the server default sampling is used, and structured routing stays low',async t=>{
+  const f=await fake({loaded:['m/one'],ctx:131072,noSampling:true});t.after(f.close);
+  await localChat(user,{c:cfg(f.port),guard:noGuard});
+  assert.equal(f.s.lastChat.temperature,undefined,'no forced 0.2');
+  await localChat(user,{c:cfg(f.port),guard:noGuard,jsonSchema:{type:'object',properties:{},additionalProperties:false}});
+  assert.equal(f.s.lastChat.temperature,0.2);
 });
 test('availability is cached for about 15 seconds',async t=>{
   const f=await fake();const c=cfg(f.port);

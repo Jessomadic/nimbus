@@ -3,7 +3,15 @@
 const INSPECTION = new Set(['task_history', 'team_status', 'read_file', 'tool_catalog', 'capabilities', 'question_inbox', 'code_search', 'view_image', 'tool_request_status', 'skills']);
 const NEUTRAL = new Set(['update_plan', 'worker_result']);
 const NOTICE_EVERY = 15, PAUSE_AT = 90;
-const reads = (name, args) => INSPECTION.has(name) || (name === 'shared_note' && args?.content === undefined);
+// A shell command that only reads: starts with a read command, and nothing in it writes,
+// redirects or runs code. Conservative: anything unrecognised counts as an action.
+const READ_START = /^\s*(?:cd\s+[^;&|]+[;&]+\s*)?(?:get-content|gc|cat|type|select-string|sls|get-childitem|gci|ls|dir|rg|grep|findstr|head|tail|wc|test-path|get-item|measure-object|git\s+(?:status|log|diff|show|ls-files|grep|blame|rev-parse))\b/i;
+const WRITES = /(^|[^-])>|\b(?:set-content|add-content|out-file|remove-item|new-item|move-item|copy-item|rename-item|clear-content|rm|del|mv|cp|mkdir|node|npm|npx|python|py|pwsh|powershell|cmd|invoke-webrequest|iwr|curl|wget|start-process|invoke-expression|iex)\b|\bgit\s+(?:commit|push|pull|checkout|switch|reset|apply|add|merge|rebase|stash|clean|restore|tag)\b/i;
+export function readOnlyShell(command) {
+  const text = String(command || '');
+  return READ_START.test(text) && !WRITES.test(text);
+}
+const reads = (name, args) => INSPECTION.has(name) || (name === 'shared_note' && args?.content === undefined) || (name === 'shell' && readOnlyShell(args?.command));
 
 export function observeInspection(state, name, args) {
   if (NEUTRAL.has(name)) return { notice: '' };
@@ -36,4 +44,33 @@ export function observeRepeatedChange(state, name, args, result) {
   }
   if (times === 3) return { notice: `You have applied this identical change 3 times and it produced the same result each time: it is already in place. Do not apply it again. Run a different check, or change a different cause, or report what is blocking you.` };
   return { notice: '' };
+}
+
+// The same result again and again, with only the arguments changing, is no new
+// information: paging past the end of a file (task 2936: 668 empty reads in a row), or
+// rerunning a check whose outcome never changes. Volatile fields (session ids, process ids,
+// timestamps) are ignored. Waiting on a child task or a running process is not counted.
+const POLLING = new Set(['worker_result', 'tool_request_status', 'write_stdin', 'question_inbox', 'team_status', 'update_plan']);
+const VOLATILE = /^(?:id|pid|sessionId|callId|startedAt|endedAt|observedAt|updatedAt|durationMs|elapsedMs|cwd|nextOffset|offset)$/;
+const stable = value => Array.isArray(value) ? value.map(stable)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !VOLATILE.test(key)).map(([key, item]) => [key, stable(item)])) : value;
+const SAME_NOTICE = 5, SAME_PAUSE = 12;
+export function observeSameResult(state, name, args, result) {
+  if (POLLING.has(name)) return { notice: '' };
+  const fingerprint = createHash('sha256').update(JSON.stringify([name, stable(result)])).digest('hex');
+  const previous = state.sameResult;
+  const count = previous?.fingerprint === fingerprint ? previous.count + 1 : 1;
+  state.sameResult = { fingerprint, count };
+  if (count >= SAME_PAUSE) {
+    state.noProgress = true;
+    throw Object.assign(new Error(`${count} calls in a row returned exactly the same result (${name}); no new information. Checkpoint retained for inspection`), { pause: true, code: 'no_progress' });
+  }
+  if (count === SAME_NOTICE) return { notice: `Your last ${count} calls returned exactly the same result, so they gave you no new information. If you were reading part of a file you are probably past its end. Stop repeating this; use what you have, try a different approach, or report what is blocking you.` };
+  return { notice: '' };
+}
+
+// Make an empty result explicit: "printed nothing" is easy to miss in an empty string.
+export function resultHint(name, result) {
+  if (name !== 'shell' || !result || result.exitCode !== 0 || result.output || result.stderr) return null;
+  return { note: 'The command printed nothing. If you were reading part of a file, you are past its end.' };
 }

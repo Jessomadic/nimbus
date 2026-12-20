@@ -161,6 +161,7 @@ test('local inference receives mid-request context before its next model step an
     res.setHeader('content-type','application/json');
     if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
     if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'context-local-fixture',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:131072}]}));return;}
+    if(req.url.startsWith('/api/inference/sampling-defaults')){res.statusCode=404;res.end('{}');return;}
     if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'context-local-fixture',loaded:['context-local-fixture'],context_length:131072,max_context_length:131072,supports_tools:true,load_in_flight:false}));return;}
     let raw='';for await(const chunk of req)raw+=chunk;
     const input=JSON.parse(raw);requests.push(input);

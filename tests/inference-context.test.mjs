@@ -42,6 +42,7 @@ test('local adapter fits history to the actually loaded context and reserves gen
     res.setHeader('content-type','application/json');
     if(req.url==='/api/health')return res.end('{"status":"healthy"}');
     if(req.url==='/v1/models')return res.end(JSON.stringify({object:'list',data:[{id:'local-fixture',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:8192}]}));
+    if(req.url.startsWith('/api/inference/sampling-defaults')){res.statusCode=404;return res.end('{}');}
     if(req.url==='/v1/status')return res.end(JSON.stringify({active_model:'local-fixture',loaded:['local-fixture'],context_length:8192,max_context_length:131072,supports_tools:true,load_in_flight:false}));
     let raw='';for await(const chunk of req)raw+=chunk;body=JSON.parse(raw);
     res.end(JSON.stringify({model:'local-fixture',choices:[{finish_reason:'stop',message:{role:'assistant',content:'READY'}}]}));

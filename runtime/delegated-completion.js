@@ -1,3 +1,4 @@
+import {sameCheckArgs} from './check-args.js';
 import fs from 'node:fs';
 import {verifyOwned,verifyPins} from './required-completion.js';
 import path from 'node:path';
@@ -61,13 +62,15 @@ export function inspectDelegatedCompletion({binding,run,rows,signal,requiredComp
   const missing=[],files=[];
   if([1,2].includes(binding.contract.version)){try{verifyOwned(binding.contract);verifyPins([...binding.contract.inputPins,...binding.contract.sourcePins,...(binding.contract.artifactPins||[])]);}catch(e){missing.push(e.message);}}
   let lastCheck=-1;
+  // A run with an added timeoutSeconds is the same required check (see check-args.js).
+  const sameCheck=sameCheckArgs;
   const accepted=[];
   const successful=(r,check)=>{const v=parse(r?.result);return r?.state==='done'&&v?.pass===true&&v.exitCode===0&&!v.timedOut&&v.command?.executable&&check.assertions.every(a=>isDeepStrictEqual(at(v,a.path),a.equals));};
   const checks=binding.contract.checks;
   for(let n=0;n<checks.length;n++){
     const check=checks[n];
-    const index=rows.findLastIndex(r=>r.name==='run_checks'&&isDeepStrictEqual(parse(r.args),check.args));
-    if(index<0||!successful(rows[index],check))missing.push('Check '+n+': latest run_checks must succeed with exact args and assertions');
+    const index=rows.findLastIndex(r=>r.name==='run_checks'&&sameCheck(parse(r.args),check.args));
+    if(index<0||!successful(rows[index],check))missing.push('Check '+n+': latest run_checks must succeed; run exactly run_checks '+JSON.stringify(check.args));
     else accepted.push(index);
     lastCheck=Math.max(lastCheck,index);
   }
@@ -92,8 +95,11 @@ export function inspectDelegatedCompletion({binding,run,rows,signal,requiredComp
   const reads=new Set(['read_file','list_files','code_search','project_map','worker_result','tool_catalog','capabilities','update_plan']);
   // Successful required checks form a verification cohort. Other executions,
   // including failed checks, may have side effects and invalidate earlier checks.
-  const lastMutation=rows.findLastIndex((r,i)=>!reads.has(r.name)&&!(r.name==='self_update'&&parse(r.args)?.action==='status'&&Object.keys(parse(r.args)||{}).every(k=>['action','snapshotId'].includes(k)))&&!accepted.includes(i));
-  if(accepted.some(i=>i<lastMutation))missing.push('Fresh checks required after final modifying/executing action');
+  // An earlier passing run of a required check belongs to the same verification cohort; it
+  // is not a change that invalidates a later one. A failed run may have side effects.
+  const passingRequired=r=>r.name==='run_checks'&&checks.some(check=>sameCheck(parse(r.args),check.args)&&successful(r,check));
+  const lastMutation=rows.findLastIndex((r,i)=>!reads.has(r.name)&&!(r.name==='self_update'&&parse(r.args)?.action==='status'&&Object.keys(parse(r.args)||{}).every(k=>['action','snapshotId'].includes(k)))&&!accepted.includes(i)&&!passingRequired(r));
+  if(accepted.some(i=>i<lastMutation))missing.push('Fresh checks required after final modifying/executing action ('+rows[lastMutation].name+'): run again exactly '+checks.map(check=>'run_checks '+JSON.stringify(check.args)).join(' and ')+', then finish without any other modifying or executing action');
   return missing.length?{complete:false,code:'missing_evidence',feedback:missing.join('; '),contractFingerprint:hash(JSON.stringify({files,missing}))}:{complete:true,receipts:accepted.map(i=>rows[i].id),files};
 }
 export function delegatedCompletionDecision(input,state){

@@ -61,7 +61,7 @@ import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
-import {observeInspection,observeRepeatedChange} from './runtime/inspection-streak.js';
+import {observeInspection,observeRepeatedChange,observeSameResult,resultHint} from './runtime/inspection-streak.js';
 
 export const botStatus = new Map();
 const controllers = new Map(), traces = new Map();
@@ -685,7 +685,7 @@ async function execute(runId,prompt) {
       try{chargeToolAttempt(state,name,c.workers);}catch(error){if(error.code==='tool_budget_exhausted'){save();event(runId,'tool.budget_exhausted',{callId,name,...error.budget});}throw error;}
       const step={id:callId,tool:name,text:`${name}(${JSON.stringify(args).slice(0,120)})`,state:'running'};body.steps.push(step);updateMessage(trace.id,body);
       state.messages.push({role:'assistant',content:null,tool_calls:[{id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});save();
-      const result=await journalTool({id:callId,runId,name,args,signal,execute:async()=>{
+      let result=await journalTool({id:callId,runId,name,args,signal,execute:async()=>{
         if(conversationOnly){const scopeError=conversationToolError(name,args);if(scopeError)return scopeError;}
         if(!allowed.has(name))return{error:`Tool not enabled for this worker: ${name}`,gapType:coreTools.some(tool=>tool.function.name===name)?'permission_denied':'not_advertised',nextStep:bot.template==='orchestrator'?'Use team_status and delegate the investigation or execution to a capable specialist with ask_worker.':'Inspect tool_catalog and capabilities. Existing disabled tools need an assignment/permission change; request_tool is for a genuinely absent implementation.'};
         if(attention&&name==='shared_note'&&args.content!==undefined)return{error:'A question-attention task may only read retained project notes; no project or source write authority was granted.',denied:true};
@@ -730,7 +730,7 @@ async function execute(runId,prompt) {
           }});
       }});
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
-      state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});step.state=result?.error?'error':'done';pendingToolFeedback=toolBudgetFeedback(state,c.workers);let readStreak,repeated;try{readStreak=observeInspection(state,name,args);repeated=observeRepeatedChange(state,name,args,result);}finally{save();}for(const note of [readStreak.notice,repeated.notice])if(note)pendingToolFeedback=(pendingToolFeedback?pendingToolFeedback+' ':'')+note;if(pendingToolFeedback)state.messages.push({role:'user',content:'Nimbus host budget notice: '+pendingToolFeedback});save();updateMessage(trace.id,body);
+      {const hint=resultHint(name,result);if(hint)result={...result,...hint};}state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});step.state=result?.error?'error':'done';pendingToolFeedback=toolBudgetFeedback(state,c.workers);let readStreak,repeated,same;try{readStreak=observeInspection(state,name,args);repeated=observeRepeatedChange(state,name,args,result);same=observeSameResult(state,name,args,result);}finally{save();}for(const note of [readStreak.notice,repeated.notice,same.notice])if(note)pendingToolFeedback=(pendingToolFeedback?pendingToolFeedback+' ':'')+note;if(pendingToolFeedback)state.messages.push({role:'user',content:'Nimbus host budget notice: '+pendingToolFeedback});save();updateMessage(trace.id,body);
       if(c.workers.executionMode==='progress') {
         const child=name==='worker_result'?q('SELECT id,parent_run,status FROM runs WHERE id=?').get(Number(args.runId)):null;
         const childProgress=child?.parent_run===runId?q('SELECT max(id) AS last FROM task_events WHERE run_id=?').get(child.id)?.last:null;

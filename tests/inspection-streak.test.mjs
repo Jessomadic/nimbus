@@ -60,3 +60,41 @@ test('a change that was repeated long ago, with other edits in between, is forgo
   for(let i=0;i<45;i++)observeRepeatedChange(state,'apply_patch',patch('other'+i),{files:[{sha256:'o'+i}]});
   assert.equal(observeRepeatedChange(state,'apply_patch',patch(),applied).notice,'');
 });
+
+// Paging past the end of a file returns the same empty result with ever-changing
+// arguments (task 2936 did this 668 times): no new information, yet no exact repeat.
+import {observeSameResult,readOnlyShell,resultHint} from '../runtime/inspection-streak.js';
+const empty={exitCode:0,output:'',stderr:'',cwd:'F:\\x'};
+test('calls that keep returning the identical result get a notice at 5 and pause at 12',()=>{
+  const state={};let note='';
+  for(let i=1;i<=4;i++)note=observeSameResult(state,'shell',{command:'Get-Content a | Select-Object -Skip '+(i*2)},empty).notice;
+  assert.equal(note,'');
+  assert.match(observeSameResult(state,'shell',{command:'x5'},empty).notice,/last 5 calls returned exactly the same result/);
+  assert.throws(()=>{for(let i=6;i<=20;i++)observeSameResult(state,'shell',{command:'x'+i},empty);},e=>e.pause===true&&e.code==='no_progress'&&/12 calls in a row/.test(e.message));
+  assert.equal(state.noProgress,true);
+});
+test('a different result, volatile ids, polling tools and errors are handled sensibly',()=>{
+  const state={};
+  for(let i=0;i<30;i++)observeSameResult(state,'shell',{command:'c'+i},{exitCode:0,output:'line '+i});
+  assert.equal(state.noProgress,undefined);
+  const s2={};let threw=false;
+  try{for(let i=0;i<12;i++)observeSameResult(s2,'exec_command',{command:'node --test x'},{id:'session-'+i,pid:100+i,status:'done',exitCode:1,output:'not ok 1'});}catch{threw=true;}
+  assert.equal(threw,true,'a new session id each run does not hide an identical outcome');
+  const s3={};for(let i=0;i<30;i++){observeSameResult(s3,'worker_result',{runId:5},{status:'running'});observeSameResult(s3,'write_stdin',{sessionId:'s'},{status:'running',output:''});}
+  assert.equal(s3.noProgress,undefined,'waiting on a child task or a running process is not a loop');
+});
+test('read-only shell commands are recognized; anything that writes or runs code is not',()=>{
+  for(const c of ['Get-Content a.txt | Select-Object -Skip 10 -First 5','Select-String -Path x.js -Pattern foo','rg -n foo src','git status --short','git log -3','cat a | head -5','Get-ChildItem -Recurse','Test-Path x','type a.txt'])assert.equal(readOnlyShell(c),true,c);
+  for(const c of ['Get-Content a > b','Set-Content a b','node test.mjs','npm test','git commit -m x','Remove-Item x','Get-Content a | Out-File b','python x.py','git checkout main','Get-Content a; node b.js'])assert.equal(readOnlyShell(c),false,c);
+});
+test('read-only shell commands count toward the read-only streak',()=>{
+  const state={};for(let i=0;i<14;i++)observeInspection(state,'shell',{command:'Get-Content f | Select-Object -Skip '+i});
+  assert.match(observeInspection(state,'shell',{command:'rg foo'}).notice,/15 read-only inspection calls/);
+  observeInspection(state,'shell',{command:'npm test'});assert.equal(state.inspectionStreak,0);
+});
+test('a shell command that printed nothing says so, so the model can tell it is past the end',()=>{
+  assert.match(resultHint('shell',empty).note,/printed nothing/);
+  assert.equal(resultHint('shell',{exitCode:0,output:'x',stderr:''}),null);
+  assert.equal(resultHint('shell',{exitCode:1,output:'',stderr:''}),null);
+  assert.equal(resultHint('read_file',empty),null);
+});

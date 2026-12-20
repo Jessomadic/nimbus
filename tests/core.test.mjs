@@ -214,6 +214,7 @@ test('real HTTP local adapter forwards the common tool schema and history',async
     res.setHeader('content-type','application/json');
     if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
     if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'test-local',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:8192,context_length:8192}]}));return;}
+    if(req.url.startsWith('/api/inference/sampling-defaults')){res.statusCode=404;res.end('{}');return;}
     if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'test-local',loaded:['test-local'],context_length:8192,max_context_length:8192,supports_tools:true,load_in_flight:false}));return;}
     let body='';for await(const c of req)body+=c;received=JSON.parse(body);
     res.end(JSON.stringify({model:'test-local',choices:[{finish_reason:'stop',message:{role:'assistant',content:'ready'}}],usage:{prompt_tokens:8,completion_tokens:1}}));

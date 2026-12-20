@@ -5,6 +5,27 @@ import {inferenceView} from './inference-context.js';
 import { localError, unslothFetch, readCatalog, ensureServer, ensureModel, underfitted, localBusy, probeHealth, canStartServer } from './local-service.js';
 
 const AVAILABILITY_TTL_MS = 15000;
+// The model maker's recommended sampling, from Unsloth, looked up once per model. A fixed
+// low temperature (Nimbus sent 0.2) makes Qwen-family models fall into endless repetition;
+// Unsloth recommends temperature 1.0, top_p 0.95, top_k 20 for Qwen4. Without a
+// recommendation nothing is forced and the server default applies.
+const SAMPLING_KEYS = ['temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty'];
+const samplingCache = new Map();
+async function recommendedSampling(c, model, signal) {
+  const key = c.local.baseUrl + '|' + model;
+  if (samplingCache.has(key)) return samplingCache.get(key);
+  try {
+    const response = await unslothFetch(c, '/api/inference/sampling-defaults?recommended=true&model=' + encodeURIComponent(model), { timeoutMs: 10000, signal });
+    let value = null;
+    if (response.ok) {
+      const data = await response.json();
+      value = Object.fromEntries(SAMPLING_KEYS.filter(k => Number.isFinite(data?.[k])).map(k => [k, data[k]]));
+      if (!Object.keys(value).length) value = null;
+    }
+    samplingCache.set(key, value);
+    return value;
+  } catch (error) { if (signal?.aborted) throw error; return null; }
+}
 let availability = null, lastFailure = null;
 // Full GPU memory or RAM never refuses local work: the model spills from VRAM to RAM to
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
@@ -52,7 +73,9 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
       catch{visual.push({role:'user',content:'A retained image changed or is unavailable. Use view_image again before making visual claims.'});}
     }
     // The model field is informational for Unsloth: the active model answers.
-    const body = { model: selected, messages:[...inference,...visual], stream: false, temperature: 0.2, max_tokens: reserve };
+    // Structured routing replies stay near-deterministic; agent turns use the model's own sampling.
+    const sampling = jsonSchema ? { temperature: 0.2 } : (await recommendedSampling(c, selected, signal)) || {};
+    const body = { model: selected, messages:[...inference,...visual], stream: false, ...sampling, max_tokens: reserve };
     if (tools?.length) body.tools = tools;
     if (jsonSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'nimbus_route', strict: true, schema: jsonSchema } };
     requireEnabled();

@@ -213,6 +213,7 @@ test('actual local runner reenters its completion boundary, answers owned questi
  const requests=[];let ticket;
  const server=http.createServer(async(req,res)=>{res.setHeader('content-type','application/json');if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
    if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'question-local',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:131072}]}));return;}
+   if(req.url.startsWith('/api/inference/sampling-defaults')){res.statusCode=404;res.end('{}');return;}
    if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'question-local',loaded:['question-local'],context_length:131072,max_context_length:131072,supports_tools:true,load_in_flight:false}));return;}
    let raw='';for await(const chunk of req)raw+=chunk;const input=JSON.parse(raw);requests.push(input);
    const count=requests.length,message=count===1?{role:'assistant',content:'Premature local final'}:count===2?{role:'assistant',content:null,tool_calls:[{id:'local-inbox',type:'function',function:{name:'question_inbox',arguments:'{}'}}]}:count===3?{role:'assistant',content:null,tool_calls:[{id:'local-answer',type:'function',function:{name:'answer_worker_question',arguments:JSON.stringify({questionId:ticket.id,expectedVersion:ticket.version,answers:['Use the authorized local fixture'],reason:'Existing task decision'})}}]}:{role:'assistant',content:'LOCAL_ANSWER_HANDLED'};

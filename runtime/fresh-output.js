@@ -1,3 +1,4 @@
+import {sameCheckArgs} from './check-args.js';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -17,7 +18,7 @@ export async function observeFreshCheck({db,runId,callId,name,args,signal,execut
  const row=db.prepare('SELECT binding FROM required_completion_bindings WHERE run=?').get(runId);
  if(!row)return execute();
  const binding=JSON.parse(row.binding),c=binding.contract;
- if(c.version!==2||!c.checks.some(k=>isDeepStrictEqual(k.args,args)))return execute();
+ if(c.version!==2||!c.checks.some(k=>sameCheckArgs(args,k.args)))return execute();
  const run=db.prepare('SELECT * FROM runs WHERE id=?').get(runId);
  if(binding.runId!==runId||binding.parentRun!==run.parent_run)throw Error('Fresh check identity mismatch');
  const before=capture(c);
