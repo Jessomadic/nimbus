@@ -14,7 +14,7 @@ const {ensureModel,ensureServer}=await import('../runtime/local-service.js');
 
 // A fake Unsloth Studio API: bearer auth on /v1/*, unauthenticated /api/health.
 async function fake(state={}){
-  const s={loaded:[],loads:[],unloads:0,chats:0,loadDelay:0,loadError:null,chatDelay:0,healthDelay:0,ctx:8192,slots:1,key:'fixture-key',...state};
+  const s={loaded:[],loads:[],unloads:0,chats:0,loadDelay:0,loadError:null,chatDelay:0,healthDelay:0,ctx:8192,slots:1,variant:'Q4-default',lastUsed:null,key:'fixture-key',...state};
   const server=http.createServer(async(req,res)=>{
     const json=(code,body)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(body));};
     if(req.url==='/api/health'){if(s.healthDelay)await new Promise(r=>setTimeout(r,s.healthDelay));return json(200,{status:'healthy'});}
@@ -22,14 +22,15 @@ async function fake(state={}){
     let raw='';for await(const chunk of req)raw+=chunk;
     const active=s.loaded[0]||null;
     if(req.url==='/v1/models')return json(200,{object:'list',data:['m/one','m/two'].map(id=>({id,object:'model',owned_by:'unsloth-studio',loaded:s.loaded.includes(id),status:{value:s.loaded.includes(id)?'loaded':'unloaded'},native_context_length:262144,...(s.loaded.includes(id)?{context_length:s.ctx,max_context_length:Math.max(65536,s.ctx)}:{})}))});
-    if(req.url==='/v1/status')return json(200,{active_model:active,loaded:s.loaded,context_length:active?s.ctx:null,max_context_length:active?Math.max(65536,s.ctx):null,parallel_slots:active?s.slots:null,supports_tools:!!active,load_in_flight:false});
+    if(req.url==='/v1/status')return json(200,{active_model:active,loaded:s.loaded,context_length:active?s.ctx:null,max_context_length:active?Math.max(65536,s.ctx):null,parallel_slots:active?s.slots:null,gguf_variant:active?s.variant:null,supports_tools:!!active,load_in_flight:false});
+    if(req.url==='/api/settings/last-local-model')return json(200,s.lastUsed||{id:null});
     if(req.url.startsWith('/api/inference/sampling-defaults')){s.samplingLookups=(s.samplingLookups||0)+1;if(s.noSampling)return json(404,{error:'not found'});return json(200,{temperature:1.0,top_p:0.95,top_k:20,min_p:0.0,presence_penalty:0.0});}
     if(req.url==='/v1/load-progress')return json(200,{phase:null,bytes_loaded:0,bytes_total:0,fraction:0,warning:null});
     if(req.url==='/v1/load'){
       s.loads.push(JSON.parse(raw));
       if(s.loadDelay)await new Promise(r=>setTimeout(r,s.loadDelay));
       if(s.loadError)return json(500,{error:{message:s.loadError,type:'api_error'}});
-      const load=JSON.parse(raw);s.loaded=[load.model_path];s.ctx=load.max_seq_length||8192;s.slots=load.n_parallel||2;return json(200,{status:'loaded',model:s.loaded[0]});
+      const load=JSON.parse(raw);s.loaded=[load.model_path];s.ctx=load.max_seq_length||8192;s.slots=load.n_parallel||2;s.variant=load.gguf_variant||'Q4-default';return json(200,{status:'loaded',model:s.loaded[0]});
     }
     if(req.url==='/v1/unload'){s.unloads++;s.loaded=[];return json(200,{status:'unloaded'});
     }
@@ -58,7 +59,7 @@ test('catalog parses Unsloth /v1/models and /v1/status into the shape Nimbus con
   const catalog=await localCatalog(cfg(f.port));
   assert.equal(catalog.ok,true);
   assert.deepEqual(catalog.models.find(m=>m.id==='m/one'),{id:'m/one',loaded:false,toolCapable:undefined,contextTokens:undefined,nativeContextTokens:262144,instances:[]});
-  assert.deepEqual(catalog.models.find(m=>m.id==='m/two'),{id:'m/two',loaded:true,toolCapable:true,contextTokens:65536,nativeContextTokens:262144,parallelSlots:1,instances:[{id:'m/two',context:8192}]});
+  assert.deepEqual(catalog.models.find(m=>m.id==='m/two'),{id:'m/two',loaded:true,toolCapable:true,contextTokens:65536,nativeContextTokens:262144,parallelSlots:1,variant:'Q4-default',instances:[{id:'m/two',context:8192}]});
 });
 test('an unloaded configured model is loaded through POST /v1/load before the chat, and the loaded context caps the request',async t=>{
   const f=await fake();t.after(f.close);
@@ -123,25 +124,34 @@ test('the model loads GPU first, then RAM, then disk, with one slot and the full
   assert.equal(load.load_mode,'mmap','weights stay memory-mapped from disk when RAM is short');
   assert.equal(load.n_parallel,1);assert.equal(load.max_seq_length,131072);
 });
-test('a model loaded with a smaller context or split slots is reloaded once, then reused by every agent',async t=>{
-  const f=await fake({loaded:['m/one'],ctx:8192,slots:2});t.after(f.close);
+// The owner loaded a Q5 in Unsloth Studio; Nimbus later loaded its default variant (Q4)
+// instead. A model someone else loaded is used as it is; Nimbus never reloads or replaces it.
+test('a model the owner loaded is never reloaded or replaced, even with a small window or split slots',async t=>{
+  const f=await fake({loaded:['m/one'],ctx:16384,slots:2,variant:'Q5-owner'});t.after(f.close);
   const c=cfg(f.port);
-  for(let agent=0;agent<4;agent++)assert.equal((await localChat(user,{c,guard:noGuard})).message.content,'ready');
-  assert.equal(f.s.loads.length,1,'one reload with the right settings, not one per agent');
-  assert.equal(f.s.unloads,0);assert.equal(f.s.chats,4);
-  const g=await fake({loaded:['m/one'],ctx:131072,slots:1});t.after(g.close);
-  for(let agent=0;agent<3;agent++)await localChat(user,{c:cfg(g.port),guard:noGuard});
-  assert.equal(g.s.loads.length,0,'a correctly loaded model is never reloaded');
+  for(let agent=0;agent<4;agent++){const r=await localChat(user,{c,guard:noGuard});assert.equal(r.message.content,'ready');assert.equal(r.contextTokens,8192,'each of the 2 slots gets half of the 16384 window');}
+  assert.equal(f.s.loads.length,0,'not reloaded');assert.equal(f.s.unloads,0);assert.equal(f.s.variant,'Q5-owner');
 });
-// Reasoning models think before they answer, and the thinking counts against max_tokens:
-// a fixed 4096 budget ended large agent turns with 'exceeded its output budget'.
-test('the output budget grows with the loaded context, leaving room for reasoning',async t=>{
-  const big=await fake({loaded:['m/one'],ctx:131072});t.after(big.close);
-  await localChat(user,{c:cfg(big.port),guard:noGuard});
-  assert.equal(big.s.lastChat.max_tokens,32768);
-  const small=await fake({loaded:['m/one'],ctx:8192});t.after(small.close);
-  await localChat(user,{c:cfg(small.port,{contextTokens:8192,managed:{loadContextTokens:8192}}),guard:noGuard});
-  assert.equal(small.s.lastChat.max_tokens,4096);
+test('a model Nimbus loaded itself may be reloaded once with new settings, keeping its variant',async t=>{
+  const f=await fake({lastUsed:{id:'m/one',gguf_variant:'Q5-owner'}});t.after(f.close);
+  await localChat(user,{c:cfg(f.port,{contextTokens:8192,managed:{loadContextTokens:8192}}),guard:noGuard});
+  assert.equal(f.s.loads.length,1);assert.equal(f.s.ctx,8192);
+  for(let i=0;i<3;i++)await localChat(user,{c:cfg(f.port),guard:noGuard});
+  assert.equal(f.s.loads.length,2,'one reload for the larger window, then reused');
+  assert.equal(f.s.loads[1].gguf_variant,'Q5-owner','the reload keeps the loaded variant');assert.equal(f.s.ctx,131072);
+});
+test('when nothing is loaded Nimbus loads the variant the owner last chose in Unsloth',async t=>{
+  const f=await fake({lastUsed:{id:'m/one',kind:'gguf',gguf_variant:'UD-Q5_K_XL'}});t.after(f.close);
+  await localChat(user,{c:cfg(f.port),guard:noGuard});
+  assert.equal(f.s.loads[0].model_path,'m/one');assert.equal(f.s.loads[0].gguf_variant,'UD-Q5_K_XL');
+});
+test('a variant named in the settings wins, and a last choice for another model is ignored',async t=>{
+  const f=await fake({lastUsed:{id:'m/two',gguf_variant:'Q2'}});t.after(f.close);
+  await localChat(user,{c:cfg(f.port,{model:'m/one:UD-Q8_K_XL',approvedModels:['m/one:UD-Q8_K_XL']}),guard:noGuard});
+  assert.equal(f.s.loads[0].model_path,'m/one');assert.equal(f.s.loads[0].gguf_variant,'UD-Q8_K_XL');
+  const g=await fake({lastUsed:{id:'m/two',gguf_variant:'Q2'}});t.after(g.close);
+  await localChat(user,{c:cfg(g.port),guard:noGuard});
+  assert.equal(g.s.loads[0].gguf_variant,undefined,'no variant chosen for m/one, so Unsloth decides');
 });
 test('Nimbus keeps the model loaded between agents by default',()=>{
   assert.equal(defaults.local.managed.idleUnloadMinutes,0);

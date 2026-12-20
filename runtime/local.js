@@ -58,7 +58,9 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     const current = catalog.models.find(m => m.id === selected);
     if (!current?.loaded || underfitted(c, current)) catalog = await ensureModel(c, selected, { signal });
     const entry=catalog.models.find(m=>m.id===selected);
-    const capacities=[c.local.contextTokens,entry?.contextTokens,...(entry?.instances||[]).map(instance=>instance.context)].filter(value=>Number.isFinite(value)&&value>0);
+    // A window split across parallel slots: each request gets one slot's share.
+    const slots=entry?.parallelSlots>1?entry.parallelSlots:1;
+    const capacities=[c.local.contextTokens,entry?.contextTokens,...(entry?.instances||[]).map(instance=>Number.isFinite(instance.context)?Math.floor(instance.context/slots):instance.context)].filter(value=>Number.isFinite(value)&&value>0);
     const contextTokens=Math.min(...capacities);
     // Output budget, including the model's reasoning tokens: a quarter of the window,
     // between 4096 and 32768. Structured routing replies stay small.

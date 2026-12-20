@@ -118,3 +118,28 @@ test('a different failure, or a passing check, restarts the count',()=>{
   observeSameOutcome(state,'run_checks',{},{pass:true,exitCode:0,command:{executable:'node'}});
   for(let i=0;i<3;i++)assert.equal(observeSameOutcome(state,'exec_command',{},failed('d'+i)).notice,'');
 });
+
+// Busy but not converging: every call different, yet the tests never get better. Task 2761
+// went 7/2 -> 9/1 -> 10/0 over an hour, which is progress and must not be stopped.
+import {observeTestProgress} from '../runtime/inspection-streak.js';
+const run=(pass,fail)=>({status:'done',exitCode:fail?1:0,output:`noise\nℹ tests ${pass+fail}\nℹ pass ${pass}\nℹ fail ${fail}\n`});
+test('test runs that never beat the best result get a notice at 6 and pause at 15',()=>{
+  const state={};observeTestProgress(state,'exec_command',{},run(9,1));
+  let note='';for(let i=1;i<=5;i++)note=observeTestProgress(state,'exec_command',{},run(9,1)).notice;
+  assert.equal(note,'');
+  assert.match(observeTestProgress(state,'exec_command',{},run(8,2)).notice,/6 test runs in a row have not improved on your best result \(9 passed, 1 failed\)/);
+  assert.throws(()=>{for(let i=0;i<20;i++)observeTestProgress(state,'exec_command',{},run(9,1));},e=>e.pause===true&&e.code==='no_progress'&&/15 test runs/.test(e.message));
+});
+test('the real 2761 history keeps going: fewer failures or more passes count as progress',()=>{
+  const state={};const history=[[7,2],[8,2],[8,2],[9,1],[9,1],[9,1],[9,1],[9,1],[9,1],[9,1],[9,1],[10,0]];
+  for(const [p,f] of history)observeTestProgress(state,'exec_command',{},run(p,f));
+  assert.equal(state.noProgress,undefined);
+  assert.equal(state.testProgress?.since??0,0,'all passing resets the count');
+});
+test('outputs without a test summary, and nested summaries, use only the last summary',()=>{
+  const state={};
+  for(let i=0;i<30;i++)observeTestProgress(state,'exec_command',{},{status:'done',exitCode:0,output:'no summary here'});
+  assert.equal(state.noProgress,undefined);
+  const nested={status:'done',exitCode:1,output:'# pass 0\n# fail 0\n...\nℹ pass 9\nℹ fail 1\n'};
+  observeTestProgress(state,'exec_command',{},nested);assert.deepEqual(state.testProgress.best,{pass:9,fail:1});
+});

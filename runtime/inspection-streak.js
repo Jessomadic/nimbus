@@ -91,3 +91,28 @@ export function observeSameOutcome(state, name, args, result) {
   if (count % SAME_FAILURE_EVERY) return { notice: '' };
   return { notice: `Your last ${count} failed commands ended with exactly the same output even though you changed things in between, so your changes are not reaching the failure. Run the failing command once and read its complete output (do not filter it with Select-String, findstr or similar), find the exact failing test and line, and change your approach, or report what is blocking you.` };
 }
+
+// Busy but not converging: each call differs, but the test results never get better.
+// Measured from the last test summary in a command's output (node --test "ℹ pass/fail" or
+// TAP "# pass/fail"; nested summaries come earlier). Fewer failures, or more passes with as
+// few failures, is progress. A notice after 6 runs without improving on the best result, a
+// pause after 15, so a task that cannot converge stops and reports instead of churning.
+const PROGRESS_NOTICE = 6, PROGRESS_PAUSE = 15;
+const lastCount = (text, word) => { const all = [...text.matchAll(new RegExp('(?:^|\\n)\\s*(?:ℹ|#)\\s*' + word + '\\s+(\\d+)', 'g'))]; return all.length ? Number(all.at(-1)[1]) : null; };
+export function observeTestProgress(state, name, args, result) {
+  if (!OUTCOMES.has(name) || !result || result.status === 'running') return { notice: '' };
+  const text = String(result.output ?? '') + '\n' + String(result.stderr ?? '');
+  const pass = lastCount(text, 'pass'), fail = lastCount(text, 'fail');
+  if (pass === null || fail === null) return { notice: '' };
+  if (fail === 0 && pass > 0) { delete state.testProgress; return { notice: '' }; }
+  const best = state.testProgress?.best;
+  if (!best || fail < best.fail || (fail === best.fail && pass > best.pass)) { state.testProgress = { best: { pass, fail }, since: 0 }; return { notice: '' }; }
+  const since = state.testProgress.since + 1;
+  state.testProgress = { best, since };
+  if (since >= PROGRESS_PAUSE) {
+    state.noProgress = true;
+    throw Object.assign(new Error(`${since} test runs in a row without improving on the best result (${best.pass} passed, ${best.fail} failed). Paused for review: the remaining failure may need a different approach or a stronger model. Checkpoint retained`), { pause: true, code: 'no_progress' });
+  }
+  if (since === PROGRESS_NOTICE) return { notice: `${since} test runs in a row have not improved on your best result (${best.pass} passed, ${best.fail} failed). Your recent changes are not helping. Step back: read the failing test and the code it exercises, form one specific hypothesis, and test it; or report what is blocking you.` };
+  return { notice: '' };
+}

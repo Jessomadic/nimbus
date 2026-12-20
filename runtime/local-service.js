@@ -156,6 +156,7 @@ export async function readCatalog(c, { timeoutMs = null, signal } = {}) {
       contextTokens: m.max_context_length ?? (isActive ? status.max_context_length : undefined) ?? undefined,
       ...(Number.isFinite(m.native_context_length) ? { nativeContextTokens: m.native_context_length } : {}),
       ...(loaded && isActive && Number.isFinite(status.parallel_slots) ? { parallelSlots: status.parallel_slots } : {}),
+      ...(loaded && isActive && typeof status.gguf_variant === 'string' ? { variant: status.gguf_variant } : {}),
       instances: loaded ? [{ id: m.id, context: context ?? undefined }] : [] };
   });
   return { ok: true, models, loadInFlight: status.load_in_flight === true };
@@ -181,20 +182,44 @@ export function localBusy(c) { busy++; clearTimeout(idleTimer); return () => { b
 export function targetContext(c, entry) {
   return Math.min(c.local.managed.loadContextTokens, c.local.contextTokens, entry?.nativeContextTokens || Infinity);
 }
-// Loaded with a smaller window than the target, or split into parallel slots (each slot
-// gets only part of the window): worth one reload with Nimbus's settings.
+// A model id may name its GGUF variant: 'unsloth/Qwen4-35B-A3B-GGUF:UD-Q5_K_XL'. A path such
+// as 'C:\\models\\x.gguf' is not split: the part after the last colon has a slash.
+export function splitModel(model) {
+  const i = String(model).lastIndexOf(':'), repo = String(model).slice(0, i), variant = String(model).slice(i + 1);
+  return i > 0 && repo.includes('/') && variant && !/[\\/]/.test(variant) ? { repo, variant } : { repo: String(model), variant: null };
+}
+// The variant to load when nothing is loaded: the one named in the settings, otherwise the
+// one the owner last chose in Unsloth Studio for this model. Without either, Unsloth picks
+// its default. (Nimbus once loaded the default Q4 right after the owner's Q5 was unloaded.)
+async function chosenVariant(c, model, signal) {
+  const { repo, variant } = splitModel(model);
+  if (variant) return { repo, variant };
+  try {
+    const last = await unslothJson(c, '/api/settings/last-local-model', { timeoutMs: 10000, signal });
+    if (last?.id === repo && typeof last.gguf_variant === 'string' && last.gguf_variant) return { repo, variant: last.gguf_variant };
+  } catch (error) { if (signal?.aborted) throw error; }
+  return { repo, variant: null };
+}
+// Loaded with a smaller window than the target, or split into parallel slots.
 export const underfitted = (c, entry) => entry?.loaded && ((entry.instances?.[0]?.context ?? Infinity) < targetContext(c, entry) || entry.parallelSlots > 1);
-// One reload attempt per model per process: a server that caps the context anyway is
-// accepted as is, so agents never cycle the model up and down.
+const isLoaded = (catalog, model) => {
+  const { repo, variant } = splitModel(model);
+  return !!(catalog.models.find(m => m.id === model)?.loaded || (variant && catalog.models.some(m => m.id === repo && m.loaded && m.variant === variant)));
+};
+// A model someone else loaded (the owner, in Unsloth Studio) is used exactly as it is: never
+// reloaded or replaced. Only a model Nimbus loaded itself may be reloaded, once per process,
+// with new settings and the same variant, so agents never cycle the model up and down.
 const reloadTried = new Set();
+const ownedHere = (c, model) => owned?.origin === origin(c) && owned.model === model;
 export function ensureModel(c, model, { signal } = {}) {
   return once('model|' + origin(c) + '|' + model, async () => {
     const before = await readCatalog(c, { signal });
     const entry = before.models.find(m => m.id === model);
     const key = origin(c) + '|' + model;
-    if (entry?.loaded && (!underfitted(c, entry) || reloadTried.has(key))) return before;
-    const reload = !!entry?.loaded;
+    if (isLoaded(before, model) && (!underfitted(c, entry) || !ownedHere(c, model) || reloadTried.has(key))) return before;
+    const reload = isLoaded(before, model);
     if (reload) reloadTried.add(key);
+    const { repo, variant } = reload ? { repo: splitModel(model).repo, variant: entry?.variant ?? owned?.variant ?? null } : await chosenVariant(c, model, signal);
     const failed = detail => localError('local_load_failed', `model ${model} failed to load (${detail})`);
     // GPU memory first, then RAM, then disk: 'manual' with gpu_layers -1 hands placement to
     // llama.cpp's --fit, which fills VRAM and keeps the remaining layers in RAM without
@@ -204,19 +229,19 @@ export function ensureModel(c, model, { signal } = {}) {
     // One slot, so a request gets the whole window. No time limit: a large model takes a
     // while to read from disk; the caller's signal still cancels the wait.
     const response = await unslothFetch(c, '/v1/load', { method: 'POST', signal,
-      body: { model_path: model, require_idle: false, force_cancel_active: false, max_seq_length: targetContext(c, entry), gpu_memory_mode: 'manual', gpu_layers: -1, load_mode: 'mmap', n_parallel: 1 } });
+      body: { model_path: repo, ...(variant ? { gguf_variant: variant } : {}), require_idle: false, force_cancel_active: false, max_seq_length: targetContext(c, entry), gpu_memory_mode: 'manual', gpu_layers: -1, load_mode: 'mmap', n_parallel: 1 } });
     const text = await response.text();
     let deferred = null;
     try { deferred = JSON.parse(text)?._deferred_error; } catch {}
     if (!response.ok || deferred) {
       // A reload is an improvement, not a requirement: keep serving the loaded model.
-      if (reload) { const now = await readCatalog(c, { signal }); if (now.models.find(m => m.id === model)?.loaded) return now; }
+      if (reload) { const now = await readCatalog(c, { signal }); if (isLoaded(now, model)) return now; }
       throw failed(errorText(text));
     }
     for (;;) {
       signal?.throwIfAborted();
       const catalog = await readCatalog(c, { signal });
-      if (catalog.models.find(m => m.id === model)?.loaded && !catalog.loadInFlight) { owned = { model }; return catalog; }
+      if ((isLoaded(catalog, model) || catalog.models.find(m => m.id === repo)?.loaded) && !catalog.loadInFlight) { owned = { origin: origin(c), model, variant }; return catalog; }
       if (!catalog.loadInFlight) break;
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
