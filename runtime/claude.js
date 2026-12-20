@@ -320,7 +320,9 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     }
     finalText=typeof result.result==='string'&&result.result?result.result:finalText;
     const u=result.usage||{};
-    usage={inputTokens:(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0),outputTokens:u.output_tokens||0,costUsd:result.total_cost_usd};
+    // Claude's input_tokens excludes cached context; the total includes it, and the cache
+    // read/write parts are kept so Nimbus can show how much came from the prompt cache.
+    usage={inputTokens:(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0),cachedInputTokens:u.cache_read_input_tokens||0,cacheWriteInputTokens:u.cache_creation_input_tokens||0,outputTokens:u.output_tokens||0,costUsd:result.total_cost_usd};
     const models=Object.keys(result.modelUsage||{});if(models.length)usedModel=models.sort((a,b)=>(result.modelUsage[b].outputTokens||0)-(result.modelUsage[a].outputTokens||0))[0];
     return {text:finalText,model:usedModel,threadId:sessionId,usage,unconsumedToolResults:[...unconsumed.values()]};
   }finally{

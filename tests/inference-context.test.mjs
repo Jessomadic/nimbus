@@ -92,3 +92,27 @@ test('a long task with hundreds of actions and per-action budget notices still f
   assert.ok(total>600,'every dropped action is counted');
   for(const m of view.filter(m=>m.role==='tool'))assert.ok(view.some(a=>a.tool_calls?.some(call=>call.id===m.tool_call_id)));
 });
+// A prompt cache (Unsloth/llama.cpp, Claude, OpenAI) only reuses an unchanged beginning.
+// Trimming that moves its cut one exchange per step changes the beginning every step,
+// so the whole prompt is read again each time. The cut must move in large steps.
+test('trimming keeps the start of the prompt unchanged across steps so it can be cached',()=>{
+  const messages=[{role:'user',content:'Original goal and constraints.'}];
+  const step=i=>{messages.push({role:'assistant',content:null,tool_calls:[{id:'call-'+i,type:'function',function:{name:'read_file',arguments:JSON.stringify({path:'f'+i})}}]},{role:'tool',tool_call_id:'call-'+i,content:JSON.stringify({content:'R'.repeat(900+(i*37)%400)})});};
+  let previous=null,compared=0,rereads=0;
+  for(let i=0;i<260;i++){
+    step(i);
+    const view=fitInferenceMessages(messages,{maxChars:60000});
+    assert.ok(JSON.stringify(view).length<=60000);
+    const text=view.map(m=>JSON.stringify(m)).join('\n');
+    if(previous!==null&&i>60){compared++;if(!text.startsWith(previous))rereads++;}
+    previous=text;
+  }
+  assert.ok(compared>150);
+  // About 2% of the budget per step: a quarter-budget cut lasts roughly a dozen steps.
+  assert.ok(rereads<=compared/8,`the prompt start changed on ${rereads} of ${compared} steps`);
+});
+test('the same history always trims the same way, so a restarted or fallback session reuses the cache',()=>{
+  const messages=[{role:'user',content:'Goal.'}];
+  for(let i=0;i<120;i++)messages.push({role:'assistant',content:null,tool_calls:[{id:'c'+i,type:'function',function:{name:'read_file',arguments:'{}'}}]},{role:'tool',tool_call_id:'c'+i,content:JSON.stringify({content:'x'.repeat(1000)})});
+  assert.deepEqual(fitInferenceMessages(structuredClone(messages),{maxChars:24000}),fitInferenceMessages(structuredClone(messages),{maxChars:24000}));
+});

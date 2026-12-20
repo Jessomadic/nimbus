@@ -66,7 +66,7 @@ export const defaults = {
   // Unsloth API server and load `model` itself; unknown legacy keys under it are ignored.
   local: { enabled: true, baseUrl: 'http://127.0.0.1:8888/v1', model: 'lmstudio-community/gemma-4-E4B-it-GGUF',
     approvedModels: ['lmstudio-community/gemma-4-E4B-it-GGUF'], reuseLoaded:true,
-    managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:32768,idleUnloadMinutes:15},
+    managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:131072,idleUnloadMinutes:0},
     contextTokens: 131072, maxConcurrent: 1, resourceCeiling: 90, timeoutSeconds: 240,
     tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:8888/api/health' },
   routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {} },

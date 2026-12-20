@@ -88,11 +88,24 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   for(let i=0;i<copy.length;i++)if(!omitted.has(i)){kept+=sizes[i];count++;}
   const estimate=()=>{const extra=first===undefined?0:JSON.stringify(summary()).length,items=count+(first===undefined?0:1);return 2+kept+extra+Math.max(0,items-1);};
   if(notices.length>1&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
+  // Cut in large, fixed steps. A prompt cache (Unsloth/llama.cpp, Claude, OpenAI) reuses
+  // only an unchanged beginning; dropping just enough each step moved the cut, and with it
+  // the summary near the start, on almost every step, so the whole prompt was read again.
+  // The amount dropped is the overflow rounded up to a quarter of the budget: the cut and
+  // summary then stay byte-identical until the history grows by another quarter. It is
+  // computed from the history alone, so a restart or a provider fallback cuts the same way.
+  // Room for the summary is set aside first, sized as if every exchange were dropped,
+  // so the summary's own growth never forces an extra one-exchange cut.
+  index.push(...groups.flatMap(group=>group.calls));
+  const summaryRoom=JSON.stringify(summary()).length+1;
+  index.length=0;
+  const chunk=Math.max(1,Math.floor(maxChars/4)),target=Math.ceil((estimate()+summaryRoom-maxChars)/chunk)*chunk;
+  let removed=0;
   for(const group of groups){
     first??=group.start;
-    for(let i=group.start;i<=group.end;i++)if(!omitted.has(i)){omitted.add(i);kept-=sizes[i];count--;}
+    for(let i=group.start;i<=group.end;i++)if(!omitted.has(i)){omitted.add(i);kept-=sizes[i];removed+=sizes[i];count--;}
     index.push(...group.calls);
-    if(estimate()>maxChars)continue;
+    if(removed<target||estimate()>maxChars)continue;
     const view=render();
     if(JSON.stringify(view).length<=maxChars)return view;
   }

@@ -25,7 +25,7 @@ import { providerSnapshot, refreshOpenai, runWaterfall, tierAvailability, paidAl
 import { RETRY_ONCE_CODES } from './runtime/provider-limits.js';
 import { getLumos } from './runtime/lumos-registry.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
-import { localChat } from './runtime/local.js';
+import { localChat, releaseLocalSession } from './runtime/local.js';
 import { buildTools, executeTool,coreTools,maintenance } from './runtime/tools.js';
 import {ToolDevelopment} from './runtime/tool-development.js';
 import {developmentHost} from './runtime/tool-development-host.js';
@@ -59,9 +59,12 @@ import {HandoffReservations} from './runtime/handoff-reservations.js';
 import {handoffAuthority} from './runtime/handoff-host.js';
 import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
+import {usageTotals} from './runtime/usage.js';
+import {BotQueue} from './runtime/bot-queue.js';
+import {observeInspection,observeRepeatedChange} from './runtime/inspection-streak.js';
 
 export const botStatus = new Map();
-const queues = new Map(), controllers = new Map(), traces = new Map();
+const controllers = new Map(), traces = new Map();
 const ownedRunIds=new Set();
 let shuttingDown=false;
 let developmentTimer,applicationBootHash=null;
@@ -323,14 +326,15 @@ function enqueue(runId,prompt) {
   const run = q('SELECT * FROM runs WHERE id=?').get(runId);
   if (!run) return;
   if (!botStatus.get(run.bot_id) || botStatus.get(run.bot_id).state==='idle') setStatus(run.bot_id,'queued','Queued');
-  const prev = queues.get(run.bot_id)||Promise.resolve();
   ownedRunIds.add(Number(runId));
-  const next = prev.catch(()=>{}).then(()=>execute(runId,prompt)).catch(e=>{
-    q("UPDATE runs SET status='error',last_error=?,ended_at=unixepoch() WHERE id=? AND status!='stopped'").run(redact(e.message),runId);
-    addMessage(run.thread,'system','error',e.message,runId); setStatus(run.bot_id,'idle','Idle');
-  }).finally(()=>ownedRunIds.delete(Number(runId)));
-  queues.set(run.bot_id,next);
+  // The owner's own request goes ahead of tasks other agents delegated and are still waiting.
+  botQueue.add(run.bot_id,{runId,prompt,thread:run.thread,priority:['user','the user'].includes(run.source)?1:0});
 }
+const botQueue=new BotQueue(item=>execute(item.runId,item.prompt).catch(e=>{
+  q("UPDATE runs SET status='error',last_error=?,ended_at=unixepoch() WHERE id=? AND status!='stopped'").run(redact(e.message),item.runId);
+  const run=q('SELECT bot_id FROM runs WHERE id=?').get(item.runId);
+  addMessage(item.thread,'system','error',e.message,item.runId); if(run)setStatus(run.bot_id,'idle','Idle');
+}).finally(()=>ownedRunIds.delete(Number(item.runId))));
 export function reconcileRunOwnership(){
   const repaired=reconcileOrphanRuns({db,query:q,ownedRunIds,event});
   if(repaired.length)broadcast('state_changed',{});
@@ -726,7 +730,7 @@ async function execute(runId,prompt) {
           }});
       }});
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
-      state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});step.state=result?.error?'error':'done';pendingToolFeedback=toolBudgetFeedback(state,c.workers);if(pendingToolFeedback)state.messages.push({role:'user',content:'Nimbus host budget notice: '+pendingToolFeedback});save();updateMessage(trace.id,body);
+      state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});step.state=result?.error?'error':'done';pendingToolFeedback=toolBudgetFeedback(state,c.workers);let readStreak,repeated;try{readStreak=observeInspection(state,name,args);repeated=observeRepeatedChange(state,name,args,result);}finally{save();}for(const note of [readStreak.notice,repeated.notice])if(note)pendingToolFeedback=(pendingToolFeedback?pendingToolFeedback+' ':'')+note;if(pendingToolFeedback)state.messages.push({role:'user',content:'Nimbus host budget notice: '+pendingToolFeedback});save();updateMessage(trace.id,body);
       if(c.workers.executionMode==='progress') {
         const child=name==='worker_result'?q('SELECT id,parent_run,status FROM runs WHERE id=?').get(Number(args.runId)):null;
         const childProgress=child?.parent_run===runId?q('SELECT max(id) AS last FROM task_events WHERE run_id=?').get(child.id)?.last:null;
@@ -757,7 +761,7 @@ async function execute(runId,prompt) {
             const input=state.messages;
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
-            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight()},...input],{tools:available.tools,signal,c});
+            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight()},...input],{tools:available.tools,signal,c,session:'run:'+runId});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
@@ -850,7 +854,7 @@ async function execute(runId,prompt) {
     if(outcome!=='waiting_tool')addMessage(run.thread,'system',outcome==='stopped'?'note':'error',`${outcome==='needs_review'?'Action needs review. ':outcome==='paused'?'Task paused. ':''}${e.message}`,runId);
     event(runId,'task.'+outcome,{error:outcome==='waiting_tool'?undefined:e.message,requestId:e.requestId,code:e.code,budget:e.budget});
   } finally {
-    clearInterval(timer);release?.();controllers.delete(runId);traces.delete(runId);
+    clearInterval(timer);release?.();controllers.delete(runId);traces.delete(runId);releaseLocalSession('run:'+runId);
     if(bot.template==='orchestrator'&&!shuttingDown)queueMicrotask(()=>{try{reconcileQuestionAttention();}catch(error){console.error('Question attention reconciliation failed:',redact(error.message));}});
     q("UPDATE approvals SET status='expired',decided_at=unixepoch() WHERE run_id=? AND status='pending'").run(runId);broadcast('approvals_changed',{});
     const queued=q("SELECT COUNT(*) AS n FROM runs WHERE bot_id=? AND status='queued'").get(bot.id).n;
@@ -858,10 +862,15 @@ async function execute(runId,prompt) {
     setStatus(bot.id,queued?'queued':waiting?'waiting':'idle',queued?'Queued':waiting?'Waiting for a new tool':'Idle');broadcast('state_changed',{});
   }
 }
+// Input includes cached context; cached_input_tokens is the part a prompt cache served,
+// shown beside it so a task's real cost is visible.
+if(!db.prepare('PRAGMA table_info(runs)').all().some(c=>c.name==='cached_input_tokens'))db.exec('ALTER TABLE runs ADD COLUMN cached_input_tokens INTEGER NOT NULL DEFAULT 0');
 function recordUsage(runId,u,body) {
-  q('UPDATE runs SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE id=?').run(u.prompt_tokens??u.inputTokens??0,u.completion_tokens??u.outputTokens??0,runId);
-  const totals=q('SELECT input_tokens,output_tokens FROM runs WHERE id=?').get(runId);
-  body.tokens={in:totals.input_tokens,out:totals.output_tokens};
+  const usage=usageTotals(u);
+  q('UPDATE runs SET input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+? WHERE id=?').run(usage.input,usage.output,usage.cached,runId);
+  event(runId,'model.usage',usage);
+  const totals=q('SELECT input_tokens,output_tokens,cached_input_tokens FROM runs WHERE id=?').get(runId);
+  body.tokens={in:totals.input_tokens,out:totals.output_tokens,cached:totals.cached_input_tokens};
 }
 export function prepareLocalContext(messages,contextTokens) {
   return fitInferenceMessages(messages,{maxChars:Math.floor(Math.min(240000,contextTokens*2.5))});
@@ -905,4 +914,4 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
 }
 export function createPrivateSchedulerPort(owner){return adapter({db,owner,start:(args,ack)=>{schedulerAcks.set(args,ack);try{return runBot(args);}finally{schedulerAcks.delete(args);}},branch:id=>{assertBranchDispatch(db,id);branchHost?.gate(id);},bindGate:()=>{},stop:stopRun,enqueue:enqueueCommittedRun});}
 export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),cloud:cloudSlots.snapshot()};}
-export async function drainRuntime(){shuttingDown=true;clearInterval(developmentTimer);for(const controller of controllers.values())controller.abort(Object.assign(new Error('Nimbus is shutting down; checkpoint retained'),{shutdown:true}));await Promise.allSettled([...queues.values()]);await toolDevelopment.close();}
+export async function drainRuntime(){shuttingDown=true;clearInterval(developmentTimer);for(const controller of controllers.values())controller.abort(Object.assign(new Error('Nimbus is shutting down; checkpoint retained'),{shutdown:true}));await botQueue.settled();await toolDevelopment.close();}

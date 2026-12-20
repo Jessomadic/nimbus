@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -33,20 +34,41 @@ const errorText = (text) => {
   return text.trim().slice(0, 400) || 'no message';
 };
 
-export async function unslothFetch(c, pathname, { method = 'GET', body, timeoutMs = 10000, signal } = {}) {
+// Plain node:http, not fetch: fetch abandons a response that has not started within
+// 5 minutes, and a long prompt on a partly offloaded model legitimately takes longer.
+// No time limit by default: local work runs until it finishes or the caller's signal
+// (the owner stopping the task) cancels it. timeoutMs is only for short probes.
+function request(c, pathname, { method, body, timeoutMs, signal }) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    let timer = null, settled = false;
+    const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); fn(value); };
+    const req = http.request(origin(c) + pathname, { method, agent: false, headers: { ...c.__headers,
+      ...(payload === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }) } }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('error', error => finish(reject, error));
+      res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8');
+        finish(resolve, { status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300, text: async () => text, json: async () => JSON.parse(text), body: { cancel: async () => {} } }); });
+    });
+    const onAbort = () => { req.destroy(); finish(reject, signal.reason ?? new Error('Cancelled')); };
+    req.on('error', error => finish(reject, error));
+    if (signal) { if (signal.aborted) return onAbort(); signal.addEventListener('abort', onAbort, { once: true }); }
+    if (timeoutMs != null) timer = setTimeout(() => { req.destroy(); finish(reject, Object.assign(new Error('timed out'), { name: 'TimeoutError' })); }, timeoutMs);
+    req.end(payload);
+  });
+}
+export async function unslothFetch(c, pathname, { method = 'GET', body, timeoutMs = null, signal } = {}) {
   const token = await localToken(c.local);
-  const timeout = AbortSignal.timeout(timeoutMs);
   let response;
   try {
-    response = await fetch(origin(c) + pathname, { method, redirect: 'error',
-      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    response = await request({ ...c, __headers: token ? { authorization: `Bearer ${token}` } : {} }, pathname, { method, body, timeoutMs, signal });
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error?.name === 'TimeoutError') throw localError('local_timeout', `request timed out after ${Math.round(timeoutMs / 1000)}s`, error);
-    throw localError('local_unreachable', `not reachable at ${hostOf(c)} (${error?.cause?.code || error?.message})`, error);
+    throw localError('local_unreachable', `not reachable at ${hostOf(c)} (${error?.code || error?.cause?.code || error?.message})`, error);
   }
-  if (response.status === 401 || response.status === 403) { await response.body?.cancel(); throw localError('local_auth', `API key rejected (${response.status})${token ? '' : '; no key is configured (set local.tokenDpapiFile or ' + c.local.tokenEnv + ')'}`); }
+  if (response.status === 401 || response.status === 403) throw localError('local_auth', `API key rejected (${response.status})${token ? '' : '; no key is configured (set local.tokenDpapiFile or ' + c.local.tokenEnv + ')'}`);
   return response;
 }
 async function unslothJson(c, pathname, options) {
@@ -61,12 +83,18 @@ const healthTarget = c => {
   try { const url = new URL(c.local.healthUrl); if (url.origin === origin(c)) return url.href; } catch {}
   return origin(c) + '/api/health';
 };
+// A short liveness probe. A probe that times out means something is listening but busy
+// (for example generating), which is not the same as down: `busy` keeps callers from
+// starting a second server on the same port.
 export async function probeHealth(c, timeoutMs = 2000) {
   try {
     const response = await fetch(healthTarget(c), { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     await response.body?.cancel();
     return response.ok ? { ok: true } : { ok: false, reason: `health check returned ${response.status}` };
-  } catch (error) { return { ok: false, reason: error?.cause?.code || error?.message || 'unreachable' }; }
+  } catch (error) {
+    if (error?.name === 'TimeoutError') return { ok: false, busy: true, reason: `health check did not answer within ${timeoutMs}ms` };
+    return { ok: false, reason: error?.cause?.code || error?.message || 'unreachable' };
+  }
 }
 
 export function resolveUnslothBin(managed) {
@@ -96,19 +124,20 @@ async function startServer(c, firstReason) {
   child.once('error', error => { spawnError = error; });
   child.once('exit', code => { exitCode = code; });
   child.unref();
-  const deadline = Date.now() + c.local.managed.startTimeoutSeconds * 1000;
-  while (Date.now() < deadline) {
+  // No deadline: a cold start can take a while. It ends when the server answers, or when
+  // the launcher (the server process itself) fails or exits.
+  for (;;) {
     if (spawnError) throw fail(spawnError.message);
-    if ((await probeHealth(c)).ok) return;
-    if (exitCode !== null && exitCode !== 0) throw fail(`the launcher exited with code ${exitCode}`);
+    const health = await probeHealth(c);
+    if (health.ok || health.busy) return;
+    if (exitCode !== null) throw fail(`the launcher exited with code ${exitCode}; first probe: ${firstReason}`);
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
-  throw fail(`no healthy response within ${c.local.managed.startTimeoutSeconds}s; first probe: ${firstReason}`);
 }
 export function ensureServer(c = config()) {
   return once('server|' + origin(c), async () => {
     const first = await probeHealth(c);
-    if (first.ok) return;
+    if (first.ok || first.busy) return;
     if (!c.local.managed.enabled || !c.local.managed.autoStart) throw localError('local_unreachable', `not running at ${hostOf(c)} and auto-start is disabled (${first.reason})`);
     await startServer(c, first.reason);
   });
@@ -116,7 +145,7 @@ export function ensureServer(c = config()) {
 
 // Catalog in the shape the rest of Nimbus consumes. Unsloth's models listing carries per-model
 // context only for loaded models; the active model's tool support comes from /v1/status.
-export async function readCatalog(c, { timeoutMs = 10000, signal } = {}) {
+export async function readCatalog(c, { timeoutMs = null, signal } = {}) {
   const [list, status] = await Promise.all([unslothJson(c, '/v1/models', { timeoutMs, signal }), unslothJson(c, '/v1/status', { timeoutMs, signal })]);
   const active = status.active_model || status.model_identifier || null;
   const loadedIds = new Set([...(Array.isArray(status.loaded) ? status.loaded : []), ...(active ? [active] : [])]);
@@ -125,6 +154,8 @@ export async function readCatalog(c, { timeoutMs = 10000, signal } = {}) {
     const context = m.context_length ?? (isActive ? status.context_length : undefined);
     return { id: m.id, loaded, toolCapable: loaded && isActive ? status.supports_tools === true : undefined,
       contextTokens: m.max_context_length ?? (isActive ? status.max_context_length : undefined) ?? undefined,
+      ...(Number.isFinite(m.native_context_length) ? { nativeContextTokens: m.native_context_length } : {}),
+      ...(loaded && isActive && Number.isFinite(status.parallel_slots) ? { parallelSlots: status.parallel_slots } : {}),
       instances: loaded ? [{ id: m.id, context: context ?? undefined }] : [] };
   });
   return { ok: true, models, loadInFlight: status.load_in_flight === true };
@@ -146,29 +177,47 @@ function armIdleUnload(c) {
 }
 export function localBusy(c) { busy++; clearTimeout(idleTimer); return () => { busy--; if (busy === 0) armIdleUnload(c); }; }
 
+// The context Nimbus asks for: the configured target, never above the model's own limit.
+export function targetContext(c, entry) {
+  return Math.min(c.local.managed.loadContextTokens, c.local.contextTokens, entry?.nativeContextTokens || Infinity);
+}
+// Loaded with a smaller window than the target, or split into parallel slots (each slot
+// gets only part of the window): worth one reload with Nimbus's settings.
+export const underfitted = (c, entry) => entry?.loaded && ((entry.instances?.[0]?.context ?? Infinity) < targetContext(c, entry) || entry.parallelSlots > 1);
+// One reload attempt per model per process: a server that caps the context anyway is
+// accepted as is, so agents never cycle the model up and down.
+const reloadTried = new Set();
 export function ensureModel(c, model, { signal } = {}) {
   return once('model|' + origin(c) + '|' + model, async () => {
     const before = await readCatalog(c, { signal });
-    if (before.models.find(m => m.id === model)?.loaded) return before;
-    const seconds = c.local.managed.loadTimeoutSeconds, deadline = Date.now() + seconds * 1000;
+    const entry = before.models.find(m => m.id === model);
+    const key = origin(c) + '|' + model;
+    if (entry?.loaded && (!underfitted(c, entry) || reloadTried.has(key))) return before;
+    const reload = !!entry?.loaded;
+    if (reload) reloadTried.add(key);
     const failed = detail => localError('local_load_failed', `model ${model} failed to load (${detail})`);
-    let response;
-    try {
-      response = await unslothFetch(c, '/v1/load', { method: 'POST', timeoutMs: seconds * 1000, signal,
-        body: { model_path: model, require_idle: true, max_seq_length: Math.min(c.local.managed.loadContextTokens, c.local.contextTokens) } });
-    } catch (error) {
-      if (error.code === 'local_timeout') throw localError('local_timeout', `model ${model} did not finish loading within ${seconds}s`, error);
-      throw error;
-    }
+    // GPU memory first, then RAM, then disk: 'manual' with gpu_layers -1 hands placement to
+    // llama.cpp's --fit, which fills VRAM and keeps the remaining layers in RAM without
+    // shrinking the context; mmap leaves the weights mapped from disk when RAM is short.
+    // Unsloth refuses require_idle whenever any model is loaded, which blocked every reload;
+    // force_cancel_active:false still refuses (409) while a chat is generating, so no reply is cut off.
+    // One slot, so a request gets the whole window. No time limit: a large model takes a
+    // while to read from disk; the caller's signal still cancels the wait.
+    const response = await unslothFetch(c, '/v1/load', { method: 'POST', signal,
+      body: { model_path: model, require_idle: false, force_cancel_active: false, max_seq_length: targetContext(c, entry), gpu_memory_mode: 'manual', gpu_layers: -1, load_mode: 'mmap', n_parallel: 1 } });
     const text = await response.text();
     let deferred = null;
     try { deferred = JSON.parse(text)?._deferred_error; } catch {}
-    if (!response.ok || deferred) throw failed(errorText(text));
+    if (!response.ok || deferred) {
+      // A reload is an improvement, not a requirement: keep serving the loaded model.
+      if (reload) { const now = await readCatalog(c, { signal }); if (now.models.find(m => m.id === model)?.loaded) return now; }
+      throw failed(errorText(text));
+    }
     for (;;) {
+      signal?.throwIfAborted();
       const catalog = await readCatalog(c, { signal });
-      if (catalog.models.find(m => m.id === model)?.loaded) { owned = { model }; return catalog; }
+      if (catalog.models.find(m => m.id === model)?.loaded && !catalog.loadInFlight) { owned = { model }; return catalog; }
       if (!catalog.loadInFlight) break;
-      if (Date.now() >= deadline) throw localError('local_timeout', `model ${model} did not finish loading within ${seconds}s`);
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
     let detail = 'the server reported it is not loaded after the load request returned';

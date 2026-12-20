@@ -63,7 +63,7 @@ test('Claude turn runs Nimbus tools through the MCP bridge with built-in tools o
   assert.equal(calls.length,1);assert.equal(calls[0].name,'echo_tool');assert.deepEqual(calls[0].args,{text:'ping'});
   assert.match(r.text,/echoed \{"echo":"ping"\} tools=echo_tool promptHasTask=true/);
   assert.equal(r.model,'claude-opus-5-5');assert.equal(r.threadId,'fake-session');
-  assert.deepEqual(r.usage,{inputTokens:12,outputTokens:5,costUsd:undefined});assert.deepEqual(r.unconsumedToolResults,[]);
+  assert.deepEqual(r.usage,{inputTokens:12,cachedInputTokens:2,cacheWriteInputTokens:0,outputTokens:5,costUsd:undefined},'cache reads are reported separately so caching is visible');assert.deepEqual(r.unconsumedToolResults,[]);
   const env=await claudeEnv();
   assert.equal(env.ANTHROPIC_API_KEY,undefined);assert.equal(env.CLAUDE_CODE_SIMPLE,undefined);
   delete process.env.ANTHROPIC_API_KEY;delete process.env.CLAUDE_CODE_SIMPLE;

@@ -246,7 +246,8 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
         failTurn(Object.assign(new Error('Unexpected native Codex command execution; task held for review.'),{pause:true,needsReview:true,uncertain:true,code:'unexpected_native_command',nativeCommand:true})); return;
       }
       if (msg.method === 'item/completed' && p.item?.type === 'agentMessage' && p.item.phase !== 'commentary') finalText = p.item.text || finalText;
-      if (msg.method === 'thread/tokenUsage/updated') usage = p.tokenUsage?.last || p.tokenUsage?.total || {};
+      // `total` is the whole turn (every model call); `last` is only the latest call.
+      if (msg.method === 'thread/tokenUsage/updated') usage = p.tokenUsage?.total || p.tokenUsage?.last || {};
       if (msg.method === 'model/rerouted') usedModel = p.toModel || p.model || usedModel;
       onEvent(msg.method, p);
       if (msg.method === 'turn/completed') {

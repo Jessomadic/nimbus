@@ -1,13 +1,16 @@
 import { config } from './config.js';
 import { localSlots } from './slots.js';
-import { checkResources } from './resources.js';
 import { imageData, retainedImages } from './workbench.js';
 import {inferenceView} from './inference-context.js';
-import { localError, unslothFetch, readCatalog, ensureServer, ensureModel, localBusy, probeHealth, canStartServer } from './local-service.js';
+import { localError, unslothFetch, readCatalog, ensureServer, ensureModel, underfitted, localBusy, probeHealth, canStartServer } from './local-service.js';
 
 const AVAILABILITY_TTL_MS = 15000;
 let availability = null, lastFailure = null;
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = checkResources, c = config(), getConfig = config } = {}) {
+// Full GPU memory or RAM never refuses local work: the model spills from VRAM to RAM to
+// disk (see ensureModel). `guard` is only an admission hook for tests and callers.
+// session: the task asking. Consecutive steps of one task keep the single local slot (see
+// Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
@@ -29,11 +32,16 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     let catalog = await readCatalog(c, { signal });
     const loaded = catalog.models.find(m => m.loaded && (c.local.approvedModels.includes(m.id) || c.local.reuseLoaded && m.toolCapable === true));
     const selected = model || loaded?.id || c.local.model;
-    if (!catalog.models.find(m => m.id === selected)?.loaded) catalog = await ensureModel(c, selected, { signal });
+    // One shared model for every agent: load it if needed, reload it once if it was loaded
+    // with too small a window; otherwise use it as it is.
+    const current = catalog.models.find(m => m.id === selected);
+    if (!current?.loaded || underfitted(c, current)) catalog = await ensureModel(c, selected, { signal });
     const entry=catalog.models.find(m=>m.id===selected);
     const capacities=[c.local.contextTokens,entry?.contextTokens,...(entry?.instances||[]).map(instance=>instance.context)].filter(value=>Number.isFinite(value)&&value>0);
     const contextTokens=Math.min(...capacities);
-    const reserve=jsonSchema?512:4096;
+    // Output budget, including the model's reasoning tokens: a quarter of the window,
+    // between 4096 and 32768. Structured routing replies stay small.
+    const reserve=jsonSchema?512:Math.max(4096,Math.min(32768,Math.floor(contextTokens/4)));
     const maxChars=Math.floor(Math.min(c.context.maxHistoryChars,(contextTokens-reserve)*2.5)-(tools?.length?JSON.stringify(tools).length:0)-1024);
     if(maxChars<256)throw new Error('The selected loaded model does not have enough context capacity for instructions, tools and output; checkpoint retained.');
     const inference=inferenceView(messages,c.context,{maxChars});
@@ -48,20 +56,21 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     if (tools?.length) body.tools = tools;
     if (jsonSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'nimbus_route', strict: true, schema: jsonSchema } };
     requireEnabled();
-    const timeoutMs = c.local.timeoutSeconds * 1000;
-    const timedOut = error => error?.name === 'TimeoutError' ? localError('local_timeout', `request timed out after ${c.local.timeoutSeconds}s`, error) : error;
-    const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, timeoutMs, signal });
+    // No time limit: a long prompt on a partly offloaded model can take many minutes.
+    // Stopping the task (signal) cancels it.
+    const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal });
     if (!response.ok) throw localError('local_http', `request failed (${response.status}): ${(await response.text()).slice(0, 600)}`);
     let data;
-    try { data = await response.json(); } catch (error) { throw timedOut(error); }
+    try { data = await response.json(); } catch (error) { throw localError('local_http', 'the local response was not valid JSON', error); }
     const message = data.choices?.[0]?.message;
     if (!message) throw localError('local_empty', 'the local model returned no assistant message');
     if (data.choices[0].finish_reason === 'length') throw localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained');
     lastFailure = null;
     return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens };
     }
-  });
+  }, session);
 }
+export function releaseLocalSession(session) { localSlots.finish(session); }
 export async function localCatalog(c = config()) {
   try { return await readCatalog(c); }
   catch (e) { return { ok: false, models: [], error: e.message, code: e.code }; }

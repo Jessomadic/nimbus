@@ -124,3 +124,13 @@ test.after(()=>{
   assert.equal(path.dirname(resolved),parent);assert.ok(path.basename(resolved).startsWith('nimbus-provider-liveness-'));
   if(!failed)fs.rmSync(resolved,{recursive:true,force:true});else console.error('Retained fixture '+resolved);
 });
+
+// Codex reports `last` (the latest model call) and `total` (the whole turn). Recording
+// `last` counted only one call per turn; cached input must be kept so caching is visible.
+test('a Codex turn reports the whole turn usage, including cached input',async t=>{
+  observe(t);const h=await setup();
+  h.emit('thread/tokenUsage/updated',{tokenUsage:{last:{inputTokens:100,cachedInputTokens:80,cacheWriteInputTokens:0,outputTokens:5,reasoningOutputTokens:0,totalTokens:105},total:{inputTokens:5000,cachedInputTokens:4500,cacheWriteInputTokens:0,outputTokens:50,reasoningOutputTokens:10,totalTokens:5050}}});
+  await h.finish();
+  const result=await h.promise;
+  assert.equal(result.usage.inputTokens,5000);assert.equal(result.usage.cachedInputTokens,4500);assert.equal(result.usage.outputTokens,50);
+});
