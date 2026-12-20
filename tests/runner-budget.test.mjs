@@ -182,6 +182,45 @@ test('local inference receives mid-request context before its next model step an
     assert.equal(calls(runId).length,1);assert.equal(calls(runId)[0].state,'done');assert.equal(eventRows(runId,'task.stopped').length,0);
   }finally{releaseFirst();saveConfig({local:{enabled:false}});server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+test('local recovery skips the replay and dependent batch, then accepts a different action and a final',async t=>{
+  const requests=[];
+  const tool=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}});
+  const server=http.createServer(async(req,res)=>{
+    const model='recovery-fixture';
+    const send=data=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(data));};
+    if(req.url==='/api/health')return send({status:'healthy'});
+    if(req.url==='/v1/models')return send({data:[{id:model,loaded:true,context_length:131072,max_context_length:131072}]});
+    if(req.url==='/v1/status')return send({active_model:model,loaded:[model],context_length:131072,max_context_length:131072,supports_tools:true});
+    if(req.url!=='/v1/chat/completions')return send({});
+    let raw='';for await(const chunk of req)raw+=chunk;
+    const n=requests.push(JSON.parse(raw));
+    const calls=n<=3?[tool('read'+n,'read_file',{path:'long-directory/'.repeat(10)+'report/missing.txt',offset:4100})]:n===4?[tool('plan','update_plan',{steps:[{step:'Report missing evidence',status:'completed'}]})]:[];
+    if(n===3)calls.push(tool('dependent','write_file',{path:'should-not-run',content:'x'}));
+    const message=calls.length?{role:'assistant',content:null,tool_calls:calls}:{role:'assistant',content:'Evidence missing'};
+    send({model,choices:[{message,finish_reason:calls.length?'tool_calls':'stop'}],usage:{prompt_tokens:3,completion_tokens:1}});
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const {config}=await import('../runtime/config.js');
+  const previous=config();
+  t.after(async()=>{saveConfig({local:previous.local,workers:previous.workers});server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  saveConfig({workers:{executionMode:'progress'},local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'recovery-fixture',approvedModels:['recovery-fixture'],managed:{autoStart:false}}});
+  const botId=worker('Local recovery','child',{tools:['read_file','write_file','update_plan']});
+  q("UPDATE bots SET model='local' WHERE id=?").run(botId);
+  const id=runBot({botId,thread:'bot:'+botId,prompt:'Inspect missing.txt and report',source:'api'});
+  await waitFor(id,'done');
+  assert.equal(taskResult(id).reply,'Evidence missing');
+  assert.deepEqual(calls(id).map(t=>t.name).sort(),['read_file','read_file','update_plan']);
+  assert.equal(eventRows(id,'local.replay_skipped').length,1);
+  const trace=JSON.parse(q("SELECT body FROM messages WHERE run_id=? AND kind='trace'").get(id).body);
+  assert.equal(trace.steps[0].label,'Reading missing.txt in report, from character 4,100');
+  assert.doesNotMatch(trace.steps[0].text,/missing.txt/);
+  assert.equal(trace.steps.filter(s=>s.state==='skipped').length,1);
+  assert.equal(fs.existsSync(path.join(botDir(botId),'should-not-run')),false);
+  assert.match(requests[2].messages.at(-1).content,/loop recovery/);
+  assert.match(requests[3].messages.at(-1).content,/skipped a duplicate/);
+  assert.equal(requests[3].tools.some(t=>t.function.name==='read_file'),false);
+  assert.equal(requests[4].tools.some(t=>t.function.name==='read_file'),true);
+});
 async function pausedFixture(name,mode='held'){
   const targetBotId=worker(name+' child','child'),botId=worker(name,mode,{targetBotId,template:'orchestrator'}),runId=runBot({botId,thread:'bot:'+botId,prompt:'Retain exact bounded fixture progress',source:'api',originRequestId:'source-'+name});await waitFor(runId,'paused');return{botId,targetBotId,runId};
 }

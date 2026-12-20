@@ -14,7 +14,8 @@ import path from 'node:path';
 import { randomUUID,createHash } from 'node:crypto';
 import { db, q, parseBot, writeBotBrief,DATA_DIR } from './db.js';
 ensureCompletionSchema(db);
-import { redact, encodeRedacted } from './redact.js';
+import { redact, redactValue, encodeRedacted } from './redact.js';
+import {describeTraceStep} from './public/trace-activity.js';
 import { broadcast } from './events.js';
 import { config,ROOT } from './runtime/config.js';
 import { workerSlots, localSlots, cloudSlots } from './runtime/slots.js';
@@ -63,6 +64,7 @@ import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff} from './runtime/delegation-rules.js';
 import {observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
+import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
 export const botStatus = new Map();
 const controllers = new Map(), traces = new Map();
@@ -384,6 +386,7 @@ export function resumeRun(id,options={},internal={}) {
       if(options.continuation)state.messages.push({role:'user',content:'Nimbus host continuation ('+options.reason+'): '+options.continuation});
     }
     delete state.projectLimit;
+    delete state.localProgress;
     state.steps=0;state.toolAttempts=0;state.resumeCount=(state.resumeCount||0)+1;checkpoint(run.id,state);
   }
   q("UPDATE runs SET status='queued',ended_at=NULL,last_error=NULL WHERE id=?").run(run.id);
@@ -503,6 +506,7 @@ async function execute(runId,prompt) {
       const note='Nimbus coordinator inbox (host routing notice, not a new human instruction): '+JSON.stringify(questions)+'. Resolve owned questions with answer_worker_question from evidence or escalate_worker_question for genuinely missing information; do not abandon the waiting tasks or delegate back to a waiting ancestor.';
       state.questionInboxFingerprint=fingerprint;state.messages.push({role:'user',content:note});notes.push(note);save();
     }else if(!questions.length)delete state.questionInboxFingerprint;
+    if(notes.length)delete state.localProgress;
     return notes;
   };
   const waitForQuestion=async view=>{
@@ -684,7 +688,12 @@ async function execute(runId,prompt) {
       if(parkedForTool)throw Object.assign(new Error('This task has parked for tool development; no additional actions were started'),{pause:true,waitForTool:true,requestId:parkedForTool});
       const callId=id||randomUUID();
       try{chargeToolAttempt(state,name,c.workers);}catch(error){if(error.code==='tool_budget_exhausted'){save();event(runId,'tool.budget_exhausted',{callId,name,...error.budget});}throw error;}
-      const step={id:callId,tool:name,text:`${name}(${JSON.stringify(args).slice(0,120)})`,state:'running'};body.steps.push(step);updateMessage(trace.id,body);
+      const input=redactValue(args);
+      const step={id:callId,tool:name,text:`${name}(${JSON.stringify(input).slice(0,120)})`,state:'running'};
+      // Derive the label before truncating the technical preview. Presentation
+      // errors in malformed tool arguments must not interrupt execution.
+      try{step.label=describeTraceStep({tool:name,input}).slice(0,180);}catch{}
+      body.steps.push(step);updateMessage(trace.id,body);
       state.messages.push({role:'assistant',content:null,tool_calls:[{id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});save();
       let result=await journalTool({id:callId,runId,name,args,signal,execute:async()=>{
         if(conversationOnly){const scopeError=conversationToolError(name,args);if(scopeError)return scopeError;}
@@ -728,6 +737,7 @@ async function execute(runId,prompt) {
             if(!how)throw new Error('Only collect tasks delegated by this run, or finished tasks delegated by an earlier, ended task of this same worker');
             // Finished work an earlier task of this worker delegated before it ended.
             if(how==='orphan')return{...taskResult(id),collectedFrom:delegator.id,note:`Delegated by this worker's earlier task #${delegator.id}, which ended before collecting it.`};
+            if(['queued','routing','running','waiting_local','waiting_cloud'].includes(owned.status))releaseLocalSession('run:'+runId);
             const drop=release;release=null;drop?.();markTraceWaiting(runId,'worker_result',true,'delegated');setStatus(bot.id,'waiting','Waiting for delegated work');
             try{
               const until=Date.now()+60000;
@@ -737,7 +747,24 @@ async function execute(runId,prompt) {
           }});
       }});
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
-      {const hint=resultHint(name,result);if(hint)result={...result,...hint};}state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});step.state=result?.error?'error':'done';pendingToolFeedback=toolBudgetFeedback(state,c.workers);let readStreak,repeated,same,outcome,progress;try{readStreak=observeInspection(state,name,args);repeated=observeRepeatedChange(state,name,args,result);same=observeSameResult(state,name,args,result);outcome=observeSameOutcome(state,name,args,result);progress=observeTestProgress(state,name,args,result);}finally{save();}for(const note of [readStreak.notice,repeated.notice,same.notice,outcome.notice,progress.notice])if(note)pendingToolFeedback=(pendingToolFeedback?pendingToolFeedback+' ':'')+note;if(pendingToolFeedback)state.messages.push({role:'user',content:'Nimbus host budget notice: '+pendingToolFeedback});save();updateMessage(trace.id,body);
+      const hint=resultHint(name,result);
+      if(hint)result={...result,...hint};
+      state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});
+      step.state=result?.error?'error':'done';
+      pendingToolFeedback=toolBudgetFeedback(state,c.workers);
+      try{
+        const reports=[
+          observeInspection(state,name,args),observeRepeatedChange(state,name,args,result),
+          observeSameResult(state,name,args,result),observeSameOutcome(state,name,args,result),
+          observeTestProgress(state,name,args,result)
+        ];
+        if(tier==='local'&&observeLocalStep(state,name,args,result)){
+          event(runId,'local.loop_detected',{name,period:state.localProgress.period});
+        }
+        for(const {notice} of reports)if(notice)pendingToolFeedback=(pendingToolFeedback?pendingToolFeedback+' ':'')+notice;
+        if(pendingToolFeedback)state.messages.push({role:'user',content:'Nimbus host budget notice: '+pendingToolFeedback});
+      }finally{save();}
+      updateMessage(trace.id,body);
       if(c.workers.executionMode==='progress') {
         const child=name==='worker_result'?q('SELECT id,parent_run,status FROM runs WHERE id=?').get(Number(args.runId)):null;
         const childProgress=child?.parent_run===runId?q('SELECT max(id) AS last FROM task_events WHERE run_id=?').get(child.id)?.last:null;
@@ -765,10 +792,12 @@ async function execute(runId,prompt) {
           for(;;) {
             signal.throwIfAborted();
             takeContext();
-            const input=state.messages;
+            const recovery=state.localProgress;
+            const input=recovery?.notice?[...state.messages,{role:'user',content:'Nimbus loop recovery: '+recovery.notice}]:state.messages;
+            const tools=recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools;
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
-            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight()},...input],{tools:available.tools,signal,c,session:'run:'+runId});
+            const r=await localChat([{role:'system',content:state.instructions+'\n'+executionPreflight(tools,config().workers.permissionMode)},...input],{tools,signal,c,session:'run:'+runId});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
@@ -776,6 +805,7 @@ async function execute(runId,prompt) {
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];
             if(!calls.length){
+              delete state.localProgress;
               reply=r.message.content||'';
               state.messages.push({role:'assistant',content:reply});
               if(takeContext().length){reply=null;continue;}
@@ -783,7 +813,18 @@ async function execute(runId,prompt) {
               if(continueIncompleteStage())continue;
               state.messages.pop();break;
             }
-            for(const call of calls){let args;try{args=JSON.parse(call.function.arguments||'{}');}catch{throw new Error('Local model returned invalid tool arguments');}await callTool(call.function.name,args,call.id||randomUUID());}
+            for(const call of calls){
+              let args;
+              try{args=JSON.parse(call.function.arguments||'{}');}catch{throw new Error('Local model returned invalid tool arguments');}
+              const name=call.function.name;
+              if(refuseLocalReplay(state,name,args)){
+                event(runId,'local.replay_skipped',{name,period:state.localProgress.period});
+                body.steps.push({text:'Skipped a duplicate '+name.replaceAll('_',' ')+' request. Trying a different approach.',state:'skipped'});
+                updateMessage(trace.id,body);
+                save();break;
+              }
+              await callTool(name,args,call.id||randomUUID());
+            }
           }
         } else {
           for(;;){

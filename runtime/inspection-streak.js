@@ -101,7 +101,7 @@ const PROGRESS_NOTICE = 6, PROGRESS_PAUSE = 15;
 const lastCount = (text, word) => { const all = [...text.matchAll(new RegExp('(?:^|\\n)\\s*(?:ℹ|#)\\s*' + word + '\\s+(\\d+)', 'g'))]; return all.length ? Number(all.at(-1)[1]) : null; };
 export function observeTestProgress(state, name, args, result) {
   if (!OUTCOMES.has(name) || !result || result.status === 'running') return { notice: '' };
-  const text = String(result.output ?? '') + '\n' + String(result.stderr ?? '');
+  const text = String(result.output ?? result.stdout ?? '') + '\n' + String(result.stderr ?? '');
   const pass = lastCount(text, 'pass'), fail = lastCount(text, 'fail');
   if (pass === null || fail === null) return { notice: '' };
   if (fail === 0 && pass > 0) { delete state.testProgress; return { notice: '' }; }
