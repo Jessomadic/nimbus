@@ -781,6 +781,50 @@ async function execute(runId,prompt) {
       }
       return result;
     };
+    // A queued execution is a handoff, not a completed assignment. Use durable
+    // ownership and receipts so this survives checkpoint recovery and compaction.
+    const collectExecution=async()=>{
+      const children=q("SELECT id,status,ended_at FROM runs WHERE parent_run=? AND delegation_scope='execution' ORDER BY id").all(runId);
+      if(!children.length)return false;
+      const receipts=new Map();
+      for(const row of q("SELECT result FROM tool_calls WHERE run_id=? AND name='worker_result' AND state='done' ORDER BY rowid").all(runId)){
+        const result=JSON.parse(row.result);
+        if(result?.id)receipts.set(result.id,result);
+      }
+      // A mid-run poll is never the final result. Service questions and new
+      // context while waiting without consuming model turns or worker capacity.
+      const active=status=>['queued','routing','running','waiting_local','waiting_cloud','waiting_approval','waiting_input'].includes(status);
+      const pending=children.filter(child=>{
+        const last=receipts.get(child.id);
+        return active(child.status)||last?.status!==child.status||last.ended_at!==child.ended_at;
+      });
+      if(!pending.length)return false;
+      state.messages.pop();reply=null;save();
+      const child=pending.find(item=>!active(item.status))||pending[0];
+      if(active(child.status)){
+        releaseLocalSession('run:'+runId);
+        const drop=release;release=null;drop?.();
+        markTraceWaiting(runId,'worker_result',true,'delegated');
+        setStatus(bot.id,'waiting','Waiting for delegated work');
+        try{
+          const read=q('SELECT status FROM runs WHERE id=? AND parent_run=?');
+          while(active(read.get(child.id,runId)?.status)){
+            signal.throwIfAborted();
+            if(takeContext().length||questionRouter.pendingForCoordinator(runId).length)return true;
+            await new Promise(resolve=>setTimeout(resolve,250));
+          }
+        }finally{
+          markTraceWaiting(runId,'worker_result',false);
+          if(!signal.aborted){release=await workerSlots.acquire(signal);setStatus(bot.id,'working','Collecting delegated results');}
+        }
+      }
+      signal.throwIfAborted();
+      const result=await callTool('worker_result',{runId:child.id},randomUUID());
+      if(result?.id!==child.id)throw Object.assign(new Error('Could not collect delegated task #'+child.id+'; checkpoint retained'),{pause:true});
+      event(runId,'delegation.collected',{childId:child.id,status:result.status});
+      state.messages.push({role:'user',content:'Nimbus collected worker_result for task #'+child.id+'. Inspect the returned evidence. A finished worker may still report a blocker. Continue the original request from verified results, preserve any unresolved holds and update the project checkpoint when applicable. Do not repeat the assignment.'});
+      save();return true;
+    };
     let tier=route.tier,reply=null;
     for(;;) {
       signal.throwIfAborted();
@@ -812,6 +856,7 @@ async function execute(runId,prompt) {
               state.messages.push({role:'assistant',content:reply});
               if(takeContext().length){reply=null;continue;}
               if(await continuePendingQuestions())continue;
+              if(await collectExecution())continue;
               if(continueIncompleteStage())continue;
               state.messages.pop();break;
             }
@@ -849,7 +894,8 @@ async function execute(runId,prompt) {
           state.messages.push({role:'assistant',content:reply});
           if(takeContext().length){reply=null;continue;}
           if(await continuePendingQuestions())continue;
-              if(continueIncompleteStage())continue;
+          if(await collectExecution())continue;
+          if(continueIncompleteStage())continue;
           state.messages.pop();break;
           }
         }

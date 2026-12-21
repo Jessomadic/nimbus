@@ -88,6 +88,35 @@ const fresh=()=>JSON.stringify({ok:true,nonce:cryptoRandom()});
 const write=()=>call('write_file',{path:output,content:fresh()},'write');
 const read=()=>call('read_file',{path:output},'read');
 const check=()=>call('run_checks',args,'check');
+await test('a queued execution cannot close its coordinator before the real blocked result is collected',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ // One worker slot. The child cannot even start until the coordinator yields.
+ plan=[call('ask_worker',{to:String(target),task:'Verify the isolated candidate',executionScope:'execution',completionDescriptor:descriptor},'delegate'),
+   {content:'Queued, I will follow up later.'},write(),check(),read(),{content:'BLOCKED_FIXTURE: QA rejected the candidate.'},
+   ()=>({content:providerPrompts.at(-1).includes('BLOCKED_FIXTURE')?'Customer update: QA rejected the candidate.':'Missing result'})];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Continue the authorized check.',source:'user'});
+ const end=await wait(id),calls=rows(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(calls.map(c=>c.name),['ask_worker','worker_result']);
+ const child=JSON.parse(calls[0].result).runId,result=JSON.parse(calls[1].result);
+ assert.equal(result.id,child);assert.equal(result.status,'done');assert.match(result.reply,/BLOCKED_FIXTURE/);
+ assert.equal(runner.taskResult(id).reply,'Customer update: QA rejected the candidate.');
+ assert.equal(q('SELECT count(*) n FROM runs WHERE parent_run=?').get(id).n,1);
+ return {id,child};
+});
+await test('explicit collection of a completed assignment is not repeated',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('explicit lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ let id;
+ plan=[call('ask_worker',{to:String(target),task:'Verify the isolated candidate',executionScope:'execution',completionDescriptor:descriptor},'delegate'),
+   ()=>call('worker_result',{runId:q('SELECT id FROM runs WHERE parent_run=?').get(id).id},'collect'),
+   write(),check(),read(),{content:'Fixture verified.'},{content:'Already collected.'}];
+ id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Check once.',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(rows(id).map(c=>c.name),['ask_worker','worker_result']);
+ assert.equal(runner.taskResult(id).reply,'Already collected.');
+ return {id};
+});
 let active;
 for(const kind of ['nonexecuted-checker','tamper','unknown','refusal','stop','race']){
  await test('fresh delegated negative '+kind,async()=>{
