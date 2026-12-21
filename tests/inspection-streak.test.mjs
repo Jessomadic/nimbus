@@ -1,7 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {observeInspection} from '../runtime/inspection-streak.js';
+import {observeAssignment,observeInspection} from '../runtime/inspection-streak.js';
 
+test('mixed inspection loops fail despite changing scripts, plan updates and process IDs',()=>{
+  let state={};
+  const commands=['Get-Content server.js','node -e "console.log(fs.readFileSync(path))"','git -C project diff','Get-FileHash runtime.js'];
+  const inspect=i=>observeAssignment(state,'exec_command',{command:commands[i%4]+' # '+i},{pid:i,exitCode:0});
+  for(let i=0;i<59;i++){
+    if(i%6===0)observeAssignment(state,'exec_command',{command:'unknown probe '+i},{exitCode:1});
+    observeAssignment(state,'update_plan',{},{});
+    observeAssignment(state,'write_stdin',{},{status:'running'});
+    const result=inspect(i);
+    if(i===19)assert.match(result.notice,/fail_task/);
+    state=JSON.parse(JSON.stringify(state));
+  }
+  assert.throws(()=>inspect(59),e=>e.code==='assignment_stalled' && e.pause);
+});
+test('completed writes and checks allow productive work across multiple inspection windows',()=>{
+  const state={};
+  for(const [name,args,result] of [['exec_command',{command:'node -e "fs.writeFileSync(file,data)"'},{exitCode:0}],['write_file',{},{saved:true}],['run_checks',{},{pass:true}]]){
+    for(let i=0;i<55;i++)observeAssignment(state,'list_files',{path:'src/'+i},{});
+    observeAssignment(state,name,args,result);
+    assert.equal(state.assignmentInspections,undefined);
+  }
+});
 // A model that keeps reading without concluding (the leader read a worker's history in
 // pieces for an hour) gets told to wrap up, and is paused if it still does not.
 const read=(state,n,name='task_history',args={})=>{let note='';for(let i=0;i<n;i++)note=observeInspection(state,name,{callId:'c'+i,...args}).notice||note;return note;};

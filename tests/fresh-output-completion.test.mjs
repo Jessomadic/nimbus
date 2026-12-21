@@ -88,6 +88,58 @@ const fresh=()=>JSON.stringify({ok:true,nonce:cryptoRandom()});
 const write=()=>call('write_file',{path:output,content:fresh()},'write');
 const read=()=>call('read_file',{path:output},'read');
 const check=()=>call('run_checks',args,'check');
+await test('a delegated maximum survives progress mode and blocks the rest of a batch before any writes',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ saveConfig({workers:{executionMode:'progress'}});
+ try{
+  const file=root+'/must-never-run.txt';
+  const job={to:target,task:'Review prerequisites. Steps (max 2 actions): inspect the evidence.',executionScope:'execution',completionDescriptor:descriptor};
+  plan=[call('read_file',{path:input},'first'),{content:null,tool_calls:[
+    ...call('read_file',{path:source},'second').tool_calls,
+    ...call('write_file',{path:file,content:'unexpected'},'excess').tool_calls]}];
+  const r=runner.fixtureAsk(owner,parentRow(),job),end=await wait(r.runId);
+  assert.equal(r.maxActions,2);assert.equal(end.status,'error',end.last_error);
+  assert.equal(JSON.parse(end.checkpoint).assignmentFailure.code,'tool_budget_exhausted');
+  assert.equal(rows(r.runId).length,2);assert.equal(fs.existsSync(file),false);
+  assert.equal(runner.taskResult(r.runId).budget.actionRemaining,0);
+  assert.throws(()=>runner.resumeRun(r.runId),/Failed assignment/);
+  assert.throws(()=>q('UPDATE runs SET max_actions=5 WHERE id=?').run(r.runId),/immutable/);
+  assert.equal(runner.fixtureAsk(owner,parentRow(),job).code,'failed_assignment');
+  assert.equal(runner.fixtureAsk(owner,parentRow(),{...job,maxActions:0}).code,'invalid_action_limit');
+  return {id:r.runId};
+ }finally{saveConfig({workers:{executionMode:'bounded'}});}
+});
+await test('a changing inspection loop fails a delegated assignment even without an action cap',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ saveConfig({workers:{executionMode:'progress'}});
+ try{
+   const task='Inspect every byte separately',file=root+'/long.txt';
+   fs.writeFileSync(file,'abcdefghijklmnopqrstuvwxyz0123456789'.repeat(10));
+   plan=Array.from({length:61},(_,i)=>call('read_file',{path:file,offset:i,limit:3},'page'+i));
+   const r=runner.fixtureAsk(owner,parentRow(),{to:target,task,executionScope:'execution',completionDescriptor:descriptor});
+   const end=await wait(r.runId);
+   assert.equal(end.status,'error',end.last_error);
+   assert.equal(JSON.parse(end.checkpoint).assignmentFailure.code,'assignment_stalled');
+   assert.equal(rows(r.runId).length,60);
+   return {id:r.runId};
+ }finally{saveConfig({workers:{executionMode:'bounded'}});}
+});
+await test('a worker can fail immediately and the parent collects the blocker without a success receipt',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ plan=[call('ask_worker',{to:String(target),task:'Check the required source',maxActions:4,executionScope:'execution',completionDescriptor:descriptor},'assign'),
+  {content:'I am waiting.'},call('fail_task',{reason:'Reference has no integration to copy.'},'block'),
+  ()=>({content:providerPrompts.at(-1).includes('Reference has no integration')?'Reported missing integration':'Missing result'})];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Collect the outcome',source:'user'});
+ const end=await wait(id),calls=rows(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(calls.map(c=>c.name),['ask_worker','worker_result']);
+ const result=JSON.parse(calls[1].result);
+ assert.equal(result.status,'error');assert.equal(result.budget.actionLimit,4);
+ assert.match(result.last_error,/Reference has no integration/);
+ assert.equal(runner.taskResult(id).reply,'Reported missing integration');
+ assert.equal(rows(result.id).length,0);
+ return {id,child:result.id};
+});
 await test('a queued execution cannot close its coordinator before the real blocked result is collected',async()=>{
  const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
  // One worker slot. The child cannot even start until the coordinator yields.

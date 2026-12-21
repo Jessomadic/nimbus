@@ -38,7 +38,7 @@ import { setQuestionRouter } from './runtime/questions.js';
 import { QuestionRouter } from './runtime/question-routing.js';
 import {policyCommand as specialistPolicyCommand} from './runtime/toolsets/engineering.js';
 import {observeProgress,taskTimeExceeded} from './runtime/progress-execution.js';
-import {chargeToolAttempt,toolBudgetFeedback} from './runtime/tool-budget.js';
+import {assignmentLimit,assignmentBudget,chargeToolAttempt,toolBudgetFeedback} from './runtime/tool-budget.js';
 import {fitInferenceMessages} from './runtime/inference-context.js';
 import {consumeRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
@@ -64,7 +64,7 @@ import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff} from './runtime/delegation-rules.js';
-import {observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
+import {observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
 export const botStatus = new Map();
@@ -313,12 +313,12 @@ function roomContext(roomId) {
   const rows = q("SELECT * FROM messages WHERE thread=? AND kind='text' ORDER BY id DESC LIMIT 24").all('room:'+roomId).reverse();
   return `Group: ${room.name}\nGoal: ${room.goal || ''}\nMembers: ${members.map(b=>b.name+': '+b.role).join('; ')}\n${room.bots_can_talk ? 'Mention a teammate with @Full Name and a specific request only when you want it to act.' : 'Bot handoffs are disabled in this group.'}\nRecent group messages:\n${rows.map(m=>(names.get(m.author)||m.author)+': '+m.body).join('\n')}`;
 }
-export function runBot({botId,thread,prompt,depth=0,source='user',parentRun=null,quiet=false,originMessageId=null,originRequestId=null,completionDescriptor,completionOwnedRoot,delegationScope}) {
+export function runBot({botId,thread,prompt,depth=0,source='user',parentRun=null,quiet=false,originMessageId=null,originRequestId=null,completionDescriptor,completionOwnedRoot,delegationScope,maxActions}) {
   if(shuttingDown)throw new Error('Nimbus is shutting down; submit this task after it restarts.');
   const schedulerAck=source==='private-scheduler'?schedulerAcks.get(arguments[0]):null;
   if(source==='private-scheduler'&&typeof schedulerAck!=='function')throw Error('Scheduler host binding required');
   scopedDispatch(parentRun);
-  const id=insertQueuedRun(db,{botId,thread,prompt,depth,source,parentRun,quiet,originMessageId,originRequestId,completionDescriptor,completionOwnedRoot,delegationScope},redact);
+  const id=insertQueuedRun(db,{botId,thread,prompt,depth,source,parentRun,quiet,originMessageId,originRequestId,completionDescriptor,completionOwnedRoot,delegationScope,maxActions},redact);
   event(id,'task.queued',{botId,thread,source,parentRun});
   if(source==='private-scheduler'){schedulerAck(id);return id;}
   enqueue(id,String(prompt)); return id;
@@ -345,12 +345,13 @@ export function reconcileRunOwnership(){
   return repaired;
 }
 export function taskResult(id) {
-  const run = q('SELECT id,bot_id,thread,status,actual_model,requested_model,route_reason,fallback_reason,last_error,started_at,ended_at,input_tokens,output_tokens,origin_message_id,origin_request_id,completion_required,delegation_scope,checkpoint FROM runs WHERE id=?').get(Number(id));
+  const run = q('SELECT id,bot_id,thread,status,actual_model,requested_model,route_reason,fallback_reason,last_error,started_at,ended_at,input_tokens,output_tokens,origin_message_id,origin_request_id,completion_required,delegation_scope,max_actions,checkpoint FROM runs WHERE id=?').get(Number(id));
   if (!run) throw new Error('Unknown task');
   const reply = q("SELECT body FROM messages WHERE run_id=? AND kind IN ('text','error','quiet') ORDER BY id DESC LIMIT 1").get(Number(id));
   const {checkpoint:stored,...visible}=run;let state;try{state=stored&&JSON.parse(stored);}catch{}
-  const limit=config().workers.maxSteps,attemptLimit=Math.max(64,limit*4),used=Math.max(0,Math.min(limit,Math.trunc(Number(state?.steps)||0))),attempts=Math.max(0,Math.trunc(Number(state?.toolAttempts??state?.steps)||0));
-  const progress=config().workers.executionMode==='progress';
+  const workerBudget=assignmentBudget(config().workers,run.max_actions);
+  const limit=workerBudget.maxSteps,attemptLimit=Math.max(64,limit*4),used=Math.max(0,Math.min(limit,Math.trunc(Number(state?.steps)||0))),attempts=Math.max(0,Math.trunc(Number(state?.toolAttempts??state?.steps)||0));
+  const progress=workerBudget.executionMode==='progress';
   const budget=state?{executionMode:progress?'progress':'bounded',actionLimit:progress?null:limit,actionsUsed:progress?Math.max(0,Math.trunc(Number(state.steps)||0)):used,actionRemaining:progress?null:Math.max(0,limit-used),attemptLimit:progress?null:attemptLimit,attemptsUsed:attempts,attemptRemaining:progress?null:Math.max(0,attemptLimit-attempts),continuation:Number(state.resumeCount||0)}:null;
   const delegations=q('SELECT r.id,r.bot_id,b.name AS worker_name,r.status,r.started_at,r.ended_at,r.last_error FROM runs r LEFT JOIN bots b ON b.id=r.bot_id WHERE r.parent_run=? ORDER BY r.id').all(run.id);
   const completion=completionStatus(run,state,{bindingPresent:!!q('SELECT 1 FROM required_completion_bindings WHERE run=?').get(run.id),outputCaptureRecorded:!!q('SELECT 1 FROM completion_output_captures WHERE run=?').get(run.id)});
@@ -377,7 +378,9 @@ export function resumeRun(id,options={},internal={}) {
   let recovery=null;
   if((options.refreshInstructions||options.continuation)&&!run.checkpoint)throw invalid('A retained checkpoint is required for this recovery');
   if(run.checkpoint){
-    const state=reconcileCheckpoint(run.id,JSON.parse(run.checkpoint)),previousSteps=Number(state.steps||0),previousAttempts=Number(state.toolAttempts??previousSteps);
+    const retained=JSON.parse(run.checkpoint);
+    if(retained.assignmentFailure)throw invalid('Failed assignment. Correct the blocker and create a new assignment instead of replaying this one.');
+    const state=reconcileCheckpoint(run.id,retained),previousSteps=Number(state.steps||0),previousAttempts=Number(state.toolAttempts??previousSteps);
     const counts=q("SELECT count(*) AS attempts,sum(CASE WHEN name IN ('worker_result','tool_request_status') THEN 0 ELSE 1 END) AS actions FROM tool_calls WHERE run_id=?").get(run.id);
     state.totalActionSteps??=Number(counts.actions||0);state.totalToolAttempts??=Math.max(Number(counts.attempts||0),previousAttempts);
     if(options.refreshInstructions||options.continuation){
@@ -388,7 +391,9 @@ export function resumeRun(id,options={},internal={}) {
     }
     delete state.projectLimit;
     delete state.localProgress;
-    state.steps=0;state.toolAttempts=0;state.resumeCount=(state.resumeCount||0)+1;checkpoint(run.id,state);
+    // An explicit assignment cap survives a restart or checkpoint continuation.
+    if(run.max_actions==null){state.steps=0;state.toolAttempts=0;}
+    state.resumeCount=(state.resumeCount||0)+1;checkpoint(run.id,state);
   }
   q("UPDATE runs SET status='queued',ended_at=NULL,last_error=NULL WHERE id=?").run(run.id);
   if(recovery)event(run.id,'checkpoint.recovered',recovery);
@@ -495,6 +500,8 @@ async function execute(runId,prompt) {
   try{scopedDispatch(runId);successorRuntime?.gate(runId);diagnosticWake?.gate(runId);}catch{return;}
   const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id)); if(!bot)return;
   const c=config(); workerSlots.limit=c.workers.maxConcurrent;
+  const workerBudget=assignmentBudget(c.workers,run.max_actions);
+  const assignment=run.delegation_scope==='execution' && !!run.parent_run;
   const controller=new AbortController(),signal=controller.signal; controllers.set(runId,controller);
   let release, timer, trace, state,parkedForTool=null,pendingToolFeedback='';
   const save=()=>{checkpoint(runId,state);};
@@ -649,6 +656,11 @@ async function execute(runId,prompt) {
     // Internal recovery tasks investigate and answer; they cannot delegate, ask,
     // request lifecycle work or use any tool that can raise an owner approval.
     else if(questionRouter.isHostRecoveryRun(runId)){available={...available,tools:available.tools.filter(tool=>HOST_RECOVERY_TOOLS.has(tool.function.name)),bindings:new Map()};}
+    // Terminal signal for this assignment only. No filesystem or other worker access.
+    if(assignment)available.tools=[...available.tools,{type:'function',function:{
+      name:'fail_task',description:'End this assignment as failed when a required input is missing, instructions conflict, or a blocker prevents completion. Give evidence and the correction needed. Do not keep searching for an absent prerequisite.',
+      parameters:{type:'object',properties:{reason:{type:'string',minLength:1,maxLength:1200}},required:['reason'],additionalProperties:false}
+    }}];
     const allowed=new Set(available.tools.map(t=>t.function.name));
     // Supply current status close to the user's question during conversation
     // fitting. This is an inference-only view. Never save it as user input.
@@ -716,7 +728,11 @@ async function execute(runId,prompt) {
       signal.throwIfAborted();
       if(parkedForTool)throw Object.assign(new Error('This task has parked for tool development; no additional actions were started'),{pause:true,waitForTool:true,requestId:parkedForTool});
       const callId=id||randomUUID();
-      try{chargeToolAttempt(state,name,c.workers);}catch(error){if(error.code==='tool_budget_exhausted'){save();event(runId,'tool.budget_exhausted',{callId,name,...error.budget});}throw error;}
+      if(assignment&&name==='fail_task'){
+        const reason=typeof args?.reason==='string'&&args.reason.trim()?redact(args.reason.trim().slice(0,1200)):'No reason supplied.';
+        throw Object.assign(new Error('Worker reported a blocker: '+reason),{pause:true,code:'assignment_blocked'});
+      }
+      try{chargeToolAttempt(state,name,workerBudget);}catch(error){if(error.code==='tool_budget_exhausted'){save();event(runId,'tool.budget_exhausted',{callId,name,...error.budget});}throw error;}
       const input=redactValue(args);
       const step={id:callId,tool:name,text:`${name}(${JSON.stringify(input).slice(0,120)})`,state:'running'};
       // Derive the label before truncating the technical preview. Presentation
@@ -780,9 +796,10 @@ async function execute(runId,prompt) {
       if(hint)result={...result,...hint};
       state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});
       step.state=result?.error?'error':'done';
-      pendingToolFeedback=toolBudgetFeedback(state,c.workers);
+      pendingToolFeedback=toolBudgetFeedback(state,workerBudget);
       try{
         const reports=[
+          assignment ? observeAssignment(state,name,args,result) || {} : {},
           observeInspection(state,name,args),observeRepeatedChange(state,name,args,result),
           observeSameResult(state,name,args,result),observeSameOutcome(state,name,args,result),
           observeTestProgress(state,name,args,result)
@@ -963,7 +980,14 @@ async function execute(runId,prompt) {
     }
   } catch(e) {
     const uncertain=q("SELECT id FROM tool_calls WHERE run_id=? AND state IN ('running','uncertain') LIMIT 1").get(runId);
-    const projectLimit=e.code==='tool_budget_exhausted'||signal.reason?.projectLimit===true;
+    const failedAssignment=!signal.aborted && !uncertain && !e.needsReview && !(e instanceof UncertainAction) &&
+      (e.code==='assignment_blocked'||e.code==='assignment_stalled'||(assignment && e.code==='no_progress' && state?.noProgress && state.steps>0)||(run.max_actions!=null && e.code==='tool_budget_exhausted'));
+    if(failedAssignment && state){
+      if(e.code==='tool_budget_exhausted')e.message='Assignment failed at its limit of '+workerBudget.maxSteps+' actions or '+e.budget.attemptLimit+' attempts. '+e.message;
+      state.noProgress=true;
+      state.assignmentFailure={code:e.code,reason:redact(e.message),actions:state.steps};
+    }
+    const projectLimit=!failedAssignment && (e.code==='tool_budget_exhausted'||signal.reason?.projectLimit===true);
     if(state){
       state.projectLimit=projectLimit;
       if(e.code==='provider_inference_silence'&&!signal.aborted&&!uncertain&&!e.hostDenied)
@@ -972,7 +996,7 @@ async function execute(runId,prompt) {
       if(e.hostDenied)state.hostDenied=true;
       save();
     }
-    const outcome=e instanceof UncertainAction||e.needsReview||uncertain?'needs_review':signal.aborted?(signal.reason?.shutdown?'interrupted':projectLimit?'paused':'stopped'):e.waitForTool?'waiting_tool':e.pause?'paused':'error';
+    const outcome=failedAssignment?'error':e instanceof UncertainAction||e.needsReview||uncertain?'needs_review':signal.aborted?(signal.reason?.shutdown?'interrupted':projectLimit?'paused':'stopped'):e.waitForTool?'waiting_tool':e.pause?'paused':'error';
     q("UPDATE runs SET status=?,last_error=?,ended_at=unixepoch() WHERE id=? AND status NOT IN ('stopped','done','needs_review')").run(outcome,redact(e.message),runId);
     if(trace){trace.body.status=outcome;trace.body.ended=Date.now();for(const s of trace.body.steps)if(['running','waiting'].includes(s.state))s.state=outcome==='needs_review'?'error':outcome;updateMessage(trace.id,trace.body);}
     if(outcome!=='waiting_tool')addMessage(run.thread,'system',outcome==='stopped'?'note':'error',`${outcome==='needs_review'?'Action needs review. ':outcome==='paused'?'Task paused. ':''}${e.message}`,runId);
@@ -1014,7 +1038,10 @@ export function reconcileCheckpoint(runId,state) {
   }
   state.messages=repaired;return state;
 }
-function askFromWorker(bot,run,{to,task,context='',executionScope,completionDescriptor}) {
+function askFromWorker(bot,run,{to,task,context='',executionScope,completionDescriptor,maxActions}) {
+  let limit;
+  try{limit=assignmentLimit(task,maxActions);}
+  catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:'invalid_action_limit',error:e.message};}
   try{compileRequiredCompletion(executionScope,completionDescriptor);}catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:e.code,error:e.message};}
   const matches=q('SELECT id,name,tools FROM bots').all().filter(b=>String(b.id)===String(to).replace(/^#/,'')||b.name.toLowerCase()===String(to).toLowerCase());
   if(matches.length!==1)throw new Error('Choose a worker by its exact name or ID');
@@ -1033,10 +1060,14 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   const ancestors=new Set([bot.id]);
   for(let id=run.parent_run,n=0;id&&n<8;n++){const parent=q('SELECT bot_id,parent_run FROM runs WHERE id=?').get(id);if(!parent)break;ancestors.add(parent.bot_id);id=parent.parent_run;}
   if(ancestors.has(target.id)||run.depth>=4)throw new Error('This handoff would create a cycle or exceed the handoff depth');
-  const thread='bot:'+target.id;addMessage(thread,'system','note',`${bot.name} assigned: ${task}`);
+  const thread='bot:'+target.id;
   const completionContext=executionScope==='conversation'?conversationAssignmentContext:completionAssignmentContext(completionContract);
-  const id=runBot({botId:target.id,thread,prompt:`Task from ${bot.name}: ${task}\nContext: ${context}${completionContext}\nReturn your result through Nimbus.`,source:bot.name,parentRun:run.id,depth:run.depth+1,completionDescriptor,completionOwnedRoot,delegationScope:executionScope});
-  return{runId:id,to:target.name,status:'queued',note:'Use worker_result to collect the result; do not claim completion before it finishes.'};
+  const prompt=`Task from ${bot.name}: ${task}\nContext: ${context}${completionContext}${limit==null?'':'\nNimbus hard limit: '+limit+' actions. Report blockers before exhaustion.'}\nReturn your result through Nimbus.`;
+  const failed=q("SELECT id FROM runs WHERE parent_run=? AND bot_id=? AND status='error' AND prompt=? AND json_valid(checkpoint) AND json_extract(checkpoint,'$.assignmentFailure.code') IS NOT NULL ORDER BY id DESC LIMIT 1").get(run.id,target.id,redact(prompt));
+  if(failed)return {status:'setup_hold',hold:true,knownNonexecution:true,code:'failed_assignment',error:'This assignment already failed in #'+failed.id+'. Collect the failure and correct the prerequisite before retrying. No new worker started.'};
+  addMessage(thread,'system','note',`${bot.name} assigned: ${task}`);
+  const id=runBot({botId:target.id,thread,prompt,maxActions:limit,source:bot.name,parentRun:run.id,depth:run.depth+1,completionDescriptor,completionOwnedRoot,delegationScope:executionScope});
+  return{runId:id,to:target.name,status:'queued',...(limit==null?{}:{maxActions:limit}),note:'Use worker_result to collect the result; do not claim completion before it finishes.'};
 }
 export function createPrivateSchedulerPort(owner){return adapter({db,owner,start:(args,ack)=>{schedulerAcks.set(args,ack);try{return runBot(args);}finally{schedulerAcks.delete(args);}},branch:id=>{assertBranchDispatch(db,id);branchHost?.gate(id);},bindGate:()=>{},stop:stopRun,enqueue:enqueueCommittedRun});}
 export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),cloud:cloudSlots.snapshot()};}

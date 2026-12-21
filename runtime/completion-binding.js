@@ -4,6 +4,8 @@ import {ensureDelegationScopeSchema} from './delegation-scope.js';
 const fail=message=>{throw Object.assign(Error(message),{pause:true,code:'completion_setup_hold'});};
 export function ensureCompletionSchema(db){
  ensureDelegationScopeSchema(db);
+ if(!db.prepare('PRAGMA table_info(runs)').all().some(c=>c.name==='max_actions'))db.exec('ALTER TABLE runs ADD COLUMN max_actions INTEGER CHECK(max_actions IS NULL OR max_actions > 0)');
+ db.exec("CREATE TRIGGER IF NOT EXISTS assignment_limit_no_update BEFORE UPDATE OF max_actions ON runs WHEN OLD.max_actions IS NOT NEW.max_actions BEGIN SELECT RAISE(ABORT,'immutable assignment limit'); END;");
  if(!db.prepare('PRAGMA table_info(runs)').all().some(c=>c.name==='completion_required'))db.exec('ALTER TABLE runs ADD COLUMN completion_required INTEGER NOT NULL DEFAULT 0');
  db.exec(`CREATE TABLE IF NOT EXISTS completion_output_captures(run INTEGER PRIMARY KEY REFERENCES runs(id),evidence TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS completion_capture_no_update BEFORE UPDATE ON completion_output_captures BEGIN SELECT RAISE(ABORT,'immutable completion capture'); END;
