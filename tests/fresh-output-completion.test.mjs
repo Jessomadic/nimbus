@@ -117,6 +117,24 @@ await test('explicit collection of a completed assignment is not repeated',async
  assert.equal(runner.taskResult(id).reply,'Already collected.');
  return {id};
 });
+await test('a user follow-up corrects a stale dispatch after an isolated API collection without copying the API chat',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('status lead','local','orchestrator','[\"ask_worker\",\"shared_note\"]')").run().lastInsertRowid);
+ const thread='bot:'+lead;
+ const seed=(id,source,parent=null)=>Number(q("INSERT INTO runs(bot_id,thread,prompt,status,source,parent_run,ended_at) VALUES(?,?,'private fixture','done',?,?,100)").run(id,'bot:'+id,source,parent).lastInsertRowid);
+ const prior=seed(lead,'user'),child=seed(target,'lead',prior),collector=seed(lead,'api');
+ q("INSERT INTO tool_calls(id,run_id,name,args,state,result) VALUES('collected',?,'worker_result','{}','done',?)").run(collector,JSON.stringify({id:child,status:'done',ended_at:100,reply:'PRIVATE_FIXTURE'}));
+ q("INSERT INTO worker_history(bot_id,thread,messages) VALUES(?,?,?)").run(lead,thread,JSON.stringify([{role:'assistant',content:'I queued run '+child}]));
+ const before=providerPrompts.length;
+ plan=[{content:'Run #'+child+' is still queued.'},{content:'The task ended and its result was collected.'}];
+ const id=runner.runBot({botId:lead,thread,prompt:'Is that done?',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.ok(providerPrompts[before].includes('result collected by #'+collector));
+ assert.ok(!providerPrompts[before].includes('PRIVATE_FIXTURE'));
+ assert.equal(runner.taskResult(id).reply,'The task ended and its result was collected.');
+ assert.equal(rows(id).length,0);
+ return {id,child};
+});
 let active;
 for(const kind of ['nonexecuted-checker','tamper','unknown','refusal','stop','race']){
  await test('fresh delegated negative '+kind,async()=>{

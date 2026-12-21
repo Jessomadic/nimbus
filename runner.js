@@ -43,6 +43,7 @@ import {fitInferenceMessages} from './runtime/inference-context.js';
 import {consumeRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
+import {coordinatorActivity,staleDispatch} from './runtime/chat-activity.js';
 import {reconcileOrphanRuns} from './runtime/run-lifecycle.js';
 import {ProjectContinuation} from './runtime/project-continuation.js';
 import {ensureBranchHoldSchema,assertBranchDispatch,branchDispatchHeld} from './runtime/branch-host-snapshot.js';
@@ -649,6 +650,32 @@ async function execute(runId,prompt) {
     // request lifecycle work or use any tool that can raise an owner approval.
     else if(questionRouter.isHostRecoveryRun(runId)){available={...available,tools:available.tools.filter(tool=>HOST_RECOVERY_TOOLS.has(tool.function.name)),bindings:new Map()};}
     const allowed=new Set(available.tools.map(t=>t.function.name));
+    // Supply current status close to the user's question during conversation
+    // fitting. This is an inference-only view. Never save it as user input.
+    const showActivity=bot.template==='orchestrator'&&keepConversation&&!attention&&allowed.has('worker_result');
+    const activity=()=>showActivity?coordinatorActivity(q,run,prompt,{notes:allowed.has('shared_note')}):null;
+    const contextMessage=state.messages.findLast(m=>m.role==='user'&&m.content===prompt);
+    const withActivity=messages=>{
+      if(!contextMessage||!showActivity)return messages;
+      const view=activity();
+      if(!view)return messages;
+      return messages.map(m=>m===contextMessage?{...m,content:view.text+'\n\nCurrent user request:\n'+m.content}:m);
+    };
+    let correctedDispatch=false;
+    const checkDispatch=()=>{
+      if(!showActivity||!/(?:run|task|#)\s*#?\s*\d+/i.test(reply))return false;
+      const view=activity(),wrong=staleDispatch(reply,view);
+      if(!wrong)return false;
+      state.messages.pop();
+      if(correctedDispatch){
+        reply='Task #'+wrong.id+' is '+(wrong.status==='done'?'finished':wrong.status.replaceAll('_',' '))+'. It is no longer in the queue.'+(wrong.collectedBy?' Task #'+wrong.collectedBy+' collected its result.':'')+' I could not verify the rest of the update.';
+        state.messages.push({role:'assistant',content:reply});
+        return false;
+      }
+      correctedDispatch=true;
+      state.messages.push({role:'user',content:'Nimbus status correction: verify the latest result or project checkpoint before answering. Do not repeat an old dispatch.\n'+view.text});
+      save();reply=null;return true;
+    };
     const currentExecutionPreflight=()=>executionPreflight(available.tools,config().workers.permissionMode);
     const continueIncompleteStage=()=>{
       hydrateCompletion(db,runId,state);
@@ -843,7 +870,7 @@ async function execute(runId,prompt) {
             const tools=recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools;
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
-            const r=await localChat([{role:'system',content:state.instructions+'\n'+executionPreflight(tools,config().workers.permissionMode)},...input],{tools,signal,c,session:'run:'+runId});
+            const r=await localChat([{role:'system',content:state.instructions+'\n'+executionPreflight(tools,config().workers.permissionMode)},...withActivity(input)],{tools,signal,c,session:'run:'+runId});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
@@ -856,7 +883,7 @@ async function execute(runId,prompt) {
               state.messages.push({role:'assistant',content:reply});
               if(takeContext().length){reply=null;continue;}
               if(await continuePendingQuestions())continue;
-              if(await collectExecution())continue;
+              if(await collectExecution()||checkDispatch())continue;
               if(continueIncompleteStage())continue;
               state.messages.pop();break;
             }
@@ -879,7 +906,7 @@ async function execute(runId,prompt) {
           {const off=providerOff(tier,config());if(off)throw Object.assign(new Error(off+'; this task stays paused instead of using it. Checkpoint retained.'),{pause:true,code:'provider_disabled'});}
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
-          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:state.messages,tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
+          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:withActivity(state.messages),tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
             onThread:id=>{q('UPDATE runs SET session_id=? WHERE id=?').run(id,runId);event(runId,isClaudeTier(tier)?'claude.session':'codex.thread',{id});},
             onEvent:(name,data)=>{if(name==='provider_error')event(runId,'provider.error',data);else if(name==='provider_activity')event(runId,'provider.activity',{phase:data.phase,kind:data.kind,activitySequence:data.activitySequence,activityAtMs:data.activityAtMs});else if(name==='provider_limit')event(runId,'provider.limit',{tier,code:data.code,reason:data.reason,resetAt:data.resetAt,paid:data.paid});else if(name==='provider_silence')event(runId,'provider.silence',{code:data.code,phase:data.phase,silentMs:data.silentMs});else if(name==='native_tool_refused')event(runId,'provider.native_tool_refused',{name:String(data.name||'').slice(0,80),count:data.count});}});
           signal.throwIfAborted();
@@ -894,7 +921,7 @@ async function execute(runId,prompt) {
           state.messages.push({role:'assistant',content:reply});
           if(takeContext().length){reply=null;continue;}
           if(await continuePendingQuestions())continue;
-          if(await collectExecution())continue;
+          if(await collectExecution()||checkDispatch())continue;
           if(continueIncompleteStage())continue;
           state.messages.pop();break;
           }

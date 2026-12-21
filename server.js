@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {chatMessageView} from './runtime/chat-activity.js';
 import {schedulerHost} from './scheduler-host.mjs';
 import {createPrivateSchedulerPort} from './runner.js';
 import {composeMemoryRoute} from './runtime/memory-private/server-composition.mjs';
@@ -110,9 +111,11 @@ function tailMemory(botId, n = 3) {
 function botViews(rows) {
   const c = config();
   const today = new Map(q("SELECT bot_id, COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE started_at >= unixepoch('now','localtime','start of day','utc') GROUP BY bot_id").all().map((r) => [r.bot_id, { runs: r.runs, cost: r.cost, secs: r.secs }]));
+  const queued = new Set(q("SELECT DISTINCT bot_id FROM runs WHERE status='queued'").all().map(r=>r.bot_id));
   const pending = new Set(q("SELECT DISTINCT bot_id FROM approvals WHERE status='pending'").all().map((r) => r.bot_id));
   return rows.map((b) => {
-    const st = botStatus.get(b.id) || { state: 'idle', label: 'Idle' };
+    const live=botStatus.get(b.id);
+    const st=live && (live.state!=='queued'||queued.has(b.id)) ? live : {state:'idle',label:'Idle'};
     return { ...b, model_waterfall: customWaterfall(b), waterfall_effective: effectiveWaterfall(b, c), allow_paid_usage: Number(b.allow_paid_usage) === 1, status: pending.has(b.id) ? { state: 'waiting', label: 'Waiting on you' } : st, today: today.get(b.id) || { runs: 0, cost: 0, secs: 0 } };
   });
 }
@@ -282,7 +285,7 @@ route('GET', '/api/events', (req, res) => {
 
 route('GET', '/api/threads/:thread/messages', (req, res, p, url) => {
   const before = Number(url.searchParams.get('before') || 1e15);
-  const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(decodeURIComponent(p.thread), before).reverse();
+  const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(decodeURIComponent(p.thread), before).reverse().map(message=>chatMessageView(q,message));
   res.setHeader('x-nimbus-seq', String(eventSequence()));
   json(res, 200, rows);
 });
