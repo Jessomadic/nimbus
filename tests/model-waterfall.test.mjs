@@ -53,6 +53,7 @@ test('the real provider failures are classified with their true reason and parse
   const lim=limits.classifyCodexError(codexText,now);
   assert.equal(lim.code,'codex_limit');
   const expected=new Date(2026,11,21,21,2).getTime();assert.equal(lim.resetAt,expected);assert.match(lim.reason,/^usage limit reached \(resets Dec 21, 9:02 PM\)$/);
+  assert.equal(limits.classifyCodexError(codexText,expected-3600000).reason,'usage limit reached (resets 9:02 PM)');
   // The real capture for a model the plan lacks: that model only, never the whole subscription.
   assert.equal(limits.classifyClaudeError("You're out of usage credits. Switch to another model, or manage usage credits to continue.").code,'claude_model_unavailable');
   assert.equal(limits.classifyClaudeError('claude-fable-5-2 requires usage credits.').code,'claude_model_unavailable');
@@ -64,11 +65,13 @@ test('the real provider failures are classified with their true reason and parse
   assert.equal(limits.classifyCodexError('Something else broke'),null);
 });
 
+// Real-clock tests need a future reset outside the time-only display window.
+const futureReset = `Dec 21st, ${new Date().getFullYear()+1} 9:02 PM`;
 test('Codex turn failures get codex_limit and codex_unreachable codes; a limit sets the Codex memo',async()=>{
   codex.clearCodexLimit();
   const failing=message=>({on(){},removeListener(){},request:async method=>{if(method==='initialize')throw new Error(message);return {};},send(){},initialize:async()=>{throw new Error(message);},close(){},closed:false});
   const turn=message=>codex.codexTurn({model:'gpt-x',effort:'low',instructions:'t',messages:[],tools:[],callTool:async()=>({}),cwd:root,clientFactory:()=>failing(message)});
-  await assert.rejects(turn('You’ve hit your usage limit. Upgrade to Plus to continue using Codex, or try again at Dec 21st, 2026 9:02 PM.'),e=>e.code==='codex_limit'&&/^OpenAI Codex: usage limit reached \(resets Dec 21, 9:02 PM\)$/.test(e.message));
+  await assert.rejects(turn(`You’ve hit your usage limit. Upgrade to Plus to continue using Codex, or try again at ${futureReset}.`),e=>e.code==='codex_limit'&&/^OpenAI Codex: usage limit reached \(resets Dec 21, 9:02 PM\)$/.test(e.message));
   assert.ok(codex.codexLimited(),'memo set');
   await assert.rejects(turn('would not be reached'),e=>e.code==='codex_limit','memo stops the next turn before any client starts');
   codex.clearCodexLimit();
@@ -184,7 +187,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     const mode=fs.readFileSync('fixture-mode.txt','utf8').trim();send({id:m.id,result:{turn:{id:'turn'}}});
     fs.appendFileSync('turns.txt','x');const turns=fs.readFileSync('turns.txt','utf8').length;
     if(mode==='429'||mode==='429once'&&turns===1)send({method:'turn/completed',params:{turn:{status:'failed',error:{message:'stream disconnected before completion: exceeded retry limit, last status: 429 Too Many Requests'}}}});
-    else if(mode==='limit')send({method:'turn/completed',params:{turn:{status:'failed',error:{message:'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at Dec 21st, 2026 9:02 PM.'}}}});
+    else if(mode==='limit')send({method:'turn/completed',params:{turn:{status:'failed',error:{message:'You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at ${futureReset}.'}}}});
     else{send({method:'item/completed',params:{item:{type:'agentMessage',text:'WATERFALL_DONE'}}});send({method:'turn/completed',params:{turn:{status:'completed'}}});}
     return;
   }
