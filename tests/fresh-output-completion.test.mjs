@@ -140,6 +140,45 @@ await test('a worker can fail immediately and the parent collects the blocker wi
  assert.equal(rows(result.id).length,0);
  return {id,child:result.id};
 });
+await test('conversation-only inspection is collected before finishing even with one worker slot',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('research lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ plan=[call('ask_worker',{to:String(target),task:'Inspect the retained evidence',executionScope:'conversation'},'research'),
+  {content:'I will report back when it finishes.'},{content:'Read-only result: inspection found the missing module.'},
+  ()=>({content:providerPrompts.at(-1).includes('inspection found the missing module')?'Collected the inspection':'Missing evidence'})];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Investigate and report.',source:'user'});
+ const end=await wait(id),calls=rows(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(calls.map(c=>c.name),['ask_worker','worker_result']);
+ assert.equal(JSON.parse(calls[1].result).status,'done');
+ assert.equal(runner.taskResult(id).reply,'Collected the inspection');
+ return {id};
+});
+await test('an owner resume card is redirected without fabricating an answer or suppressing decisions',async()=>{
+ const {routineResumeCard}=await import('../runtime/coordinator-continuation.js');
+ const item={question:'Should I continue?',options:[{label:'Yes',description:'Continue working.'},{label:'No',description:'Pause for now.'}]};
+ for(const extra of [{context:'This will restart the server.'},{question:'Should I continue with deployment?'},{options:[{label:'Yes',description:'Send live messages.'}]}])
+   assert.equal(routineResumeCard({questions:[{...item,...extra}]}),false);
+ assert.equal(routineResumeCard({questions:[item],destination:'host'}),false);
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('resume lead','local','orchestrator','[\"request_user_input\"]')").run().lastInsertRowid);
+ plan=[call('request_user_input',{questions:[item]},'resume-card'),{content:'Verified.'}];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Verify the work.',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.equal(JSON.parse(rows(id)[0].result).status,'not_asked');
+ assert.equal(q('SELECT count(*) n FROM task_questions WHERE run_id=?').get(id).n,0);
+ return {id};
+});
+await test('the coordinator continues past a generic resume prompt without a new user message',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('progress lead','local','orchestrator','[\"update_plan\"]')").run().lastInsertRowid);
+ plan=[{content:'Say “resume” to continue.'},call('update_plan',{steps:[{step:'Verified',status:'completed'}]},'progress'),{content:'Verified.'}];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Do the authorized work.',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.equal(runner.taskResult(id).reply,'Verified.');
+ assert.deepEqual(rows(id).map(r=>r.name),['update_plan']);
+ assert.equal(q("SELECT count(*) n FROM messages WHERE run_id=? AND author='user'").get(id).n,0);
+ return {id};
+});
 await test('a queued execution cannot close its coordinator before the real blocked result is collected',async()=>{
  const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
  // One worker slot. The child cannot even start until the coordinator yields.

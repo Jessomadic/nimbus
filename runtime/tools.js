@@ -210,7 +210,7 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
     if (args.action === 'status') return { ...maintenance.status(args.snapshotId), configIdentity: configIdentity() };
     if (args.action === 'snapshot') return maintenance.snapshot();
     if (args.action === 'validate') return maintenance.validate(args.snapshotId, { signal });
-    if (args.action === 'apply') return maintenance.apply(args.snapshotId);
+    if (args.action === 'apply') return maintenance.apply(args.snapshotId,{skipIfRunning:true});
     throw new Error('Unknown self_update action');
   }
   if (name === 'read_file') {

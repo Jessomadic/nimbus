@@ -350,8 +350,15 @@ let restartWait, restartHold;
 function requestRestart() {
   if(!maintenance.supervised())throw new Error('Start Nimbus with Start-Nimbus.ps1 before requesting a restart');
   if(restartWait)return;
+  let nextSourceCheck=0;
   restartWait = setInterval(() => {
     try {
+      // A parked question can keep a stale validation pending indefinitely.
+      // Reconcile drift even while busy. Always recheck immediately at drain.
+      if(Date.now()>=nextSourceCheck){
+        nextSourceCheck=Date.now()+15000;
+        maintenance.assertPendingSource();
+      }
       restartDrainTick({
         read: () => restartDrainStatus({ q, queues: runtimeQueues, terminals }),
         assertSource: () => maintenance.assertPendingSource(),

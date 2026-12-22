@@ -400,4 +400,25 @@ test('actual runner automatically recovers provider silence once without replayi
   }finally{t.mock.timers.reset();saveConfig({workers:{executionMode:'bounded'}});}
 });
 
+test('on boot only a fresh safe owner coordinator checkpoint resumes once',async()=>{
+ const {recoverRuns}=await import('../runner.js');
+ const seed=(name,status='running',extra={})=>{
+   const b=worker(name,'finish',{template:'orchestrator'});
+   const state={messages:[{role:'user',content:'Continue approved work'}],steps:1,...extra};
+   return Number(q("INSERT INTO runs(bot_id,thread,prompt,status,source,checkpoint) VALUES(?,?,?,?,'user',?)").run(b,'bot:'+b,name,status,JSON.stringify(state)).lastInsertRowid);
+ };
+ const safe=seed('safe handoff'),shutdown=seed('orderly shutdown','interrupted',{resumeAtBoot:true});
+ const stopped=seed('stopped job','stopped'),old=seed('older checkpoint','interrupted'),blocked=seed('loop','running',{noProgress:true}),uncertain=seed('pending write'),question=seed('owner decision','waiting_input');
+ q("INSERT INTO tool_calls(id,run_id,name,args,state) VALUES(?,?,'write_file','{}','running')").run(uncertain+':write',uncertain);
+ recoverRuns();
+ for(const id of [safe,shutdown]){
+   await waitFor(id,'done');
+   assert.equal(eventRows(id,'coordinator.recovered').length,1);
+   assert.equal(projectContinuation.get(id),null);
+ }
+ recoverRuns();
+ for(const id of [safe,shutdown])assert.equal(eventRows(id,'coordinator.recovered').length,1);
+ for(const id of [old,uncertain,blocked,question,stopped])assert.equal(eventRows(id,'coordinator.recovered').length,0);
+ assert.equal(calls(uncertain)[0].state,'uncertain');
+});
 test.after(async()=>{await drainRuntime();db.close();process.chdir(previous.cwd);for(const [k,v]of [['NIMBUS_DATA',previous.data],['NIMBUS_CONFIG',previous.config]]){if(v===undefined)delete process.env[k];else process.env[k]=v;}if(!retainedFailure)fs.rmSync(root,{recursive:true,force:true});else console.error('Retained runner fixture: '+root);});

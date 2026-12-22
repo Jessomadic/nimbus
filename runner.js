@@ -43,6 +43,7 @@ import {fitInferenceMessages} from './runtime/inference-context.js';
 import {consumeRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
+import {continuationGuidance,requestsResume,routineResumeCard,recoverChatLeaders} from './runtime/coordinator-continuation.js';
 import {coordinatorActivity,staleDispatch} from './runtime/chat-activity.js';
 import {reconcileOrphanRuns} from './runtime/run-lifecycle.js';
 import {ProjectContinuation} from './runtime/project-continuation.js';
@@ -379,6 +380,7 @@ export function resumeRun(id,options={},internal={}) {
   if((options.refreshInstructions||options.continuation)&&!run.checkpoint)throw invalid('A retained checkpoint is required for this recovery');
   if(run.checkpoint){
     const retained=JSON.parse(run.checkpoint);
+    delete retained.resumeAtBoot;
     if(retained.assignmentFailure)throw invalid('Failed assignment. Correct the blocker and create a new assignment instead of replaying this one.');
     const state=reconcileCheckpoint(run.id,retained),previousSteps=Number(state.steps||0),previousAttempts=Number(state.toolAttempts??previousSteps);
     const counts=q("SELECT count(*) AS attempts,sum(CASE WHEN name IN ('worker_result','tool_request_status') THEN 0 ELSE 1 END) AS actions FROM tool_calls WHERE run_id=?").get(run.id);
@@ -431,7 +433,12 @@ export function recoverRuns() {
     q("UPDATE tool_calls SET state='done',result=?,ended_at=unixepoch() WHERE id=?").run(encodeRedacted(result),call.id);
     if(result.awaitingTool&&run.checkpoint){const state=reconcileCheckpoint(run.id,JSON.parse(run.checkpoint));state.awaitingToolRequest=request.id;checkpoint(run.id,state);q("UPDATE runs SET status='waiting_tool',last_error=NULL WHERE id=?").run(run.id);event(run.id,'task.waiting_tool',{requestId:request.id,recovered:true});}
   }
-  const active=q("SELECT id,thread FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','waiting_approval','waiting_input')").all();
+  const active=q("SELECT id,thread,status FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','waiting_approval','waiting_input')").all();
+  const interruptedLeaders=active.filter(r=>!['waiting_input','waiting_approval'].includes(r.status)).map(r=>r.id);
+  for(const row of q("SELECT id FROM runs WHERE status='interrupted' AND json_valid(checkpoint) AND json_extract(checkpoint,'$.resumeAtBoot')=1").all()){
+    q("UPDATE runs SET checkpoint=json_remove(checkpoint,'$.resumeAtBoot') WHERE id=?").run(row.id);
+    interruptedLeaders.push(row.id);
+  }
   for(const run of active) {
     q("UPDATE runs SET status='interrupted',last_error='Nimbus restarted. Inspect the retained checkpoint before resuming.',ended_at=unixepoch() WHERE id=?").run(run.id);
     event(run.id,'task.interrupted',{reason:'Nimbus restarted; no uncertain actions replayed'});
@@ -451,6 +458,7 @@ export function recoverRuns() {
       event(run.id,'task.scheduler_recovery_held',{reason:error.message,noReplay:true});
     }
   }
+  recoverChatLeaders(q,interruptedLeaders,projectContinuation);
   for(const run of q("SELECT DISTINCT bot_id FROM runs WHERE status='waiting_tool'").all())if(!botStatus.has(run.bot_id))setStatus(run.bot_id,'waiting','Waiting for a new tool');
 }
 // Standing user guidance and memories imported from Codex (bin/import-codex.mjs).
@@ -688,7 +696,18 @@ async function execute(runId,prompt) {
       state.messages.push({role:'user',content:'Nimbus status correction: verify the latest result or project checkpoint before answering. Do not repeat an old dispatch.\n'+view.text});
       save();reply=null;return true;
     };
-    const currentExecutionPreflight=()=>executionPreflight(available.tools,config().workers.permissionMode);
+    const coordinating=bot.template==='orchestrator' && !inspection && !attention && !questionRouter.isHostRecoveryRun(runId);
+    const currentExecutionPreflight=(tools=available.tools)=>executionPreflight(tools,config().workers.permissionMode)+(coordinating?'\n'+continuationGuidance:'');
+    const continueRoutineWork=()=>{
+      if(!coordinating || !requestsResume(reply) || state.noProgress || state.hostDenied || state.refusal)return false;
+      // A single correction per unchanged checkpoint. Never synthesize a yes.
+      if(state.resumeReminder?.steps===state.steps || state.resumeReminder?.count>=3)return false;
+      state.resumeReminder={steps:state.steps,count:(state.resumeReminder?.count||0)+1};
+      state.messages.pop();reply=null;
+      state.messages.push({role:'user',content:'Nimbus host reminder (no new owner message or permission): '+continuationGuidance+' Check whether the next step is already covered. If it is, do it now. Otherwise name the precise missing decision instead of asking for a generic resume.'});
+      event(runId,'coordinator.continuing',{reason:'routine_resume',steps:state.steps});
+      save();return true;
+    };
     const continueIncompleteStage=()=>{
       hydrateCompletion(db,runId,state);
       const lifecycle=toolDevelopment.completionForRun(runId,state);
@@ -745,6 +764,8 @@ async function execute(runId,prompt) {
         {const pinned=pinnedByActiveTask(q,runId,writeTargets(name,args,{botDir:path.join(DATA_DIR,'bots',String(bot.id)),sharedRoot:path.join(DATA_DIR,'shared')}));
          if(pinned)return{error:`${pinned.path} is pinned by running task #${pinned.run}: its check verifies this exact file, so changing it now would make that check fail. Wait for task #${pinned.run} to finish, or write somewhere else.`,code:'pinned_by_running_task',notExecuted:true};}
         if(!allowed.has(name))return{error:`Tool not enabled for this worker: ${name}`,gapType:coreTools.some(tool=>tool.function.name===name)?'permission_denied':'not_advertised',nextStep:bot.template==='orchestrator'?'Use team_status and delegate the investigation or execution to a capable specialist with ask_worker.':'Inspect tool_catalog and capabilities. Existing disabled tools need an assignment/permission change; request_tool is for a genuinely absent implementation.'};
+        if(coordinating && !run.parent_run && name==='request_user_input' && routineResumeCard(args))
+          return {status:'not_asked',notExecuted:true,reason:'No owner response or approval. '+continuationGuidance};
         if(attention&&name==='shared_note'&&args.content!==undefined)return{error:'A question-attention task may only read retained project notes; no project or source write authority was granted.',denied:true};
         if(attention&&name==='task_history'&&args.action!==undefined)return{error:'Question attention only supports read-only task history arguments.',denied:true};
         if(inspection&&name==='self_update'&&(inspection.kind!=='source_review'||args.action!=='status'))return{error:'A source-review investigation may only read self_update status; maintenance mutations are prohibited.',denied:true};
@@ -825,10 +846,10 @@ async function execute(runId,prompt) {
       }
       return result;
     };
-    // A queued execution is a handoff, not a completed assignment. Use durable
+    // Both research and implementation return results to the requesting run. Use durable
     // ownership and receipts so this survives checkpoint recovery and compaction.
-    const collectExecution=async()=>{
-      const children=q("SELECT id,status,ended_at FROM runs WHERE parent_run=? AND delegation_scope='execution' ORDER BY id").all(runId);
+    const collectDelegations=async()=>{
+      const children=q("SELECT id,status,ended_at FROM runs WHERE parent_run=? AND delegation_scope IN ('execution','conversation') ORDER BY id").all(runId);
       if(!children.length)return false;
       const receipts=new Map();
       for(const row of q("SELECT result FROM tool_calls WHERE run_id=? AND name='worker_result' AND state='done' ORDER BY rowid").all(runId)){
@@ -887,7 +908,7 @@ async function execute(runId,prompt) {
             const tools=recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools;
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
-            const r=await localChat([{role:'system',content:state.instructions+'\n'+executionPreflight(tools,config().workers.permissionMode)},...withActivity(input)],{tools,signal,c,session:'run:'+runId});
+            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
@@ -900,7 +921,7 @@ async function execute(runId,prompt) {
               state.messages.push({role:'assistant',content:reply});
               if(takeContext().length){reply=null;continue;}
               if(await continuePendingQuestions())continue;
-              if(await collectExecution()||checkDispatch())continue;
+              if(await collectDelegations()||checkDispatch()||continueRoutineWork())continue;
               if(continueIncompleteStage())continue;
               state.messages.pop();break;
             }
@@ -938,7 +959,7 @@ async function execute(runId,prompt) {
           state.messages.push({role:'assistant',content:reply});
           if(takeContext().length){reply=null;continue;}
           if(await continuePendingQuestions())continue;
-          if(await collectExecution()||checkDispatch())continue;
+          if(await collectDelegations()||checkDispatch()||continueRoutineWork())continue;
           if(continueIncompleteStage())continue;
           state.messages.pop();break;
           }
@@ -989,6 +1010,10 @@ async function execute(runId,prompt) {
     }
     const projectLimit=!failedAssignment && (e.code==='tool_budget_exhausted'||signal.reason?.projectLimit===true);
     if(state){
+      if(signal.reason?.shutdown && !uncertain && bot.template==='orchestrator' && !run.parent_run &&
+          ['user','the user'].includes(run.source) && !state.noProgress &&
+          ['running','routing','waiting_local','waiting_cloud'].includes(q('SELECT status FROM runs WHERE id=?').get(runId)?.status))
+        state.resumeAtBoot=true;
       state.projectLimit=projectLimit;
       if(e.code==='provider_inference_silence'&&!signal.aborted&&!uncertain&&!e.hostDenied)
         {const retained=q('SELECT actual_model AS model,backend FROM runs WHERE id=?').get(runId);state.providerRecovery={code:e.code,...retained,provider:retained.backend==='claude'?'anthropic':'openai',selection:recoverySelection(bot)};}

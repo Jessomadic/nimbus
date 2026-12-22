@@ -122,11 +122,17 @@ export class Maintenance {
     } finally { this.busy = false; }
     return this.save(receipt);
   }
-  apply(id) {
+  apply(id, { skipIfRunning = false } = {}) {
     if (this.busy || this.pending()) throw new Error('Another update operation is in progress');
     const receipt = this.load(id);
     if (receipt.state !== 'validated' || receipt.validatedHash !== this.inventory().hash) throw new Error('Validate the current source before applying');
     if (!this.requestRestart || !this.supervised()) throw new Error('Updates require Start-Nimbus.ps1 and its active supervisor');
+    // A model can request the same release twice while other work is active.
+    // Only the already-booted hash can skip a restart. Explicit supervisor
+    // and handoff updates still require a new process and matching receipt.
+    if (skipIfRunning && this.bootHash === receipt.validatedHash) {
+      return {snapshotId:id,state:'already_running',sourceHash:this.bootHash,pid:process.pid,note:'This exact build is already active. Continue the task without requesting another restart.'};
+    }
     const pending = { snapshotId: id, sourceHash: receipt.validatedHash, oldPid: process.pid, requestedAt: new Date().toISOString() };
     writeJSON(path.join(this.dir, 'pending.json'), pending);
     receipt.state = 'restart_pending'; this.save(receipt);
@@ -144,6 +150,7 @@ export class Maintenance {
     fs.unlinkSync(path.join(this.dir, 'pending.json'));
   }
   confirmBoot(bootHash) {
+    this.bootHash = bootHash;
     const pending = this.pending(); if (!pending || pending.oldPid === process.pid) return;
     if (bootHash !== pending.sourceHash) { this.failPending('Started source does not match the validated update'); return; }
     const receipt = this.load(pending.snapshotId);
