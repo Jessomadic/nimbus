@@ -23,12 +23,18 @@ export class Maintenance {
   }
   inventory() {
     const files = {};
+    // Something deleted while the list is made (a test's temporary folder, an editor's file) is simply not in it.
+    const unlessGone = (read, fallback) => { try { return read(); } catch (error) { if (error.code === 'ENOENT') return fallback; throw error; } };
     const walk = (dir, nested = false) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) {
+      const list = () => fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of (nested ? unlessGone(list, []) : list()).sort((a,b) => a.name.localeCompare(b.name))) {
         const file = path.join(dir, entry.name), relative = path.relative(this.root, file).replaceAll('\\', '/');
         if (entry.isSymbolicLink()) throw new Error(`Source symlinks are not supported in updates: ${relative}`);
         if (entry.isDirectory()) { if (nested || folders.includes(entry.name)) walk(file, true); }
-        else if (entry.isFile() && (nested || rootFiles.test(entry.name))) files[relative] = digest(fs.readFileSync(file));
+        else if (entry.isFile() && (nested || rootFiles.test(entry.name))) {
+          const content = unlessGone(() => fs.readFileSync(file), null);
+          if (content) files[relative] = digest(content);
+        }
       }
     };
     walk(this.root);
