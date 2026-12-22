@@ -125,6 +125,7 @@ test('new nested read-only conversations still route their question to the Orche
  const leader=runBot({botId:coordinator,thread:'bot:'+coordinator,prompt:'Discuss the authorized registry design without implementing anything.',source:'api'});
  const ticket=await until(()=>q("SELECT question.* FROM task_questions question JOIN runs child ON child.id=question.run_id JOIN runs middle ON middle.id=child.parent_run WHERE middle.parent_run=?").get(leader),'read-only nested question absent');
  await done(leader);const result=await done(ticket.run_id),child=q('SELECT * FROM runs WHERE id=?').get(ticket.run_id),middle=q('SELECT * FROM runs WHERE id=?').get(child.parent_run);
+ assert.equal(q('SELECT count(*) AS n FROM runs WHERE parent_run=?').get(middle.id).n,1,'re-entering after the answer must not launch a duplicate investigation');
  assert.equal(result.reply,'READ_ONLY_ANSWER_COLLECTED');assert.equal(child.delegation_scope,'conversation');assert.equal(middle.delegation_scope,'conversation');
  assert.equal(questionRouter.get(ticket.id).answerActor.runId,leader);assert.deepEqual(calls(child.id).map(row=>row.name),['request_user_input']);
  assert.equal(fs.existsSync(path.join(botDir(builder),'continued-proof.txt')),false);assert.equal(child.completion_required,0);assert.equal(runtimeQueues().workers.limit,1);

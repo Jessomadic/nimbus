@@ -1088,6 +1088,18 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   const thread='bot:'+target.id;
   const completionContext=executionScope==='conversation'?conversationAssignmentContext:completionAssignmentContext(completionContract);
   const prompt=`Task from ${bot.name}: ${task}\nContext: ${context}${completionContext}${limit==null?'':'\nNimbus hard limit: '+limit+' actions. Report blockers before exhaustion.'}\nReturn your result through Nimbus.`;
+  // A model re-entering after a nested question can repeat the exact handoff.
+  // Reuse live work or the result just returned. A changed context, a later
+  // operation, or a different assignment can still request a fresh inspection.
+  if(executionScope==='conversation' && redact(prompt)===prompt){
+    const prior=q("SELECT id,status FROM runs WHERE parent_run=? AND bot_id=? AND delegation_scope='conversation' AND prompt=? ORDER BY id DESC LIMIT 1").get(run.id,target.id,prompt);
+    if(prior){
+      const last=q("SELECT name,result FROM tool_calls WHERE run_id=? AND state='done' ORDER BY rowid DESC LIMIT 1").get(run.id);
+      const collected=prior.status==='done' && last?.name==='worker_result' && JSON.parse(last.result)?.id===prior.id;
+      if(collected || ['queued','routing','running','waiting_local','waiting_cloud','waiting_approval','waiting_input'].includes(prior.status))
+        return {runId:prior.id,to:target.name,status:prior.status,reused:true,note:'This exact inspection already exists. Read worker_result and use the evidence. No new worker started.'};
+    }
+  }
   const failed=q("SELECT id FROM runs WHERE parent_run=? AND bot_id=? AND status='error' AND prompt=? AND json_valid(checkpoint) AND json_extract(checkpoint,'$.assignmentFailure.code') IS NOT NULL ORDER BY id DESC LIMIT 1").get(run.id,target.id,redact(prompt));
   if(failed)return {status:'setup_hold',hold:true,knownNonexecution:true,code:'failed_assignment',error:'This assignment already failed in #'+failed.id+'. Collect the failure and correct the prerequisite before retrying. No new worker started.'};
   addMessage(thread,'system','note',`${bot.name} assigned: ${task}`);
