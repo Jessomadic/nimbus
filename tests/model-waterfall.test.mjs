@@ -168,6 +168,11 @@ test('set_model_waterfall orders sources but can never touch allow_paid_usage; o
   assert.equal(set({botId:2,waterfall:[]},ctx(1)).default,true);
   assert.equal(db.prepare('SELECT model_waterfall FROM bots WHERE id=2').get().model_waterfall,null);
   assert.equal(db.prepare('SELECT allow_paid_usage FROM bots WHERE id=2').get().allow_paid_usage,0);
+  // A worker the owner keeps on local models only is not moved off them, or reset, by an agent.
+  db.prepare('UPDATE bots SET model_waterfall=? WHERE id=3').run('["local"]');
+  for(const waterfall of [['claude-opus','local'],[]])assert.throws(()=>set({botId:3,waterfall},ctx(1)),/local models only/);
+  assert.equal(db.prepare('SELECT model_waterfall FROM bots WHERE id=3').get().model_waterfall,'["local"]');
+  assert.deepEqual(set({botId:3,waterfall:['local']},ctx(1)).waterfall,['local']);
   const schema=orchestration.tools.find(t=>t.function.name==='set_model_waterfall').function.parameters;
   assert.ok(!('allow_paid_usage' in schema.properties)&&schema.additionalProperties===false);
 });
