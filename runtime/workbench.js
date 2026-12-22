@@ -31,12 +31,15 @@ export function retainedImages(messages) {
 // source. Validate every edit before changing a single file.
 export function applyEdits(edits,cwd) {
   if(!Array.isArray(edits)||!edits.length||edits.length>50)throw new Error('Provide 1 to 50 edits');
-  const seen=new Set(),changes=edits.map(edit=>{
+  // Several updates to one file apply in order, each to the text the one before it left.
+  const byFile=new Map(),changes=[];
+  for(const edit of edits){
     if(typeof edit.path!=='string'||!edit.path.trim())throw new Error('Each edit needs a path');
     const file=path.resolve(cwd,edit.path),key=process.platform==='win32'?file.toLowerCase():file;
-    if(seen.has(key))throw new Error('Combine edits to the same file into a single operation');seen.add(key);
+    const earlier=byFile.get(key);
+    if(earlier&&(edit.operation!=='update'||earlier.operation!=='update'))throw new Error(`Only updates can be repeated for one file: ${file}`);
     if(fs.existsSync(file)&&!fs.lstatSync(file).isFile())throw new Error('Patch target must be a regular file');
-    const before=fs.existsSync(file)?fs.readFileSync(file):null;
+    const before=earlier?earlier.after:fs.existsSync(file)?fs.readFileSync(file):null;
     let after;
     if(edit.operation==='add'){
       if(before!==null)throw new Error(`File already exists: ${file}`);
@@ -49,8 +52,9 @@ export function applyEdits(edits,cwd) {
     }else if(edit.operation==='delete'){
       if(before===null||typeof edit.oldText!=='string'||before.toString('utf8')!==edit.oldText)throw new Error('delete requires oldText matching the complete current file');after=null;
     }else throw new Error('Choose add, update or delete');
-    return {file,before,after};
-  });
+    if(earlier){earlier.after=after;continue;}
+    const change={file,before,after,operation:edit.operation};byFile.set(key,change);changes.push(change);
+  }
   const written=[];
   try{
     for(const item of changes){
