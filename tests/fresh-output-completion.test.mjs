@@ -141,26 +141,45 @@ await test('a worker can fail immediately and the parent collects the blocker wi
  assert.equal(rows(result.id).length,0);
  return {id,child:result.id};
 });
-await test('a local file review reaches the model without altering its authoritative read',async()=>{
+await test('a long local read reaches the model as exact passages and every fallback as the whole file',async()=>{
  const {saveConfig}=await import('../runtime/config.js');
  const fast={enabled:true,port:18890,model:'fixture-coder'};
- let calls=0,seen;
- globalThis.fixtureFast=async(_target,_path,{body})=>{
-   calls++;seen=JSON.parse(body.messages[1].content).file;
-   return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'fixture reader advisory'}}]})};
+ const file=path.join(path.dirname(source),'long-read.txt');
+ const lines=Array.from({length:600},(_,i)=>i===411?'const uploadRetryLimit = 7; // the answer':'filler line number '+i+' says nothing useful');
+ fs.writeFileSync(file,lines.join('\n'));
+ const answer=yes=>({ok:true,json:async()=>({usage:{prompt_tokens:100,completion_tokens:1},choices:[{logprobs:{content:[{top_logprobs:[{token:yes?'yes':'no',logprob:-0.01},{token:yes?'no':'yes',logprob:-4.6}]}]}}]})});
+ const {events}=await import('../runtime/journal.js');
+ const read=async(args,reply)=>{
+   let calls=0;
+   globalThis.fixtureFast=async(_target,_path,{body})=>{calls++;return reply(body.messages[1].content);};
+   plan=[...args.map((a,i)=>call(a.name||'read_file',{path:file,...a.args},'fast-read-'+i)),{content:'Reviewed.'}];
+   const id=runner.runBot({botId:bot,thread:'bot:'+bot,prompt:'Work on the upload limit.',source:'user'}),end=await wait(id);
+   assert.equal(end.status,'done',end.last_error);
+   return {id,calls,shown:providerPrompts.at(-1),journal:rows(id).map(r=>JSON.parse(r.result)),reads:events(id).filter(e=>e.type==='local.file_read').map(e=>e.data)};
  };
+ const find=text=>answer(text.includes('uploadRetryLimit = 7')),question='Where is the upload retry limit set?';
  try{
    saveConfig({local:{fast}});
-   plan=[call('read_file',{path:source,review:'check syntax'},'fast-read'),{content:'Reviewed.'}];
-   const id=runner.runBot({botId:bot,thread:'bot:'+bot,prompt:'Check syntax.',source:'user'});
-   const end=await wait(id);
-   assert.equal(end.status,'done',end.last_error);
-   assert.equal(calls,1);assert.equal(path.resolve(seen),path.resolve(source));
-   assert.match(providerPrompts.at(-1).slice(-1300),/fixture reader advisory/);
-   const journal=JSON.parse(rows(id)[0].result);
-   assert.equal(journal.sha256,hp(source));assert.equal(journal.advisory,undefined);
-   return {id};
- }finally{saveConfig({local:{fast:{enabled:false}}});delete globalThis.fixtureFast;}
+   const hit=await read([{args:{question}}],find);
+   assert.ok(hit.calls>20,'the small model reads every passage');
+   assert.match(hit.shown,/uploadRetryLimit = 7/);assert.doesNotMatch(hit.shown,/filler line number 100 /);
+   assert.equal(hit.journal[0].content,lines.join('\n'));assert.equal(hit.journal[0].passages,undefined);
+   const use=hit.reads[0];assert.equal(use.reader,'fast');assert.equal(use.read,hit.calls);assert.ok(use.tokens>0&&use.shown<use.characters/3&&Number.isFinite(use.ms));
+   // Seeing passages never allows rewriting the file blind; reading it all does.
+   const guarded=await read([{args:{question}},{name:'write_file',args:{content:'gone'}}],find);
+   assert.equal(guarded.journal[1].code,'read_whole_file_first');assert.equal(fs.readFileSync(file,'utf8'),lines.join('\n'));
+   for(const [reason,args,reply] of [
+     ['reader_down',{question},()=>{throw new Error('offline');}],
+     ['reader_unusable',{question},()=>({ok:true,json:async()=>({choices:[{message:{content:'lines 999-1200'}}]})})],
+     ['nothing_found',{question},()=>answer(false)],
+     ['full',{question,full:true},find],['no_question',{},find]
+   ]){
+     const got=await read([{args}],reply);
+     assert.equal(got.reads[0].reader,'main',reason);assert.equal(got.reads[0].reason,reason);
+     assert.match(got.shown,/filler line number 100 /,reason);
+   }
+   return {id:hit.id};
+ }finally{saveConfig({local:{fast:{enabled:false}}});delete globalThis.fixtureFast;fs.rmSync(file,{force:true});}
 });
 await test('a failed assignment gets one bounded automatic review before an offer to resume can close the task',async()=>{
  const {saveConfig}=await import('../runtime/config.js');

@@ -216,7 +216,9 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
   if (name === 'read_file') {
     if (typeof args?.path !== 'string' || !args.path.trim()) return {error:'read_file requires a nonblank string path. Supply the exact absolute or workspace-relative file path; do not repeat unchanged malformed arguments.',code:'missing_path',requiredFields:['path'],readGuidance:missingPathGuidance};
     const file = workerPath(bot.id, args.path);
-    return readWorkerFile(file,args);
+    // Local workers also send question and full; those choose who reads, not what is read.
+    const {question,full,...read}=args;
+    return readWorkerFile(file,read);
   }
   if (name === 'write_file') {
     const file = workerPath(bot.id, args.path); fs.mkdirSync(path.dirname(file), { recursive: true });

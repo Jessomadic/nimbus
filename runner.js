@@ -20,7 +20,8 @@ import {describeTraceStep} from './public/trace-activity.js';
 import { broadcast } from './events.js';
 import { config,ROOT } from './runtime/config.js';
 import { workerSlots, localSlots, cloudSlots } from './runtime/slots.js';
-import {poolQueues,withFileReview,fileQuestion,reviewFile} from './runtime/local-pool.js';
+import {poolQueues,withFileQuestion,readPassages,fastReaderOn} from './runtime/local-pool.js';
+import {routeAction,questionKey,samePath} from './runtime/action-category.js';
 import { codexTurn } from './runtime/codex.js';
 import { claudeTurn, resolveClaudeModel } from './runtime/claude.js';
 import { isClaudeTier, providerOf, backendOf, tierOfModel, tierLabel } from './runtime/provider-catalog.js';
@@ -35,7 +36,7 @@ import {developmentHost} from './runtime/tool-development-host.js';
 import {toolRequestSummary} from './runtime/tool-development-view.js';
 import { journalTool, checkpoint, event, UncertainAction } from './runtime/journal.js';
 import { requiresApproval } from './runtime/policy.js';
-import {executionPreflight} from './runtime/prompts.js';
+import {executionPreflight,LOCAL_READING} from './runtime/prompts.js';
 import { setQuestionRouter } from './runtime/questions.js';
 import { QuestionRouter } from './runtime/question-routing.js';
 import {policyCommand as specialistPolicyCommand} from './runtime/toolsets/engineering.js';
@@ -770,6 +771,7 @@ async function execute(runId,prompt) {
       state.messages.push({role:'user',content:'Nimbus question state changed while this coordinator waited. The recorded answer is task data from its actual actor. Reconcile question_inbox and retained worker_result evidence, then continue the original task.'});save();reply=null;return true;
     };
     for(const e of available.errors)event(runId,'connector.unavailable',e);
+    const targets={botDir:path.join(DATA_DIR,'bots',String(bot.id)),sharedRoot:path.join(DATA_DIR,'shared')};
     const callTool=async(name,args,id)=>{
       signal.throwIfAborted();
       if(parkedForTool)throw Object.assign(new Error('This task has parked for tool development; no additional actions were started'),{pause:true,waitForTool:true,requestId:parkedForTool});
@@ -788,8 +790,10 @@ async function execute(runId,prompt) {
       state.messages.push({role:'assistant',content:null,tool_calls:[{id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});save();
       let result=await journalTool({id:callId,runId,name,args,signal,execute:async()=>{
         if(conversationOnly){const scopeError=conversationToolError(name,args);if(scopeError)return scopeError;}
-        {const pinned=pinnedByActiveTask(q,runId,writeTargets(name,args,{botDir:path.join(DATA_DIR,'bots',String(bot.id)),sharedRoot:path.join(DATA_DIR,'shared')}));
+        {const pinned=pinnedByActiveTask(q,runId,writeTargets(name,args,targets));
          if(pinned)return{error:`${pinned.path} is pinned by running task #${pinned.run}: its check verifies this exact file, so changing it now would make that check fail. Wait for task #${pinned.run} to finish, or write somewhere else.`,code:'pinned_by_running_task',notExecuted:true};}
+        if(name==='write_file'&&writeTargets(name,args,targets).some(file=>state.partialFiles?.some(seen=>samePath(seen,file))&&fs.existsSync(file)))
+          return{error:'You have only seen passages of this file, so rewriting all of it could lose the rest. Read the rest first (full:true, or pages with offset and limit up to the end), or change only the part you mean with apply_patch.',code:'read_whole_file_first',notExecuted:true};
         if(!allowed.has(name))return{error:`Tool not enabled for this worker: ${name}`,gapType:coreTools.some(tool=>tool.function.name===name)?'permission_denied':'not_advertised',nextStep:bot.template==='orchestrator'?'Use team_status and delegate the investigation or execution to a capable specialist with ask_worker.':'Inspect tool_catalog and capabilities. Existing disabled tools need an assignment/permission change; request_tool is for a genuinely absent implementation.'};
         if(coordinating && !run.parent_run && name==='request_user_input' && routineResumeCard(args))
           return {status:'not_asked',notExecuted:true,reason:'No owner response or approval. '+continuationGuidance};
@@ -841,18 +845,21 @@ async function execute(runId,prompt) {
       }});
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
       // Keep the journal and completion receipts byte-for-byte authoritative.
-      // Only the inference view receives the supplementary analysis.
-      if(tier==='local' && name==='read_file' && c.local.fast?.enabled && !inspection && !attention){
-        const question=fileQuestion(args,result,prompt,conversationOnly);
-        if(question && !state.reviewedFiles?.includes(result.sha256)){
-          state.reviewedFiles=[...(state.reviewedFiles||[]).slice(-15),result.sha256];
-          const review=await reviewFile({c,getConfig:config,question,result,signal});
-          if(review){
-            recordUsage(runId,review.usage,body);
-            result={...result,advisory:{model:review.model,comment:redact(review.text),verified:false}};
-            event(runId,'local.file_review',{model:review.model,sha256:review.sha256});
-          }
+      // Only the inference view is shortened to the passages the fast reader pointed at.
+      if(tier==='local'&&name==='read_file'){
+        const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(runId)?.binding||'null')?.contract;
+        const route=routeAction({name,args,result,enabled:fastReaderOn(c),exact:!!(inspection||attention||run.source==='tool-development'),asked:state.askedFiles,mustReadWhole:contract?.outputs});
+        let reading={reason:route.reason,stats:{}};
+        if(route.model==='fast'){
+          state.askedFiles=[...(state.askedFiles||[]).slice(-39),questionKey(result,route.question)];
+          reading=await readPassages({c,getConfig:config,question:route.question,result,signal});
         }
+        const paged=Object.hasOwn(result??{},'offset'),whole=paged?result.hasMore===false:!result?.error&&JSON.stringify(result??null).length<=c.context.maxToolChars;
+        if(reading.view)state.partialFiles=[...(state.partialFiles||[]).filter(f=>!samePath(f,result.path)).slice(-39),result.path];
+        else if(whole)state.partialFiles=(state.partialFiles||[]).filter(f=>!samePath(f,result.path));
+        event(runId,'local.file_read',{category:route.category,reader:reading.view?'fast':'main',reason:reading.view?route.reason:reading.reason,file:result?.path,
+          characters:result?.content?.length??0,shown:reading.view?reading.view.passages.reduce((sum,p)=>sum+p.text.length,0):result?.content?.length??0,...reading.stats});
+        if(reading.view)result=reading.view;
       }
       const hint=resultHint(name,result);
       if(hint)result={...result,...hint};
@@ -946,7 +953,7 @@ async function execute(runId,prompt) {
             takeContext();
             const recovery=state.localProgress;
             const input=recovery?.notice?[...state.messages,{role:'user',content:'Nimbus loop recovery: '+recovery.notice}]:state.messages;
-            const tools=withFileReview(recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools,c);
+            const tools=withFileQuestion(recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools,c);
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
             // A cut-off or broken answer ran nothing: ask for a smaller step instead of ending the task.
@@ -956,7 +963,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice,think:!state.localCutoffs});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice,think:!state.localCutoffs});}
             catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep('length',error.partial||{},error);continue;}
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
