@@ -1,3 +1,4 @@
+import {partialAnswer} from './local-cutoff.js';
 import { config } from './config.js';
 import {serverPool,canWakePool,catalogWhenReady} from './server-pool.js';
 import { localSlots } from './slots.js';
@@ -130,7 +131,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     try { data = await response.json(); } catch (error) { throw localError('local_http', 'the local response was not valid JSON', error); }
     const message = data.choices?.[0]?.message;
     if (!message) throw localError('local_empty', 'the local model returned no assistant message');
-    if (data.choices[0].finish_reason === 'length') throw localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained');
+    if (data.choices[0].finish_reason === 'length') throw Object.assign(localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained'),{partial:partialAnswer(message),usage:data.usage});
     lastFailure = null;
     // Output tokens per second for this step, timed here: Unsloth's reply has no timings.
     // With the prompt mostly cached, almost all of the time is generation.

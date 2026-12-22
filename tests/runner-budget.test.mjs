@@ -221,6 +221,33 @@ test('local recovery skips the replay and dependent batch, then accepts a differ
   assert.equal(requests[3].tools.some(t=>t.function.name==='read_file'),false);
   assert.equal(requests[4].tools.some(t=>t.function.name==='read_file'),true);
 });
+test('a local answer that is cut off or has a broken tool call leads to a smaller step; only repeated ones pause the task',async t=>{
+  const requests=[],model='cutoff-fixture';let mode='recover';
+  const call=(name,args)=>[{id:'c'+requests.length,type:'function',function:{name,arguments:args}}];
+  const server=http.createServer(async(req,res)=>{
+    const send=data=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(data));};
+    if(req.url==='/api/health')return send({status:'healthy'});
+    if(req.url==='/v1/models')return send({data:[{id:model,loaded:true,context_length:131072,max_context_length:131072}]});
+    if(req.url==='/v1/status')return send({active_model:model,loaded:[model],context_length:131072,max_context_length:131072,supports_tools:true});
+    if(req.url!=='/v1/chat/completions')return send({});
+    let raw='';for await(const chunk of req)raw+=chunk;const n=requests.push(JSON.parse(raw));
+    const cut={message:{role:'assistant',content:'',reasoning_content:'x'.repeat(9000)+'PLAN: three functions',tool_calls:call('write_file','{"path":"big.txt","content":"half a fi')},finish_reason:'length'};
+    const answer=mode==='always'||n===1?cut:n===2?{message:{role:'assistant',content:null,tool_calls:call('write_file','{"path":')},finish_reason:'tool_calls'}:
+      n===3?{message:{role:'assistant',content:null,tool_calls:call('write_file',JSON.stringify({path:'small.txt',content:'part one'}))},finish_reason:'tool_calls'}:{message:{role:'assistant',content:'Written in parts'},finish_reason:'stop'};
+    send({model,choices:[answer],usage:{prompt_tokens:3,completion_tokens:7}});
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const {config}=await import('../runtime/config.js'),previous=config();
+  t.after(async()=>{saveConfig({local:previous.local,workers:previous.workers});server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  saveConfig({workers:{executionMode:'progress'},local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model,approvedModels:[model],managed:{autoStart:false}}});
+  const start=name=>{const botId=worker(name,'child',{tools:['write_file','update_plan']});q("UPDATE bots SET model='local',model_waterfall='[\"local\"]' WHERE id=?").run(botId);return [botId,runBot({botId,thread:'bot:'+botId,prompt:'Write the file',source:'api'})];};
+  const [botId,id]=start('Cut-off recovery');await waitFor(id,'done');
+  assert.equal(taskResult(id).reply,'Written in parts');assert.deepEqual(calls(id).map(c=>c.name),['write_file']);
+  assert.equal(fs.existsSync(path.join(botDir(botId),'big.txt')),false,'nothing of a cut-off call runs');assert.equal(fs.readFileSync(path.join(botDir(botId),'small.txt'),'utf8'),'part one');
+  const first=requests[1].messages.at(-1).content;assert.match(first,/cut off/);assert.match(first,/PLAN: three functions/);assert.match(first,/write_file call/);assert.ok(first.length<7500);
+  assert.match(requests[2].messages.at(-1).content,/not valid JSON/);assert.deepEqual(eventRows(id,'local.cut_off').length,2);
+  mode='always';requests.length=0;const [,stuck]=start('Cut-off again and again');await waitFor(stuck,'paused');assert.equal(requests.length,5,'four smaller steps are asked for, then it pauses');
+});
 async function pausedFixture(name,mode='held'){
   const targetBotId=worker(name+' child','child'),botId=worker(name,mode,{targetBotId,template:'orchestrator'}),runId=runBot({botId,thread:'bot:'+botId,prompt:'Retain exact bounded fixture progress',source:'api',originRequestId:'source-'+name});await waitFor(runId,'paused');return{botId,targetBotId,runId};
 }

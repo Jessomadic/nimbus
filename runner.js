@@ -1,3 +1,4 @@
+import {partialAnswer,cutoffNotice,MAX_CUTOFFS} from './runtime/local-cutoff.js';
 import {assertRecoveryRoute,recoverySelection,retainedRecoveryRoute} from './runtime/provider-recovery.js';
 import fs from 'node:fs';
 import {adapter} from './adapter.mjs';
@@ -948,13 +949,23 @@ async function execute(runId,prompt) {
             const tools=withFileReview(recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools,c);
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
-            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice});
+            // A cut-off or broken answer ran nothing: ask for a smaller step instead of ending the task.
+            const smallerStep=(kind,partial,error)=>{
+              const count=(state.localCutoffs||0)+1;if(count>MAX_CUTOFFS)throw error;
+              state.localCutoffs=count;state.messages.push({role:'user',content:cutoffNotice(partial,count,kind)});save();
+              event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0});
+            };
+            let r;
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice});}
+            catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep('length',error.partial||{},error);continue;}
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
             body.model=r.model;
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];
+            if(calls.some(call=>{try{JSON.parse(call.function.arguments||'{}');return false;}catch{return true;}})){smallerStep('arguments',partialAnswer(r.message),new Error('Local model returned invalid tool arguments'));continue;}
+            delete state.localCutoffs;
             if(!calls.length){
               delete state.localProgress;
               reply=r.message.content||'';
