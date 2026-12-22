@@ -65,7 +65,7 @@ import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
-import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff} from './runtime/delegation-rules.js';
+import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
@@ -602,7 +602,7 @@ async function execute(runId,prompt) {
     state=reconcileCheckpoint(runId,state);save();signal.throwIfAborted();
     timer=setInterval(()=>{const elapsed=Date.now()-body.started-trace.waited-(trace.waitStart?Date.now()-trace.waitStart:0);if(taskTimeExceeded(c.workers,elapsed))controller.abort(Object.assign(new Error('Task time limit reached; checkpoint retained'),{projectLimit:true}));},1000);
     setStatus(bot.id,'working','Checking model sources…');
-    const snap=await providerSnapshot(c);
+    const snap=await providerSnapshot(agentSettings(bot.id,c));
     // Paid usage is read again for every availability check and every turn, so an owner who
     // revokes it is obeyed at the next turn rather than at the next run.
     const allowPaidNow=()=>paidAllowed(q('SELECT allow_paid_usage FROM bots WHERE id=?').get(bot.id)||bot,config());
@@ -981,7 +981,7 @@ async function execute(runId,prompt) {
         } else {
           for(;;){
           takeContext();
-          {const off=providerOff(tier,config());if(off)throw Object.assign(new Error(off+'; this task stays paused instead of using it. Checkpoint retained.'),{pause:true,code:'provider_disabled'});}
+          {const off=providerOff(tier,agentSettings(bot.id,config()));if(off)throw Object.assign(new Error(off+'; this task stays paused instead of using it. Checkpoint retained.'),{pause:true,code:'provider_disabled'});}
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
           const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:withActivity(state.messages),tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,

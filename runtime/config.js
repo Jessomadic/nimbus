@@ -75,7 +75,9 @@ export const defaults = {
     managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:131072,idleUnloadMinutes:0},
     contextTokens: 131072, maxConcurrent: 1, resourceCeiling: 90, timeoutSeconds: 240,
     tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:8888/api/health' },
-  routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {} },
+  // cloudBotIds: the only agents that may use ChatGPT and Claude; every other agent stays on local
+  // models. null means every agent may.
+  routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {}, cloudBotIds: null },
   // Paid usage (Claude extra usage, purchased Codex credits) is never used unless the owner turns it on,
   // here for every agent or per agent with the allow_paid_usage setting.
   billing: { allowPaidUsage: false },
@@ -129,6 +131,7 @@ export function validateConfig(c) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid local inference URL');
   if (!Object.keys(c.cloud.models).every(k => ['luna', 'terra', 'sol', 'astra'].includes(k))) throw new Error('Unknown model tier');
   if(!['luna','terra','sol','astra'].includes(c.routing.cloudFallbackTier))throw new Error('Invalid cloud fallback tier');
+  if(c.routing.cloudBotIds!==null&&(!Array.isArray(c.routing.cloudBotIds)||c.routing.cloudBotIds.some(id=>!Number.isSafeInteger(id)||id<1)))throw new Error('routing.cloudBotIds must be null or a list of agent ids');
   if(typeof c.claude?.enabled!=='boolean')throw new Error('Claude enabled must be a boolean');
   if(!Number.isInteger(c.claude.maxConcurrent)||c.claude.maxConcurrent<1||c.claude.maxConcurrent>16)throw new Error('Invalid Claude concurrency');
   const claudeTiers=['claude-haiku','claude-sonnet','claude-opus','claude-fable'];

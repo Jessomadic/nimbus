@@ -382,3 +382,21 @@ test('end to end: settings-disabled sources are left out of the default waterfal
   assert.deepEqual(events(runId,'provider.unavailable'),[],JSON.stringify(events(runId,'provider.unavailable')));
   assert.ok(!q("SELECT id FROM messages WHERE run_id=? AND kind='note'").get(runId),'no source note');
 });
+test('end to end: with a list of agents that may use the cloud, a listed agent runs there and any other never does',async()=>{
+  codex.clearCodexLimit();const file=process.env.NIMBUS_CONFIG,before=fs.readFileSync(file,'utf8');
+  const listed=worker('Cloud allowed',['luna','local'],'ok'),other=worker('Local only by list',['local','luna'],'ok');
+  const setList=ids=>{const c=JSON.parse(before);c.routing={...c.routing,cloudBotIds:ids};fs.writeFileSync(file,JSON.stringify(c));};
+  try{
+    setList([listed]);
+    const a=runBot({botId:listed,thread:'bot:'+listed,prompt:'Say done',source:'api'});assert.equal((await finish(a)).status,'done');
+    const b=runBot({botId:other,thread:'bot:'+other,prompt:'Say done',source:'api'}),run=await finish(b);
+    assert.equal(run.status,'paused');assert.equal(fs.existsSync(path.join(botDir(other),'turns.txt')),false,'no cloud turn was started');
+    assert.ok(events(b,'provider.unavailable').some(e=>e.tier==='luna'&&/disabled in settings/.test(e.reason)));
+    // The list is read again before every cloud call and reported per agent.
+    const {config}=await import('../runtime/config.js'),{agentSettings,providerOff}=await import('../runtime/delegation-rules.js'),{waterfallStatus}=await import('../runtime/waterfall.js');
+    assert.equal(providerOff('luna',agentSettings(listed,config())),'');assert.match(providerOff('luna',agentSettings(other,config())),/turned off/);
+    assert.equal((await waterfallStatus({id:other,model_waterfall:'["luna"]'})).status[0].available,false);
+    assert.equal((await waterfallStatus({id:listed,model_waterfall:'["luna"]'})).status[0].available,true);
+    for(const bad of ['45',[0],['45']]){setList(bad);assert.throws(()=>config(),/cloudBotIds/);}
+  }finally{fs.writeFileSync(file,before);}
+});

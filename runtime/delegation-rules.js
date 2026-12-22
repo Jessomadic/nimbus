@@ -57,6 +57,14 @@ export function pinnedByActiveTask(query, runId, targets) {
   return null;
 }
 
+// The settings as they apply to one agent: when the owner lists the agents that may use ChatGPT and
+// Claude, both count as switched off for every other agent.
+export function agentSettings(botId, c) {
+  const allowed = c?.routing?.cloudBotIds;
+  if (!Array.isArray(allowed) || allowed.includes(Number(botId))) return c;
+  return { ...c, cloud: { ...c.cloud, enabled: false }, claude: { ...c.claude, enabled: false } };
+}
+
 // A cloud provider the owner switched off in settings is never used, including when a
 // resumed task would keep the provider it had before.
 export function providerOff(tier, c) {
