@@ -13,6 +13,27 @@ export function readOnlyShell(command) {
 }
 const reads = (name, args) => INSPECTION.has(name) || (name === 'shared_note' && args?.content === undefined) || (name === 'shell' && readOnlyShell(args?.command));
 
+// read_file returns at most 4,000 characters, so one source file takes many calls. The next
+// unread page of a file version already opened in this window is the same inspection going
+// on, not another one (task 3113: a 54 KB file cost 14 of its inspections). Reading a page
+// again, tiny pages and a changed file all count as usual.
+const PAGE_MIN = 1000, PAGED_FILES = 40;
+function continuesFile(state, name, result) {
+  if (name !== 'read_file' || result?.error || !Number.isSafeInteger(result?.offset) || !result.sha256) return false;
+  const key = String(result.path).toLowerCase() + '@' + result.sha256;
+  const files = state.assignmentPages ??= {};
+  const seen = files[key];
+  if (!seen) {
+    const keys = Object.keys(files);
+    if (keys.length >= PAGED_FILES) delete files[keys[0]];
+    files[key] = [result.offset];
+    return false;
+  }
+  if (seen.includes(result.offset)) return false;
+  seen.push(result.offset);
+  return String(result.content ?? '').length >= PAGE_MIN || result.hasMore === false;
+}
+
 // Liveness signal only. Never use command text to decide permissions.
 // Keep an execution worker's investigation across plan changes, polls and
 // shell variations. A successful write or verification ends this window.
@@ -26,8 +47,10 @@ export function observeAssignment(state, name, args, result, limit=60) {
   if (acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted &&
       result?.pass !== false && (result?.exitCode == null || result.exitCode === 0)) {
     delete state.assignmentInspections;
+    delete state.assignmentPages;
     return;
   }
+  if (continuesFile(state, name, result)) return;
   const inspected = reads(name,args) || ['list_files','project_map','git_diff','file_manifest'].includes(name) ||
     (command && !acted && (readOnlyShell(command) ||
       /\b(?:get-content|get-childitem|get-filehash|select-string|test-path|readFileSync|readdirSync|existsSync|statSync|git\s+(?:-C\s+\S+\s+)?(?:status|diff|show|log|rev-parse))\b/i.test(command)));

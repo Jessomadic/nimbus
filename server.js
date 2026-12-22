@@ -17,7 +17,7 @@ import os from 'node:os';
 import { redact, encodeRedacted } from './redact.js';
 import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, helloLine } from './events.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
+import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,parkedQuestionRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
 import { config, saveConfig, ROOT } from './runtime/config.js';
 import {BranchHostSnapshot,branchHostApi} from './runtime/branch-host-snapshot.js';
 import {configureBranchHost,enqueueCommittedRun} from './runner.js';
@@ -362,7 +362,7 @@ function requestRestart() {
         maintenance.assertPendingSource();
       }
       restartDrainTick({
-        read: () => restartDrainStatus({ q, queues: runtimeQueues, terminals }),
+        read: () => restartDrainStatus({ q, queues: runtimeQueues, terminals, parked: parkedQuestionRuns }),
         assertSource: () => maintenance.assertPendingSource(),
         hold: counts => {
           const signature = JSON.stringify(counts);

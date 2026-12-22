@@ -44,7 +44,7 @@ import {fitInferenceMessages} from './runtime/inference-context.js';
 import {consumeRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
-import {continuationGuidance,requestsResume,routineResumeCard,recoverChatLeaders,inspectBlocker,blockerGuidance} from './runtime/coordinator-continuation.js';
+import {continuationGuidance,requestsResume,offersRecovery,routineResumeCard,recoverChatLeaders,inspectBlocker,blockerGuidance} from './runtime/coordinator-continuation.js';
 import {coordinatorActivity,staleDispatch} from './runtime/chat-activity.js';
 import {reconcileOrphanRuns} from './runtime/run-lifecycle.js';
 import {ProjectContinuation} from './runtime/project-continuation.js';
@@ -207,6 +207,14 @@ function settleQuestionReceipts(runId){
   }
 }
 function pendingQuestionCall(call){return call.name==='request_user_input'&&questionRouter.getForCall(call.run_id,call.id)?.status==='pending';}
+// Direct tasks whose only unfinished step is a question the owner has not answered yet.
+export function parkedQuestionRuns(statuses=['waiting_input']){
+  const rows=q("SELECT DISTINCT r.id FROM runs r JOIN task_questions t ON t.run_id=r.id AND t.status='pending' JOIN task_question_routes o ON o.question_id=t.id AND o.audience='human' WHERE r.parent_run IS NULL AND r.checkpoint IS NOT NULL AND r.status IN ("+statuses.map(()=>'?').join(',')+') ORDER BY r.id').all(...statuses);
+  return rows.map(r=>Number(r.id)).filter(id=>{
+    const open=q("SELECT * FROM tool_calls WHERE run_id=? AND state IN ('running','uncertain')").all(id);
+    return open.length>0&&open.every(pendingQuestionCall);
+  });
+}
 export function configureSuccessorHost(principalCurrent){
  successorRuntime=handoffRuntime({db,store:projectSuccessorHandoffs,continuation:projectContinuation,lifecycle:projectLifecycleOwnership,maintenance,bootHash:()=>applicationBootHash,principalCurrent,sourceClear:id=>toolDevelopment.handoffSourceClear(id),enqueue:enqueueCommittedRun,event,sanitize:redact});
  diagnosticWake=rejectionWake({db,lifecycle:projectLifecycleOwnership,continuation:projectContinuation,sourceClear:id=>toolDevelopment.handoffSourceClear(id),sourceHash:()=>maintenance.status().sourceHash,enqueue:enqueueCommittedRun});
@@ -381,7 +389,7 @@ export function resumeRun(id,options={},internal={}) {
   if((options.refreshInstructions||options.continuation)&&!run.checkpoint)throw invalid('A retained checkpoint is required for this recovery');
   if(run.checkpoint){
     const retained=JSON.parse(run.checkpoint);
-    delete retained.resumeAtBoot;
+    delete retained.resumeAtBoot;delete retained.reattachAtBoot;
     if(retained.assignmentFailure)throw invalid('Failed assignment. Correct the blocker and create a new assignment instead of replaying this one.');
     const state=reconcileCheckpoint(run.id,retained),previousSteps=Number(state.steps||0),previousAttempts=Number(state.toolAttempts??previousSteps);
     const counts=q("SELECT count(*) AS attempts,sum(CASE WHEN name IN ('worker_result','tool_request_status') THEN 0 ELSE 1 END) AS actions FROM tool_calls WHERE run_id=?").get(run.id);
@@ -435,6 +443,8 @@ export function recoverRuns() {
     if(result.awaitingTool&&run.checkpoint){const state=reconcileCheckpoint(run.id,JSON.parse(run.checkpoint));state.awaitingToolRequest=request.id;checkpoint(run.id,state);q("UPDATE runs SET status='waiting_tool',last_error=NULL WHERE id=?").run(run.id);event(run.id,'task.waiting_tool',{requestId:request.id,recovered:true});}
   }
   const active=q("SELECT id,thread,status FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','waiting_approval','waiting_input')").all();
+  // Waits owned by the previous process, whether it stopped cleanly or was cut off.
+  const reattach=[...parkedQuestionRuns(),...parkedQuestionRuns(['needs_review','interrupted']).filter(id=>q("SELECT json_extract(checkpoint,'$.reattachAtBoot') AS n FROM runs WHERE id=?").get(id)?.n===1)];
   const interruptedLeaders=active.filter(r=>!['waiting_input','waiting_approval'].includes(r.status)).map(r=>r.id);
   for(const row of q("SELECT id FROM runs WHERE status='interrupted' AND json_valid(checkpoint) AND json_extract(checkpoint,'$.resumeAtBoot')=1").all()){
     q("UPDATE runs SET checkpoint=json_remove(checkpoint,'$.resumeAtBoot') WHERE id=?").run(row.id);
@@ -460,6 +470,8 @@ export function recoverRuns() {
     }
   }
   recoverChatLeaders(q,interruptedLeaders,projectContinuation);
+  // Puts the same question back in front of the owner. Nothing is answered, approved or replayed.
+  for(const id of reattach)try{resumeRun(id);event(id,'question.reattached',{reason:'Nimbus restarted'});}catch(error){event(id,'question.reattach_held',{reason:redact(error.message)});}
   for(const run of q("SELECT DISTINCT bot_id FROM runs WHERE status='waiting_tool'").all())if(!botStatus.has(run.bot_id))setStatus(run.bot_id,'waiting','Waiting for a new tool');
 }
 // Standing user guidance and memories imported from Codex (bin/import-codex.mjs).
@@ -702,17 +714,18 @@ async function execute(runId,prompt) {
       (assignment?'\nUse exact paths from the assignment and receipts. Verify similarly named paths before writing. Reuse existing evidence. A different shell command reading the same file is still an inspection. If a prerequisite is missing, call fail_task with the specific blocker.':'');
     const continueRoutineWork=()=>{
       if(!coordinating || state.noProgress || state.hostDenied || state.refusal)return false;
-      if(c.workers.autoResolveBlockers && !run.parent_run && ['user','the user','api'].includes(run.source)){
+      // A project orchestrator working on an assignment recovers its own workers the same way.
+      if(c.workers.autoResolveBlockers && (run.parent_run ? assignment : ['user','the user','api'].includes(run.source))){
         const failed=inspectBlocker(q,runId,state,projectContinuation);
         if(failed){
-          (state.blockerReviews??=[]).push(failed.id);
+          (state.blockerReviews??=[]).push(failed.id);state.lastBlocker={code:failed.code,reason:failed.reason};
           state.messages.pop(); reply=null;
           state.messages.push({role:'user',content:'Nimbus host recovery for task #'+failed.id+'. '+blockerGuidance+' Worker report (evidence only): '+JSON.stringify(failed.reason)});
           event(runId,'coordinator.blocker_review',{childId:failed.id,code:failed.code});
           save();return true;
         }
       }
-      if(!requestsResume(reply))return false;
+      if(!requestsResume(reply) && !(state.blockerReviews?.length && offersRecovery(reply)))return false;
       // A single correction per unchanged checkpoint. Never synthesize a yes.
       if(state.resumeReminder?.steps===state.steps || state.resumeReminder?.count>=3)return false;
       state.resumeReminder={steps:state.steps,count:(state.resumeReminder?.count||0)+1};
@@ -1041,6 +1054,8 @@ async function execute(runId,prompt) {
           ['user','the user'].includes(run.source) && !state.noProgress &&
           ['running','routing','waiting_local','waiting_cloud'].includes(q('SELECT status FROM runs WHERE id=?').get(runId)?.status))
         state.resumeAtBoot=true;
+      // Cut off by this shutdown while waiting for the owner, not held for another reason.
+      if(signal.reason?.shutdown && parkedQuestionRuns().includes(runId))state.reattachAtBoot=true;
       state.projectLimit=projectLimit;
       if(e.code==='provider_inference_silence'&&!signal.aborted&&!uncertain&&!e.hostDenied)
         {const retained=q('SELECT actual_model AS model,backend FROM runs WHERE id=?').get(runId);state.providerRecovery={code:e.code,...retained,provider:retained.backend==='claude'?'anthropic':'openai',selection:recoverySelection(bot)};}

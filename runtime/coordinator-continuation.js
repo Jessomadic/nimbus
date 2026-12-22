@@ -12,17 +12,29 @@ export function routineResumeCard(args) {
     [option?.label,option?.description].every(value=>typeof value==='string' && /^(?:yes|no|resume|continue|proceed|wait|pause|stop)(?: (?:now|for now|the task|working))?\.?$/i.test(value.trim()))));
 }
 
+const flat=text=>String(text).replace(/[*_\x60"'“”‘’]/g,' ').replace(/\s+/g,' ').trim();
+// After a failed assignment, "if you want, I'll dispatch the corrected build now" hands the owner
+// a decision they already made (task 3112). Only consulted when a child of this task failed;
+// offers of new work in ordinary conversation are left alone.
+export function offersRecovery(text) {
+  return /\bif you (?:d )?(?:want|like|prefer|rather)\b[^.?!]{0,60}\bI (?:ll|will|can) (?:now |then )?(?:dispatch|start|continue|proceed|retry|reissue|re-?run|send|build|fix|implement|assign|take|pick)\b/i.test(flat(text)) ||
+    /\b(?:say the word|just say so|let me know)\b[^.?!]{0,60}\b(?:dispatch|retry|reissue|corrected|fix)\b/i.test(flat(text));
+}
 export function requestsResume(text) {
-  const s=String(text).replace(/[*_\x60"'“”‘’]/g,' ').replace(/\s+/g,' ').trim();
+  const s=flat(text);
   return /\b(?:say|reply(?: with)?|type|send(?: me)?|tell me to|ask me to)\s+(?:(?:ok|please|go ahead and)\s+)?(?:resume|continue|proceed|go ahead|go)\b/i.test(s) ||
     /\b(?:shall I|should I|would you like me to|do you want me to|want me to|can I)\s+(?:resume|continue|proceed|pick (?:this |it )?(?:back )?up)\b[^?.!]{0,120}\?/i.test(s) ||
     /\b(?:waiting for (?:you|the owner) to (?:resume|continue)|let me know (?:when|if) (?:to|you want me to) (?:resume|continue|proceed))\b/i.test(s);
 }
 
+// Each newly failed assignment is reviewed once. Recovery goes on while the blocker changes,
+// which means the last correction got somewhere, and stops when the same one comes back.
+const REVIEW_MAX=6;
+const sameBlocker=(a,b)=>!!a&&a.code===b.code&&a.reason.replace(/\d+/g,'#')===b.reason.replace(/\d+/g,'#');
 // A failed assignment can be collected by a model's own worker_result call.
 // Consult durable child state even when the host didn't have to poll it.
 export function inspectBlocker(q,runId,state,recovery) {
-  if(state.noProgress || state.hostDenied || state.refusal || state.explicitStop || state.blockerReviews?.length>=2)return;
+  if(state.noProgress || state.hostDenied || state.refusal || state.explicitStop || state.blockerReviews?.length>=REVIEW_MAX)return;
   const child=q("SELECT id,status,last_error,checkpoint FROM runs WHERE parent_run=? AND delegation_scope='execution' ORDER BY id DESC LIMIT 1").get(runId);
   if(child?.status!=='error' || state.blockerReviews?.includes(child.id))return;
   let failed;
@@ -42,10 +54,12 @@ export function inspectBlocker(q,runId,state,recovery) {
     LIMIT 1`).get(runId))return;
   const branch=q('WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT r.id FROM runs r JOIN tree t ON r.parent_run=t.id) SELECT id FROM tree').all(runId);
   if(branch.some(row=>recovery.hasDenial(row.id)))return;
-  return {id:child.id,code,reason:String(child.last_error||code).slice(0,450)};
+  const found={id:child.id,code,reason:String(child.last_error||code).slice(0,450)};
+  if(state.blockerReviews?.length>=2 && sameBlocker(state.lastBlocker,found))return;
+  return found;
 }
 
-export const blockerGuidance='Review the failed assignment now. Use existing evidence and the exact original paths. Check the missing prerequisite with a focused read-only inspection if necessary. If the original scope already covers a safe fix, perform it or give a worker a materially different, narrow assignment with explicit checks. Do not end with an offer to do that work. Never replay the failed task, grant permission, remove a check or repeat a side effect. If no safe fix exists, state the specific missing input and what remains blocked. No new owner instruction or permission was received.';
+export const blockerGuidance='Review the failed assignment now. First check whether the assignment itself caused it: compare each limit, path, expected value and checker you wrote with the current files. A file you marked unchanged may be the one that has to change, a checker may read a different output, and a fact you passed on may be wrong. Correct limits and checkers you added yourself; keep every limit the owner or the host set. Use existing evidence and the exact original paths. Check the missing prerequisite with a focused read-only inspection if necessary. If the original scope already covers a safe fix, perform it or give a worker a materially different, narrow assignment with explicit checks. Do not end with an offer to do that work. Never replay the failed task, grant permission, remove a check or repeat a side effect. If no safe fix exists, state the specific missing input and what remains blocked. No new owner instruction or permission was received.';
 
 // Only a direct coordinator chat caught in flight at this boot is eligible.
 // Preserve owner-armed recovery, questions, explicit stops and other holds.

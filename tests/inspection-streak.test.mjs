@@ -165,3 +165,15 @@ test('outputs without a test summary, and nested summaries, use only the last su
   const nested={status:'done',exitCode:1,output:'# pass 0\n# fail 0\n...\nℹ pass 9\nℹ fail 1\n'};
   observeTestProgress(state,'exec_command',{},nested);assert.deepEqual(state.testProgress.best,{pass:9,fail:1});
 });
+
+test('paging through one file version is one inspection; reading pages again still stalls',()=>{
+  let state={};
+  const page=(file,offset,extra={})=>observeAssignment(state,'read_file',{path:file,offset},{path:file,sha256:'a'.repeat(64),offset,content:'x'.repeat(4000),hasMore:true,...extra},24);
+  for(const file of ['lumos.js','ingress.mjs','store.mjs'])for(let i=0;i<30;i++){page(file,i*4000);state=JSON.parse(JSON.stringify(state));}
+  assert.equal(state.assignmentInspections,'111');
+  assert.throws(()=>{for(let i=0;i<24;i++)page('lumos.js',i*4000);},e=>e.code==='assignment_stalled');
+  state={};
+  assert.throws(()=>{for(let i=0;i<40;i++)page('lumos.js',i,{content:'x'});},e=>e.code==='assignment_stalled','tiny pages are not free');
+  state={};page('lumos.js',0);observeAssignment(state,'write_file',{},{saved:true},24);
+  assert.equal(state.assignmentPages,undefined);
+});

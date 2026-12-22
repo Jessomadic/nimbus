@@ -60,7 +60,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 });`;
 fs.writeFileSync(path.join(root,'package.json'),'{}');fs.writeFileSync(path.join(root,'app-server'),fakeCLI);process.chdir(root);
 const {db,q,botDir}=await import('../db.js');
-const {runBot,taskResult,stopRun,resumeRun,recoverRuns,drainRuntime,questionRouter,runtimeQueues,reconcileQuestionAttention,resolveQuestionCoordinator,projectContinuation,projectLifecycleOwnership}=await import('../runner.js');
+const {runBot,taskResult,stopRun,resumeRun,recoverRuns,parkedQuestionRuns,drainRuntime,questionRouter,runtimeQueues,reconcileQuestionAttention,resolveQuestionCoordinator,projectContinuation,projectLifecycleOwnership}=await import('../runner.js');
 const {saveConfig}=await import('../runtime/config.js');
 const coordTools=['ask_worker','team_status','task_history','question_inbox','answer_worker_question','escalate_worker_question'];
 function worker(name,mode,{target,coordinator=false,tools}={}){
@@ -342,4 +342,32 @@ test('stopping the waiting task stops its recovery task',async()=>{
  await until(()=>questionRouter.get(ticket.id).hostRecovery.status==='superseded','recovery not superseded');
  assert.equal(questionRouter.get(ticket.id).status,'expired');assert.equal(questionRouter.get(ticket.id).answers,null);
  fs.writeFileSync(path.join(root,'gatestop'),'open');
+});
+
+function ownerWait(name){
+ const bot=worker(name,'builder',{coordinator:true,tools:['request_user_input','write_file']}),id=Number(q("INSERT INTO runs(bot_id,thread,prompt,status,source) VALUES(?,?,?,'waiting_input','user')").run(bot,'bot:'+bot,'Existing authorized work').lastInsertRowid);
+ const callId=id+':retained-question',questions=[{question:'Choose the implementation',options:[{label:'Reuse it',description:'Keep the existing part.'},{label:'Replace it',description:'Build a new part.'}]}];
+ q('UPDATE runs SET checkpoint=? WHERE id=?').run(JSON.stringify({steps:1,messages:[{role:'user',content:'Existing authorized work'},{role:'assistant',content:null,tool_calls:[{id:'retained-question',type:'function',function:{name:'request_user_input',arguments:JSON.stringify({questions})}}]}]}),id);
+ q("INSERT INTO tool_calls(id,run_id,name,args,state) VALUES(?,?,'request_user_input',?,'running')").run(callId,id,JSON.stringify({questions}));
+ const view=questionRouter.create({runId:id,callId,questions});assert.equal(view.audience,'human');return{id,bot,view};
+}
+test('a restart puts a direct task back on its unanswered owner question by itself, and leaves held tasks alone',async()=>{
+ const wait=ownerWait('Owner wait across restart'),held=ownerWait('Held for review');
+ q("UPDATE runs SET status='needs_review' WHERE id=?").run(held.id);
+ assert.deepEqual(parkedQuestionRuns().filter(id=>[wait.id,held.id].includes(id)),[wait.id]);
+ recoverRuns();
+ await until(()=>taskResult(wait.id).status==='waiting_input'&&parkedQuestionRuns().includes(wait.id),'question was not reattached');
+ assert.equal(taskResult(held.id).status,'needs_review');
+ const current=questionRouter.get(wait.view.id);assert.equal(current.status,'pending');assert.equal(current.answers??null,null);
+ questionRouter.answerHuman(current.id,['Retained reply'],{authenticated:true,principal:'fixture-owner',expectedVersion:current.version});await done(wait.id);
+ assert.equal(calls(wait.id).filter(c=>c.name==='request_user_input').length,1);
+});
+test('a clean shutdown marks the waiting task so the next start reattaches it',async()=>{
+ const wait=ownerWait('Owner wait across shutdown');recoverRuns();
+ await until(()=>taskResult(wait.id).status==='waiting_input'&&parkedQuestionRuns().includes(wait.id),'question was not reattached');
+ await drainRuntime();
+ const saved=()=>q('SELECT status,checkpoint FROM runs WHERE id=?').get(wait.id);
+ assert.equal(saved().status,'needs_review');assert.equal(JSON.parse(saved().checkpoint).reattachAtBoot,true);
+ recoverRuns();assert.equal(saved().status,'queued');assert.equal(JSON.parse(saved().checkpoint).reattachAtBoot,undefined);
+ assert.equal(questionRouter.get(wait.view.id).status,'pending');
 });

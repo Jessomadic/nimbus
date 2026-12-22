@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fileQuestion,reviewFile,withFileReview,poolQueues} from '../runtime/local-pool.js';
 import {observeAssignment} from '../runtime/inspection-streak.js';
-import {inspectBlocker} from '../runtime/coordinator-continuation.js';
+import {inspectBlocker,offersRecovery,blockerGuidance} from '../runtime/coordinator-continuation.js';
 import {defaults,validateConfig} from '../runtime/config.js';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -58,7 +58,19 @@ test('blocker review honors prior attempts, uncertain actions and denial holds',
     const check=(state={},deny=false)=>inspectBlocker(s=>db.prepare(s),1,state,{hasDenial:()=>deny});
     assert.equal(check().id,2);assert.equal(check({blockerReviews:[2]}),undefined);
     assert.equal(check({},true),undefined);assert.equal(check({explicitStop:true}),undefined);
+    // Keeps going while the blocker changes, stops when the same one comes back, and has an end.
+    const last=reason=>({code:'assignment_stalled',reason});
+    assert.equal(check({blockerReviews:[8,9],lastBlocker:last('another cause')}).id,2);
+    assert.equal(check({blockerReviews:[8,9],lastBlocker:last('stalled')}),undefined);
+    assert.equal(check({blockerReviews:[4,5,6,7,8,9],lastBlocker:last('another cause')}),undefined);
     db.exec("INSERT INTO tool_calls VALUES(2,'uncertain')");
     assert.equal(check(),undefined);
   }finally{db.close()}
+});
+
+test('an offer to retry is recognized after a failure, and the review questions its own assignment',()=>{
+  assert.ok(offersRecovery("If you want, I'll dispatch that corrected adapter build now, or if you'd rather I stop here and leave it blocked, say so."));
+  assert.ok(offersRecovery('If you’d like I can retry with the narrower scope.'));
+  for(const text of ['The build finished and all tests pass.','If you want the old layout, change the theme setting.','It is blocked: the API key is missing.'])assert.equal(offersRecovery(text),false,text);
+  assert.match(blockerGuidance,/assignment itself caused it/);assert.match(blockerGuidance,/keep every limit the owner or the host set/);
 });

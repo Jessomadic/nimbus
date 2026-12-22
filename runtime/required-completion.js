@@ -23,6 +23,26 @@ export function completionAssignmentContext(c){
   steps:c.checks.map((check,index)=>({id:c.stepIds[index],check:{args:check.args,assertions:check.assertions}}))};
  return '\nNimbus required completion metadata (not additional permissions):\n'+JSON.stringify(requirements)+'\nCreate the declared outputs without changing pinned inputs or checker sources. Invoke run_checks with the exact declared arguments and satisfy its assertions. After the final check, read_file every declared output using its exact path. Later mutations require fresh checks. Return only after the required evidence exists; preserve any refusal, stop or uncertain-effect hold.';
 }
+// A checker with a fixed artifact path that is neither under this assignment's outputRoot nor
+// one of its pins cannot see this assignment's result: it passes or fails on some other run's
+// file, whatever the worker does (tasks 3111 and 3113 wrote to -r2 and -r3 while the checker
+// read the first attempt's receipt). Checkers that build the path or read the environment are
+// left alone.
+function verifyCheckerTarget(d){
+ const same=p=>path.resolve(p).toLowerCase(),root=same(d.outputRoot),pins=[...d.inputPins,...d.sourcePins].map(p=>same(p.path));
+ const foreign=[];
+ for(const s of d.steps)for(const file of s.check.args.files){
+  const source=fs.readFileSync(path.resolve(s.check.args.path,file),'utf8');
+  if(source.includes('process.env')||source.includes(path.basename(d.outputRoot)+'/')||source.includes(path.basename(d.outputRoot)+'\\')||new RegExp('[\'"`]'+path.basename(d.outputRoot).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[\'"`]').test(source))return;
+  for(const [,raw] of source.matchAll(/['"`]([a-zA-Z]:[\\/][^'"`\n]*[\\/]artifacts[\\/][^'"`\n]+)['"`]/g)){
+   const target=same(raw.replaceAll('\\\\','\\'));
+   if(target===root||within(root,target))return;
+   if(pins.some(p=>p===target||within(target,p)))continue;
+   foreign.push(raw);
+  }
+ }
+ if(foreign.length)fail('The checker cannot see this assignment\'s result (no child was created; nothing ran): it reads '+JSON.stringify(foreign[0])+', but outputRoot is '+JSON.stringify(d.outputRoot)+'. Next step: either set outputRoot and outputs to the folder the checker reads, or save a checker that reads the declared output and pin that one.');
+}
 export function compileRequiredCompletion(scope,d,ownedRoot){
  if(scope==='execution'&&ownedRoot&&(!d||!path.isAbsolute(d.outputRoot||'')||!within(path.resolve(ownedRoot),path.resolve(d.outputRoot))))fail('Output root must be strictly within target owned artifacts directory');
  if(scope==='conversation'){if(d!==undefined)fail('Conversation cannot carry execution proof');return undefined;}
@@ -40,6 +60,6 @@ export function compileRequiredCompletion(scope,d,ownedRoot){
  }
  }
  const c={...validateCompletionContract({outputs:d.version===2?d.outputs:d.artifactPins.map(p=>p.path),checks:d.steps.map(s=>s.check)}),version:d.version,outputRoot:d.outputRoot,inputPins:d.inputPins,sourcePins:d.sourcePins,artifactPins:d.artifactPins,stepIds:d.steps.map(s=>s.id)};
- verifyOwned(c);verifyPins([...c.inputPins,...c.sourcePins]);return JSON.parse(JSON.stringify(c));
+ verifyOwned(c);verifyPins([...c.inputPins,...c.sourcePins]);if(d.version===2)verifyCheckerTarget(d);return JSON.parse(JSON.stringify(c));
  }catch(e){fail(e.message);}
 }
