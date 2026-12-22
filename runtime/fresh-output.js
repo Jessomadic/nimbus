@@ -6,6 +6,8 @@ import {verifyOwned,verifyPins} from './required-completion.js';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 function capture(c){
  verifyOwned(c);verifyPins([...c.inputPins,...c.sourcePins]);
+ const absent=c.outputs.filter(p=>!fs.existsSync(p));
+ if(absent.length)throw Error('Nothing ran: this check also records the declared outputs, so they must exist first. Write '+absent.join(', ')+' with what is known now, run this check again, and if you then change an output, run the check once more.');
  return c.outputs.map(p=>{
  const s=fs.lstatSync(p);if(!s.isFile()||s.isSymbolicLink()||!s.size||s.size>256000)throw Error('Fresh output must be regular nonempty <=256000 bytes');
  return [p,hash(fs.readFileSync(p))];
