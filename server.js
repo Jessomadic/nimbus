@@ -24,6 +24,7 @@ import {configureBranchHost,enqueueCommittedRun} from './runner.js';
 import {compactConversation} from './runtime/compact.js';
 import {isLocalSlash,runLocalSlash} from './runtime/slash.js';
 import {createLumos} from './runtime/lumos.js';
+import {createLumosContext} from './runtime/lumos-provision.mjs';
 import {DIRECTORY_PATH as WBA_DIRECTORY, directoryResponse as wbaDirectory, verifyRequest as wbaVerify} from './runtime/web-bot-auth.js';
 import {setLumos} from './runtime/lumos-registry.js';
 import {createLumosSchedules} from './runtime/lumos-schedules.js';
@@ -942,7 +943,8 @@ const ownedScheduler=schedulerHost({db,
 for(const endpoint of ['create','tick'])route('POST','/private/scheduler/'+endpoint,ownedScheduler.handler);
 // Lumos (iMessage) on Nimbus. The listener always runs on loopback so the relay can
 // probe it; it accepts requests only while lumos.enabled is true.
-const lumos=createLumos({db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
+const lumosContext=createLumosContext({db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,redact});
+const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
   insertRun:args=>insertQueuedRun(db,args,redact),enqueue:runId=>enqueueCommittedRun(runId),
   memory:lumosMemoryHooks(),
   planTiers:async()=>{const [openai,claude]=await Promise.all([cloudStatus(),claudeStatus()]);return [...(openai.subscription?openaiCatalogTiers(openai,config()):[]),...(claude.ok?claude.allowedTiers||[]:[])];},
@@ -959,9 +961,10 @@ const lumosSchedules=createLumosSchedules({db,getConfig:config,send:async(text,t
   try{lumos.recordSent('sched:'+tempGuid,text);}catch(error){console.error('Lumos schedule record:',error.message);}
 }});
 setLumos(lumos);
-lumos.start().catch(error=>console.error('Lumos listener did not start:',error.message));
+// History first, so a reply that was in progress can still be checked against it.
+lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message));
 lumosSchedules.start();
-route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
+route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
 // The lumos-memory server's CLI modes (integration/lumos-memory/server.py).
 function lumosMemoryHooks(){
   const py='F:/Projects/Lumos/HermesPilot/integrations/.venv/Scripts/python.exe',script=path.join(ROOT,'integration','lumos-memory','server.py'),home=path.join(DATA_DIR,'lumos','home');
@@ -1541,6 +1544,6 @@ server.listen(PORT, HOST, () => {
 });
 
 let closing=false;
-async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await lumos.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
+async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
 process.on('SIGTERM',()=>shutdown());
 process.on('SIGINT',()=>shutdown());

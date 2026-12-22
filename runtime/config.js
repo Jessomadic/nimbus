@@ -18,6 +18,11 @@ export const LUMOS_DEFAULTS={
   schedulesEnabled:false,
   python:'',
   topicTimeoutSeconds:12,
+  // Lumos 2.0. oneChat: one lasting conversation. oneChatDatabaseContext: look up earlier messages.
+  // batchMessages: messages sent together become one request with one reply.
+  oneChat:false,
+  oneChatDatabaseContext:false,
+  batchMessages:false,
   reviewerBotId:null,
   validatorBotId:null,
   reviewEvery:3,
@@ -30,6 +35,7 @@ const loopback=(value,label)=>{
 };
 export function validateLumosConfig(l){
   if(typeof l?.enabled!=='boolean'||typeof l.schedulesEnabled!=='boolean')throw new Error('Lumos enabled and schedulesEnabled must be booleans');
+  for(const key of ['oneChat','oneChatDatabaseContext','batchMessages'])if(typeof l[key]!=='boolean')throw new Error(`Lumos ${key} must be true or false`);
   if(!Number.isInteger(l.ingressPort)||l.ingressPort<1024||l.ingressPort>65535)throw new Error('Invalid Lumos ingress port');
   loopback(l.bridgeUrl,'bridge URL');loopback(l.completeUrl,'completion URL');
   if(l.botId!==null&&(!Number.isSafeInteger(l.botId)||l.botId<1))throw new Error('Invalid Lumos worker id');

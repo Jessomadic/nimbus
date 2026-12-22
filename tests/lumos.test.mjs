@@ -207,7 +207,7 @@ test('config validation and the relay allowlist rules',()=>{
   assert.throws(()=>validateLumosConfig({...LUMOS_DEFAULTS,enabled:true}),/botId and homeDir/);
   assert.throws(()=>validateLumosConfig({...LUMOS_DEFAULTS,bridgeUrl:'http://example.test:12345'}),/loopback/);
   const files={b:JSON.stringify({bind_host:'127.0.0.1',bind_port:12345,api_token:TOKEN,sender_handle:BOT,allowed_chats:{[CHAT]:{address:'+15550000001'}}}),o:JSON.stringify({chat_guid:CHAT,owner_handle:OWNER,bot_handle:BOT})};
-  assert.deepEqual(loadLumosRoute({bridgeConfigPath:'b',ownerConfigPath:'o'},{read:f=>files[f]}),{chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN});
+  assert.deepEqual(loadLumosRoute({bridgeConfigPath:'b',ownerConfigPath:'o'},{read:f=>files[f]}),{chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN,direct:true});
   const two=JSON.stringify({...JSON.parse(files.b),allowed_chats:{[CHAT]:{address:'+15550000001'},other:{address:'+1'}}});
   assert.throws(()=>loadLumosRoute({bridgeConfigPath:'b',ownerConfigPath:'o'},{read:f=>f==='b'?two:files.o}),/allowlist/);
 });
