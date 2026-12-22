@@ -231,9 +231,9 @@ test('a local answer that is cut off or has a broken tool call leads to a smalle
     if(req.url==='/v1/status')return send({active_model:model,loaded:[model],context_length:131072,max_context_length:131072,supports_tools:true});
     if(req.url!=='/v1/chat/completions')return send({});
     let raw='';for await(const chunk of req)raw+=chunk;const n=requests.push(JSON.parse(raw));
-    const cut={message:{role:'assistant',content:'',reasoning_content:'x'.repeat(9000)+'PLAN: three functions',tool_calls:call('write_file','{"path":"big.txt","content":"half a fi')},finish_reason:'length'};
+    const cut={message:{role:'assistant',content:'',reasoning_content:'x'.repeat(20000)+'PLAN: three functions',tool_calls:call('write_file','{"path":"big.txt","content":"half a fi')},finish_reason:'length'};
     const answer=mode==='always'||n===1?cut:n===2?{message:{role:'assistant',content:null,tool_calls:call('write_file','{"path":')},finish_reason:'tool_calls'}:
-      n===3?{message:{role:'assistant',content:null,tool_calls:call('write_file',JSON.stringify({path:'small.txt',content:'part one'}))},finish_reason:'tool_calls'}:{message:{role:'assistant',content:'Written in parts'},finish_reason:'stop'};
+      n===3?{message:{role:'assistant',content:'',reasoning_content:'NOTES: only thinking'},finish_reason:'stop'}:n===4?{message:{role:'assistant',content:null,tool_calls:call('write_file',JSON.stringify({path:'small.txt',content:'part one'}))},finish_reason:'tool_calls'}:{message:{role:'assistant',content:'Written in parts'},finish_reason:'stop'};
     send({model,choices:[answer],usage:{prompt_tokens:3,completion_tokens:7}});
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -244,8 +244,9 @@ test('a local answer that is cut off or has a broken tool call leads to a smalle
   const [botId,id]=start('Cut-off recovery');await waitFor(id,'done');
   assert.equal(taskResult(id).reply,'Written in parts');assert.deepEqual(calls(id).map(c=>c.name),['write_file']);
   assert.equal(fs.existsSync(path.join(botDir(botId),'big.txt')),false,'nothing of a cut-off call runs');assert.equal(fs.readFileSync(path.join(botDir(botId),'small.txt'),'utf8'),'part one');
-  const first=requests[1].messages.at(-1).content;assert.match(first,/cut off/);assert.match(first,/PLAN: three functions/);assert.match(first,/write_file call/);assert.ok(first.length<7500);
-  assert.match(requests[2].messages.at(-1).content,/not valid JSON/);assert.deepEqual(eventRows(id,'local.cut_off').length,2);
+  const first=requests[1].messages.at(-1).content;assert.match(first,/cut off/);assert.match(first,/PLAN: three functions/);assert.match(first,/write_file call/);assert.ok(first.length<13500);
+  assert.match(requests[2].messages.at(-1).content,/not valid JSON/);assert.match(requests[3].messages.at(-1).content,/only thinking[^]*NOTES: only thinking/);assert.equal(eventRows(id,'local.cut_off').length,3);
+  assert.deepEqual(requests.map(r=>r.chat_template_kwargs?.enable_thinking),[undefined,false,false,false,undefined],'it acts from its notes, and thinks again after a good step');
   mode='always';requests.length=0;const [,stuck]=start('Cut-off again and again');await waitFor(stuck,'paused');assert.equal(requests.length,5,'four smaller steps are asked for, then it pauses');
 });
 async function pausedFixture(name,mode='held'){

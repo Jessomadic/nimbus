@@ -952,11 +952,11 @@ async function execute(runId,prompt) {
             // A cut-off or broken answer ran nothing: ask for a smaller step instead of ending the task.
             const smallerStep=(kind,partial,error)=>{
               const count=(state.localCutoffs||0)+1;if(count>MAX_CUTOFFS)throw error;
-              state.localCutoffs=count;state.messages.push({role:'user',content:cutoffNotice(partial,count,kind)});save();
+              state.localCutoffs=count;state.messages.push({role:'user',content:cutoffNotice(partial,kind)});save();
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice,think:!state.localCutoffs});}
             catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep('length',error.partial||{},error);continue;}
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
@@ -965,6 +965,7 @@ async function execute(runId,prompt) {
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];
             if(calls.some(call=>{try{JSON.parse(call.function.arguments||'{}');return false;}catch{return true;}})){smallerStep('arguments',partialAnswer(r.message),new Error('Local model returned invalid tool arguments'));continue;}
+            if(!calls.length&&!String(r.message.content||'').trim()&&partialAnswer(r.message).notes){smallerStep('empty',partialAnswer(r.message),new Error('Local model returned only thinking, several times in a row'));continue;}
             delete state.localCutoffs;
             if(!calls.length){
               delete state.localProgress;

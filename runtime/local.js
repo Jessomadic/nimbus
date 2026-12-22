@@ -64,7 +64,7 @@ async function fitWindow(c,messages,tools,budget,signal){
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
@@ -120,6 +120,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
         (await recommendedSampling(c, selected, signal)) || {};
     const body = { model: selected, messages:[...inference,...visual], stream: false, ...sampling, max_tokens: reserve };
     if (tools?.length) body.tools = tools;
+    if (!think) body.chat_template_kwargs = { enable_thinking: false };
     if (jsonSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'nimbus_route', strict: true, schema: jsonSchema } };
     requireEnabled();
     // No time limit: a long prompt on a partly offloaded model can take many minutes.
