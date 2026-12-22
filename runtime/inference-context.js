@@ -87,6 +87,17 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   let kept=0,count=0;
   for(let i=0;i<copy.length;i++)if(!omitted.has(i)){kept+=sizes[i];count++;}
   const estimate=()=>{const extra=first===undefined?0:JSON.stringify(summary()).length,items=count+(first===undefined?0:1);return 2+kept+extra+Math.max(0,items-1);};
+  const shorten=group=>{
+    const results=[];for(let i=group.start+1;i<=group.end;i++)results.push(i);
+    const full=results.map(i=>copy[i]),before=results.map(i=>sizes[i]),used=estimate()-before.reduce((a,b)=>a+b,0);
+    for(let limit=Math.floor((maxChars-used)/results.length);limit>=512;limit=Math.floor(limit*0.85)){
+      results.forEach((i,n)=>{copy[i]={...full[n],content:typeof full[n].content==='string'?boundedText(full[n].content,limit):full[n].content};});
+      const view=render();
+      if(JSON.stringify(view).length<=maxChars)return view;
+    }
+    results.forEach((i,n)=>{copy[i]=full[n];});
+    return null;
+  };
   if(notices.length>1&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
   // Cut in large, fixed steps. A prompt cache (Unsloth/llama.cpp, Claude, OpenAI) reuses
   // only an unchanged beginning; dropping just enough each step moved the cut, and with it
@@ -101,7 +112,14 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   index.length=0;
   const chunk=Math.max(1,Math.floor(maxChars/4)),target=Math.ceil((estimate()+summaryRoom-maxChars)/chunk)*chunk;
   let removed=0;
+  // The newest exchange is what the model just asked for. Dropping it made the model ask for the
+  // same thing again and again, so it is shortened when needed and dropped only as a last resort.
+  const newest=groups.at(-1);
   for(const group of groups){
+    if(group===newest){
+      if(estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
+      const view=shorten(newest);if(view)return view;
+    }
     first??=group.start;
     for(let i=group.start;i<=group.end;i++)if(!omitted.has(i)){omitted.add(i);kept-=sizes[i];removed+=sizes[i];count--;}
     index.push(...group.calls);
@@ -110,6 +128,26 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
     if(JSON.stringify(view).length<=maxChars)return view;
   }
   throw Object.assign(new Error('Retained user instructions, replies or unfinished actions exceed model context capacity. Full work is retained; a larger-context model or an explicit narrower task is required.'),{code:'inference_context_capacity'});
+}
+
+// Connector tools can carry far longer descriptions than Nimbus's own; on a small window they
+// can outweigh the work itself. Names, types, choices and required fields stay exactly as they are.
+export function compactConnectorTools(tools){
+  const short=(text,max)=>text.length<=max?text:text.slice(0,max-1).trimEnd()+'…';
+  const walk=(value,names=false)=>{
+    if(Array.isArray(value))return value.map(item=>walk(item));
+    if(!value||typeof value!=='object')return value;
+    const out={};
+    for(const [key,item] of Object.entries(value)){
+      if(names){out[key]=walk(item);continue;}
+      if(key==='description'&&typeof item==='string'){out[key]=short(item,80);continue;}
+      if((key==='title'||key==='$schema')&&typeof item==='string'||key==='examples')continue;
+      out[key]=['enum','const','default','required'].includes(key)?item:walk(item,['properties','$defs','definitions','patternProperties'].includes(key));
+    }
+    return out;
+  };
+  return tools?.map(tool=>tool?.function?.name?.startsWith('mcp__')?{...tool,function:{...tool.function,
+    description:short(String(tool.function.description||'').split('\n')[0],200),parameters:walk(tool.function.parameters)}}:tool);
 }
 
 export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars}={}){

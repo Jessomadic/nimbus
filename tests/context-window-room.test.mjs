@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {defaults} from '../runtime/config.js';
+import {localChat} from '../runtime/local.js';
+import {fitInferenceMessages,compactConnectorTools} from '../runtime/inference-context.js';
+
+const read=(id,path,size)=>[{role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:'read_file',arguments:JSON.stringify({path})}}]},
+  {role:'tool',tool_call_id:id,content:JSON.stringify({path,content:(path+' ').repeat(Math.ceil(size/(path.length+1)))})}];
+
+test('the newest tool result is shortened, never dropped, so the model does not ask for it again',()=>{
+  const messages=[{role:'user',content:'Follow the instructions file.'},...read('a','instructions.md',3000),...read('b','lumos.js',80000)];
+  const view=fitInferenceMessages(messages,{maxChars:9000,maxToolChars:24000});
+  assert.ok(JSON.stringify(view).length<=9000);
+  const last=view.at(-1);assert.equal(last.role,'tool');assert.equal(last.tool_call_id,'b');
+  const shown=JSON.parse(last.content);assert.equal(shown.truncated,true);assert.match(shown.preview,/lumos\.js/);
+  // Several results at once share the room.
+  const pair=[{role:'user',content:'Go.'},{role:'assistant',content:null,tool_calls:['x','y'].map(id=>({id,type:'function',function:{name:'read_file',arguments:'{}'}}))},
+    ...['x','y'].map(id=>({role:'tool',tool_call_id:id,content:JSON.stringify({content:id.repeat(20000)})}))];
+  const both=fitInferenceMessages(pair,{maxChars:6000,maxToolChars:24000});
+  assert.deepEqual(both.filter(m=>m.role==='tool').map(m=>m.tool_call_id),['x','y']);assert.ok(JSON.stringify(both).length<=6000);
+});
+
+test('connector tools are sent short; names, types, choices and required fields stay',()=>{
+  const own={type:'function',function:{name:'read_file',description:'D'.repeat(900),parameters:{type:'object'}}};
+  const connector={type:'function',function:{name:'mcp__github__issue_write',description:'Write an issue.\n'+'Long. '.repeat(300),parameters:{type:'object',required:['description'],
+    properties:{description:{type:'string',description:'X'.repeat(900)},title:{type:'string'},state:{type:'string',enum:['open','closed'],description:'State'}}}}};
+  const before=JSON.stringify(connector),[a,b]=compactConnectorTools([own,connector]);
+  assert.equal(a,own);assert.equal(JSON.stringify(connector),before);assert.equal(b.function.description,'Write an issue.');
+  const p=b.function.parameters;assert.deepEqual(p.required,['description']);assert.deepEqual(Object.keys(p.properties),['description','title','state']);
+  assert.deepEqual(p.properties.state.enum,['open','closed']);assert.ok(p.properties.description.description.length<=80);
+  assert.equal(compactConnectorTools(undefined),undefined);
+});
+
+async function server(t,{context=65536,perToken=4,counts=true}={}){
+  const seen={bodies:[],counted:0};
+  const s=http.createServer(async(req,res)=>{
+    res.setHeader('content-type','application/json');let raw='';for await(const c of req)raw+=c;
+    if(req.url==='/api/health')return res.end('{"status":"healthy"}');
+    if(req.url==='/v1/models')return res.end(JSON.stringify({object:'list',data:[{id:'fixture',object:'model',owned_by:'unsloth-studio',loaded:true,context_length:context}]}));
+    if(req.url==='/v1/status')return res.end(JSON.stringify({active_model:'fixture',loaded:['fixture'],context_length:context,supports_tools:true,load_in_flight:false}));
+    if(req.url==='/tokenize'&&counts){seen.counted++;return res.end(JSON.stringify({tokens:Array(Math.ceil(JSON.parse(raw).content.length/perToken)).fill(1)}));}
+    if(req.url==='/v1/chat/completions'){seen.bodies.push(JSON.parse(raw));return res.end(JSON.stringify({model:'fixture',choices:[{finish_reason:'stop',message:{role:'assistant',content:'READY'}}]}));}
+    res.statusCode=404;res.end('{}');
+  });
+  await new Promise(r=>s.listen(0,'127.0.0.1',r));t.after(()=>{s.closeAllConnections();s.close();});
+  const c=structuredClone(defaults);Object.assign(c.local,{baseUrl:`http://127.0.0.1:${s.address().port}/v1`,model:'fixture',approvedModels:['fixture'],contextTokens:context,tokenEnv:'NIMBUS_UNSET_CONTEXT_FIXTURE',tokenDpapiFile:'',managed:{...c.local.managed,autoStart:false}});
+  c.context.maxToolChars=24000;
+  return {seen,chat:(messages,tools)=>localChat(messages,{c,getConfig:()=>c,tools,guard:async()=>{}})};
+}
+// The sizes of the task that paused on 2026-12-22 (run 3115): 65,536 window, 26,000 characters of
+// instructions, about 90,000 of tools, and a small instructions file followed by an 80 KB file.
+const tools=Array.from({length:40},(_,i)=>({type:'function',function:{name:'tool_'+i,description:'T'.repeat(2100),parameters:{type:'object'}}}));
+const paused=[{role:'system',content:'S'.repeat(26000)},{role:'user',content:'Follow slice1.md.'},...read('a','slice1.md',2700),...read('b','lumos.js',80000),...read('c','slice1.md',2700)];
+
+test('a 65,536 window holds the work that paused a real task, with every result still visible',async t=>{
+  const s=await server(t);await s.chat(paused,tools);
+  const [body]=s.seen.bodies;assert.ok(s.seen.counted>0);
+  assert.deepEqual(body.messages.filter(m=>m.role==='tool').map(m=>m.tool_call_id),['a','b','c']);
+  assert.ok((JSON.stringify(body.messages).length+JSON.stringify(tools).length)/4+body.max_tokens<65536);
+});
+test('dense text that needs more tokens gets a smaller history instead of an overflow',async t=>{
+  const s=await server(t,{perToken:2.6});await s.chat([...paused.slice(0,2),...paused.slice(4)],tools.slice(0,10));
+  const [body]=s.seen.bodies;assert.ok((JSON.stringify(body.messages).length*0.9+JSON.stringify(tools.slice(0,10)).length)/2.6+body.max_tokens<65536);
+  assert.equal(body.messages.at(-1).tool_call_id,'c');
+});
+test('small prompts are not counted, and a server that cannot count keeps the careful guess',async t=>{
+  const s=await server(t);await s.chat([{role:'user',content:'hi'}]);assert.equal(s.seen.counted,0);
+  const blind=await server(t,{counts:false});const long=[{role:'user',content:'Go.'},...Array.from({length:30},(_,i)=>read('r'+i,'file'+i,20000)).flat()];
+  await blind.chat(long);assert.ok(JSON.stringify(blind.seen.bodies[0].messages).length<(65536-16384)*2.5);
+});
