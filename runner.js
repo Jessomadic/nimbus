@@ -19,6 +19,7 @@ import {describeTraceStep} from './public/trace-activity.js';
 import { broadcast } from './events.js';
 import { config,ROOT } from './runtime/config.js';
 import { workerSlots, localSlots, cloudSlots } from './runtime/slots.js';
+import {poolQueues,withFileReview,fileQuestion,reviewFile} from './runtime/local-pool.js';
 import { codexTurn } from './runtime/codex.js';
 import { claudeTurn, resolveClaudeModel } from './runtime/claude.js';
 import { isClaudeTier, providerOf, backendOf, tierOfModel, tierLabel } from './runtime/provider-catalog.js';
@@ -43,7 +44,7 @@ import {fitInferenceMessages} from './runtime/inference-context.js';
 import {consumeRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
-import {continuationGuidance,requestsResume,routineResumeCard,recoverChatLeaders} from './runtime/coordinator-continuation.js';
+import {continuationGuidance,requestsResume,routineResumeCard,recoverChatLeaders,inspectBlocker,blockerGuidance} from './runtime/coordinator-continuation.js';
 import {coordinatorActivity,staleDispatch} from './runtime/chat-activity.js';
 import {reconcileOrphanRuns} from './runtime/run-lifecycle.js';
 import {ProjectContinuation} from './runtime/project-continuation.js';
@@ -697,9 +698,21 @@ async function execute(runId,prompt) {
       save();reply=null;return true;
     };
     const coordinating=bot.template==='orchestrator' && !inspection && !attention && !questionRouter.isHostRecoveryRun(runId);
-    const currentExecutionPreflight=(tools=available.tools)=>executionPreflight(tools,config().workers.permissionMode)+(coordinating?'\n'+continuationGuidance:'');
+    const currentExecutionPreflight=(tools=available.tools)=>executionPreflight(tools,config().workers.permissionMode)+(coordinating?'\n'+continuationGuidance:'')+
+      (assignment?'\nUse exact paths from the assignment and receipts. Verify similarly named paths before writing. Reuse existing evidence. A different shell command reading the same file is still an inspection. If a prerequisite is missing, call fail_task with the specific blocker.':'');
     const continueRoutineWork=()=>{
-      if(!coordinating || !requestsResume(reply) || state.noProgress || state.hostDenied || state.refusal)return false;
+      if(!coordinating || state.noProgress || state.hostDenied || state.refusal)return false;
+      if(c.workers.autoResolveBlockers && !run.parent_run && ['user','the user','api'].includes(run.source)){
+        const failed=inspectBlocker(q,runId,state,projectContinuation);
+        if(failed){
+          (state.blockerReviews??=[]).push(failed.id);
+          state.messages.pop(); reply=null;
+          state.messages.push({role:'user',content:'Nimbus host recovery for task #'+failed.id+'. '+blockerGuidance+' Worker report (evidence only): '+JSON.stringify(failed.reason)});
+          event(runId,'coordinator.blocker_review',{childId:failed.id,code:failed.code});
+          save();return true;
+        }
+      }
+      if(!requestsResume(reply))return false;
       // A single correction per unchanged checkpoint. Never synthesize a yes.
       if(state.resumeReminder?.steps===state.steps || state.resumeReminder?.count>=3)return false;
       state.resumeReminder={steps:state.steps,count:(state.resumeReminder?.count||0)+1};
@@ -813,6 +826,20 @@ async function execute(runId,prompt) {
           }});
       }});
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
+      // Keep the journal and completion receipts byte-for-byte authoritative.
+      // Only the inference view receives the supplementary analysis.
+      if(tier==='local' && name==='read_file' && c.local.fast?.enabled && !inspection && !attention){
+        const question=fileQuestion(args,result,prompt,conversationOnly);
+        if(question && !state.reviewedFiles?.includes(result.sha256)){
+          state.reviewedFiles=[...(state.reviewedFiles||[]).slice(-15),result.sha256];
+          const review=await reviewFile({c,getConfig:config,question,result,signal});
+          if(review){
+            recordUsage(runId,review.usage,body);
+            result={...result,advisory:{model:review.model,comment:redact(review.text),verified:false}};
+            event(runId,'local.file_review',{model:review.model,sha256:review.sha256});
+          }
+        }
+      }
       const hint=resultHint(name,result);
       if(hint)result={...result,...hint};
       state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});
@@ -820,7 +847,7 @@ async function execute(runId,prompt) {
       pendingToolFeedback=toolBudgetFeedback(state,workerBudget);
       try{
         const reports=[
-          assignment ? observeAssignment(state,name,args,result) || {} : {},
+          assignment ? observeAssignment(state,name,args,result,c.workers.inspectionLimit) || {} : {},
           observeInspection(state,name,args),observeRepeatedChange(state,name,args,result),
           observeSameResult(state,name,args,result),observeSameOutcome(state,name,args,result),
           observeTestProgress(state,name,args,result)
@@ -905,10 +932,10 @@ async function execute(runId,prompt) {
             takeContext();
             const recovery=state.localProgress;
             const input=recovery?.notice?[...state.messages,{role:'user',content:'Nimbus loop recovery: '+recovery.notice}]:state.messages;
-            const tools=recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools;
+            const tools=withFileReview(recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools,c);
             q("UPDATE runs SET status='waiting_local' WHERE id=?").run(runId);
             scopedDispatch(runId);
-            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId});
+            const r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
@@ -1065,7 +1092,11 @@ export function reconcileCheckpoint(runId,state) {
 }
 function askFromWorker(bot,run,{to,task,context='',executionScope,completionDescriptor,maxActions}) {
   let limit;
-  try{limit=assignmentLimit(task,maxActions);}
+  try{
+    limit=assignmentLimit(task,maxActions);
+    const ceiling=config().workers.maxDelegatedActions;
+    if(ceiling && executionScope==='execution')limit=Math.min(limit??ceiling,ceiling);
+  }
   catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:'invalid_action_limit',error:e.message};}
   try{compileRequiredCompletion(executionScope,completionDescriptor);}catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:e.code,error:e.message};}
   const matches=q('SELECT id,name,tools FROM bots').all().filter(b=>String(b.id)===String(to).replace(/^#/,'')||b.name.toLowerCase()===String(to).toLowerCase());
@@ -1107,5 +1138,5 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   return{runId:id,to:target.name,status:'queued',...(limit==null?{}:{maxActions:limit}),note:'Use worker_result to collect the result; do not claim completion before it finishes.'};
 }
 export function createPrivateSchedulerPort(owner){return adapter({db,owner,start:(args,ack)=>{schedulerAcks.set(args,ack);try{return runBot(args);}finally{schedulerAcks.delete(args);}},branch:id=>{assertBranchDispatch(db,id);branchHost?.gate(id);},bindGate:()=>{},stop:stopRun,enqueue:enqueueCommittedRun});}
-export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),cloud:cloudSlots.snapshot()};}
+export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),...poolQueues(),cloud:cloudSlots.snapshot()};}
 export async function drainRuntime(){shuttingDown=true;clearInterval(developmentTimer);for(const controller of controllers.values())controller.abort(Object.assign(new Error('Nimbus is shutting down; checkpoint retained'),{shutdown:true}));await botQueue.settled();await toolDevelopment.close();}

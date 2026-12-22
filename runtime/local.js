@@ -1,14 +1,13 @@
 import { config } from './config.js';
+import {serverPool,canWakePool,catalogWhenReady} from './server-pool.js';
 import { localSlots } from './slots.js';
 import { imageData, retainedImages } from './workbench.js';
 import {inferenceView} from './inference-context.js';
 import { localError, unslothFetch, readCatalog, ensureServer, ensureModel, underfitted, localBusy, probeHealth, canStartServer } from './local-service.js';
 
 const AVAILABILITY_TTL_MS = 15000;
-// The model maker's recommended sampling, from Unsloth, looked up once per model. A fixed
-// low temperature (Nimbus sent 0.2) makes Qwen-family models fall into endless repetition;
-// Unsloth recommends temperature 1.0, top_p 0.95, top_k 20 for Qwen4. Without a
-// recommendation nothing is forced and the server default applies.
+// Use the model maker's recommended sampling unless the owner has configured
+// a Qwen4 agent temperature. Structured classification has a separate policy.
 const SAMPLING_KEYS = ['temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty'];
 const samplingCache = new Map();
 async function recommendedSampling(c, model, signal) {
@@ -31,7 +30,7 @@ let availability = null, lastFailure = null;
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
@@ -41,22 +40,28 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     await guard(c.local.resourceCeiling);
     requireEnabled();
     const release = localBusy(c);
+    let releasePool;
     try {
+      releasePool=await serverPool.acquire(c,signal);
+      requireEnabled();
       return await dispatch();
     } catch (error) {
       if (error?.code?.startsWith?.('local_')) lastFailure = { code: error.code, message: error.message, at: Date.now() };
       throw error;
-    } finally { release(); }
+    } finally { releasePool?.(); release(); }
     async function dispatch() {
     // Start the Unsloth API server and load the configured model on demand (single-flight).
     await ensureServer(c);
-    let catalog = await readCatalog(c, { signal });
-    const loaded = catalog.models.find(m => m.loaded && (c.local.approvedModels.includes(m.id) || c.local.reuseLoaded && m.toolCapable === true));
+    let catalog = await catalogWhenReady(c,readCatalog,signal);
+    requireEnabled();
+    const loaded = !c.local.external && catalog.models.find(m => m.loaded && (c.local.approvedModels.includes(m.id) || c.local.reuseLoaded && m.toolCapable === true));
     const selected = model || loaded?.id || c.local.model;
     // One shared model for every agent: load it if needed, reload it once if it was loaded
     // with too small a window; otherwise use it as it is.
     const current = catalog.models.find(m => m.id === selected);
-    if (!current?.loaded || underfitted(c, current)) catalog = await ensureModel(c, selected, { signal });
+    if (c.local.external && (!current?.loaded || catalog.loadInFlight))
+      throw localError('local_unreachable','The configured server model is not ready yet.');
+    if (!c.local.external && (!current?.loaded || underfitted(c, current))) catalog = await ensureModel(c, selected, { signal });
     const entry=catalog.models.find(m=>m.id===selected);
     // A window split across parallel slots: each request gets one slot's share.
     const slots=entry?.parallelSlots>1?entry.parallelSlots:1;
@@ -76,7 +81,10 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     }
     // The model field is informational for Unsloth: the active model answers.
     // Structured routing replies stay near-deterministic; agent turns use the model's own sampling.
-    const sampling = jsonSchema ? { temperature: 0.2 } : (await recommendedSampling(c, selected, signal)) || {};
+    const sampling = jsonSchema ? { temperature: 0.2 } :
+      tools?.length && /qwen4[-_]/i.test(selected) && c.local.agentTemperature!=null ?
+        {temperature:recovering?Math.max(c.local.agentTemperature,0.9):c.local.agentTemperature,top_p:0.95,top_k:20,presence_penalty:0.15} :
+        (await recommendedSampling(c, selected, signal)) || {};
     const body = { model: selected, messages:[...inference,...visual], stream: false, ...sampling, max_tokens: reserve };
     if (tools?.length) body.tools = tools;
     if (jsonSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'nimbus_route', strict: true, schema: jsonSchema } };
@@ -117,6 +125,7 @@ export async function localAvailability(c = config(), { fresh = false } = {}) {
   } else {
     const health = await probeHealth(c, 1500);
     if (health.ok) value = { available: true, reason: `Unsloth is running at ${new URL(c.local.baseUrl).host}` };
+    else if(canWakePool(c)) value={available:true,startable:true,reason:'Server models can wake on demand'};
     else {
       const start = canStartServer(c);
       value = start.ok ? { available: true, reason: `Unsloth is not running at ${new URL(c.local.baseUrl).host}; it will be started on demand`, startable: true }

@@ -43,6 +43,7 @@ import { browsers, connectors, migrateConnectorSecrets, coreTools, maintenance, 
 import { protect, unprotect } from './runtime/credentials.js';
 import { events as taskEvents, event as taskEvent } from './runtime/journal.js';
 import { registerRuntimeRoutes } from './runtime/http.js';
+import { watchPool } from './runtime/server-pool.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
 import {listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
@@ -75,6 +76,7 @@ const bootSourceHash = maintenance.inventory().hash;
 const startedAt = new Date().toISOString();
 
 await migrateConnectorSecrets();
+const stopPoolWatch=watchPool({config,q,queues:runtimeQueues,terminals});
 await startLocalService().catch(error=>console.error('Local inference not ready at boot:',error.message));
 // Recovery is deferred until host grant resolver exists (no handoff queue escape).
 startScheduler();
@@ -1539,6 +1541,6 @@ server.listen(PORT, HOST, () => {
 });
 
 let closing=false;
-async function shutdown(code=0) { if(closing)return;closing=true;server.close();await lumos.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
+async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await lumos.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
 process.on('SIGTERM',()=>shutdown());
 process.on('SIGINT',()=>shutdown());

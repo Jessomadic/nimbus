@@ -7,7 +7,7 @@ const fixture=own,report={tests:[],modules:[],fixture,provenance:'Portable repos
 process.env.NIMBUS_DATA=fixture+'/data';process.env.NIMBUS_CONFIG=fixture+'/config.json';
 fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({claude:{enabled:false},cloud:{enabled:false},local:{enabled:true,autoStart:false,model:'fixture'},browser:{enabled:false},workers:{maxConcurrent:1,permissionMode:'all'},connectors:[]}));
 const urlFor=rel=>new URL('../'+rel,import.meta.url).href;
-const mocked=new Map(['runtime/local.js','runtime/router.js','runtime/codex.js','runner.js'].map(r=>[urlFor(r),r]));
+const mocked=new Map(['runtime/local.js','runtime/local-pool.js','runtime/router.js','runtime/codex.js','runner.js'].map(r=>[urlFor(r),r]));
 registerHooks({load(url,ctx,next){
  const rel=mocked.get(url);if(!rel)return next(url,ctx);
  let source=fs.readFileSync(fileURLToPath(url),'utf8');
@@ -15,6 +15,7 @@ registerHooks({load(url,ctx,next){
  if(rel==='runtime/local.js')source=source.replace('export async function localAvailability(', 'async function unusedLocalAvailability(')+'\nexport async function localAvailability(){return {available:true,reason:"portable fixture"};}\n';
  if(rel==='runtime/router.js')source=source.replace('export async function chooseRoute(', 'async function unusedChooseRoute(')+'\nexport async function chooseRoute(){return {tier:"local",effort:"low",reason:"portable fixture"};}\n';
  if(rel==='runtime/codex.js')source=source.replace('export async function cloudStatus(', 'async function unusedCloudStatus(')+'\nexport async function cloudStatus(){return {available:false};}\n';
+ if(rel==='runtime/local-pool.js')source=source.replace('request=unslothFetch','request=globalThis.fixtureFast');
  if(rel==='runner.js')source+='\nexport {askFromWorker as fixtureAsk};\n';
  return {format:'module',source,shortCircuit:true};
 }});
@@ -139,6 +140,48 @@ await test('a worker can fail immediately and the parent collects the blocker wi
  assert.equal(runner.taskResult(id).reply,'Reported missing integration');
  assert.equal(rows(result.id).length,0);
  return {id,child:result.id};
+});
+await test('a local file review reaches the model without altering its authoritative read',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ const fast={enabled:true,port:18890,model:'fixture-coder'};
+ let calls=0,seen;
+ globalThis.fixtureFast=async(_target,_path,{body})=>{
+   calls++;seen=JSON.parse(body.messages[1].content).file;
+   return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'fixture reader advisory'}}]})};
+ };
+ try{
+   saveConfig({local:{fast}});
+   plan=[call('read_file',{path:source,review:'check syntax'},'fast-read'),{content:'Reviewed.'}];
+   const id=runner.runBot({botId:bot,thread:'bot:'+bot,prompt:'Check syntax.',source:'user'});
+   const end=await wait(id);
+   assert.equal(end.status,'done',end.last_error);
+   assert.equal(calls,1);assert.equal(path.resolve(seen),path.resolve(source));
+   assert.match(providerPrompts.at(-1).slice(-1300),/fixture reader advisory/);
+   const journal=JSON.parse(rows(id)[0].result);
+   assert.equal(journal.sha256,hp(source));assert.equal(journal.advisory,undefined);
+   return {id};
+ }finally{saveConfig({local:{fast:{enabled:false}}});delete globalThis.fixtureFast;}
+});
+await test('a failed assignment gets one bounded automatic review before an offer to resume can close the task',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ saveConfig({workers:{autoResolveBlockers:true,maxDelegatedActions:12}});
+ try{
+  const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('automatic lead','local','orchestrator','[\"ask_worker\",\"update_plan\"]')").run().lastInsertRowid);
+  plan=[call('ask_worker',{to:String(target),task:'Investigate missing adapter',executionScope:'execution',completionDescriptor:descriptor},'assign'),
+   {content:'Waiting for the worker.'},call('fail_task',{reason:'The preflight needs a different adapter.'},'block'),
+   {content:"If you want, I can investigate a corrected adapter now."},
+   ()=>providerPrompts.at(-1).includes('Nimbus host recovery for task #')?call('update_plan',{steps:[{step:'Reviewed alternate evidence',status:'completed'}]},'progress'):{content:'No recovery'},
+   {content:'Examined the checkpoint. The adapter requires an external identity.'}];
+  const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Investigate the existing adapter.',source:'user'});
+  const end=await wait(id);
+  assert.equal(end.status,'done',end.last_error);
+  assert.deepEqual(rows(id).map(r=>r.name),['ask_worker','worker_result','update_plan']);
+  assert.equal(JSON.parse(end.checkpoint).blockerReviews.length,1);
+  const children=q('SELECT id,max_actions,status FROM runs WHERE parent_run=?').all(id);
+  assert.equal(children.length,1);assert.equal(children[0].max_actions,12);assert.equal(children[0].status,'error');
+  assert.equal(q("SELECT count(*) n FROM task_questions WHERE run_id=?").get(id).n,0);
+  return {id};
+ }finally{saveConfig({workers:{autoResolveBlockers:false,maxDelegatedActions:null}});}
 });
 await test('conversation-only inspection is collected before finishing even with one worker slot',async()=>{
  const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('research lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);

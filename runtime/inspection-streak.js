@@ -16,14 +16,14 @@ const reads = (name, args) => INSPECTION.has(name) || (name === 'shared_note' &&
 // Liveness signal only. Never use command text to decide permissions.
 // Keep an execution worker's investigation across plan changes, polls and
 // shell variations. A successful write or verification ends this window.
-export function observeAssignment(state, name, args, result) {
-  if (NEUTRAL.has(name) || name === 'write_stdin' || result?.status === 'running') return;
+export function observeAssignment(state, name, args, result, limit=60) {
+  if (NEUTRAL.has(name) || name === 'write_stdin') return;
   const command = ['exec_command','shell'].includes(name) ? String(args?.command || '') : '';
   const change = /\b(?:writeFile|appendFile|copyFile|rename|unlink|mkdir|rm)(?:Sync)?\s*\(|\b(?:set-content|add-content|out-file|copy-item|move-item|remove-item|new-item)\b|\bnode\s+--test\b|\bnpm\s+(?:run|test)\b/i;
   const acted = change.test(command) || ['write_file','apply_patch','run_checks'].includes(name) ||
     (name === 'shared_note' && result?.saved) || (name === 'self_update' && args?.action !== 'status') ||
-    (name === 'ask_worker' && result?.runId);
-  if (acted && !result?.error && !result?.denied && !result?.notExecuted &&
+    (name === 'ask_worker' && result?.runId && !result.reused);
+  if (acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted &&
       result?.pass !== false && (result?.exitCode == null || result.exitCode === 0)) {
     delete state.assignmentInspections;
     return;
@@ -31,12 +31,12 @@ export function observeAssignment(state, name, args, result) {
   const inspected = reads(name,args) || ['list_files','project_map','git_diff','file_manifest'].includes(name) ||
     (command && !acted && (readOnlyShell(command) ||
       /\b(?:get-content|get-childitem|get-filehash|select-string|test-path|readFileSync|readdirSync|existsSync|statSync|git\s+(?:-C\s+\S+\s+)?(?:status|diff|show|log|rev-parse))\b/i.test(command)));
-  const window = state.assignmentInspections = ((state.assignmentInspections || '') + (inspected ? '1' : '0')).slice(-75);
+  const window = state.assignmentInspections = ((state.assignmentInspections || '') + (inspected ? '1' : '0')).slice(-Math.ceil(limit*1.25));
   if (!inspected) return;
   const count = window.split('1').length - 1;
-  if (count >= 60) throw Object.assign(new Error('Assignment failed after 60 inspections without an implementation or verification milestone. Check the requested path and prerequisites before reassigning.'), {pause:true,code:'assignment_stalled'});
-  if (count === 20 || count === 45)
-    return {notice:'This assignment has accumulated '+count+' inspections without an implementation or verification milestone. Finish from retained evidence or use fail_task to report the missing prerequisite. Nimbus fails the assignment at 60 inspections in 75 calls.'};
+  if (count >= limit) throw Object.assign(new Error('Assignment failed after '+limit+' inspections without an implementation or verification milestone. Check the requested path and prerequisites before reassigning.'), {pause:true,code:'assignment_stalled'});
+  if (count === Math.ceil(limit/3) || count === Math.ceil(limit*0.75))
+    return {notice:'This assignment has accumulated '+count+' inspections without an implementation or verification milestone. Finish from retained evidence or use fail_task to report the missing prerequisite. Nimbus fails the assignment at '+limit+' inspections in '+Math.ceil(limit*1.25)+' calls.'};
 }
 
 export function observeInspection(state, name, args) {

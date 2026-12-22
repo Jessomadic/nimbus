@@ -94,6 +94,17 @@ export function validateConfig(c) {
   if(typeof c.context.automaticCompression!=='boolean')throw new Error('Automatic context compression must be a boolean');
   for(const [key,min,max] of [['maxHistoryChars',24000,900000],['maxToolChars',256,32000]])if(!Number.isSafeInteger(c.context[key])||c.context[key]<min||c.context[key]>max)throw new Error(`Invalid context ${key}`);
   for(const value of [c.toolDevelopment.maxAutomaticContinuations,c.toolDevelopment.maxAutomaticRepairs])if(!Number.isInteger(value)||value<0||value>10)throw new Error('Automatic tool recovery limits must be integers from 0 to 10');
+  if(c.local.serverIdleMinutes!=null && (!c.local.external||!Number.isInteger(c.local.serverIdleMinutes)||c.local.serverIdleMinutes<1||c.local.serverIdleMinutes>1440))throw new Error('Invalid server model idle timeout');
+  if(c.local.agentTemperature!=null && (!Number.isFinite(c.local.agentTemperature)||c.local.agentTemperature<0||c.local.agentTemperature>2))throw new Error('Invalid local agent temperature');
+  for(const field of ['maxDelegatedActions','inspectionLimit']){
+    const n=c.workers[field];
+    if(n!=null && (!Number.isSafeInteger(n)||n<1||n>1000000))throw new Error('Invalid worker '+field);
+  }
+  if(c.workers.autoResolveBlockers!=null && typeof c.workers.autoResolveBlockers!=='boolean')throw new Error('Invalid blocker recovery setting');
+  if(c.local.external && (c.local.managed.enabled || c.local.managed.autoStart))throw new Error('An external inference server cannot auto-start on this PC');
+  const fast=c.local.fast;
+  if(fast!=null && (typeof fast.enabled!=='boolean'||fast.enabled&&(!Number.isInteger(fast.port)||fast.port<1024||fast.port>65535||
+     typeof fast.model!=='string'||!fast.model.trim()||Number(new URL(c.local.baseUrl).port)===fast.port)))throw new Error('Invalid fast model endpoint');
   validateMcpScopes(c);
   validateLumosConfig(c.lumos);
   if (!['bounded','progress'].includes(c.workers.executionMode)) throw new Error('Invalid execution mode');
