@@ -40,7 +40,7 @@ export function boundedInferenceMessages(messages,{maxToolChars=DEFAULT_TOOL_CHA
 // user instruction, ordinary reply and unfinished/uncertain exchange verbatim.
 // Older completed exchanges can leave the inference view as intact pairs; their
 // exact arguments/results stay in the canonical checkpoint and action journal.
-export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFAULT_TOOL_CHARS}={}){
+export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFAULT_TOOL_CHARS,cut=0.25}={}){
   if(!Number.isSafeInteger(maxChars)||maxChars<256)throw new RangeError('maxChars must be an integer of at least 256');
   const copy=boundedInferenceMessages(messages,{maxToolChars});
   if(JSON.stringify(copy).length<=maxChars)return copy;
@@ -102,7 +102,8 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   // Cut in large, fixed steps. A prompt cache (Unsloth/llama.cpp, Claude, OpenAI) reuses
   // only an unchanged beginning; dropping just enough each step moved the cut, and with it
   // the summary near the start, on almost every step, so the whole prompt was read again.
-  // The amount dropped is the overflow rounded up to a quarter of the budget: the cut and
+  // The amount dropped is the overflow rounded up to a quarter of the budget (`cut`; more on a small
+  // local window, where every cut costs minutes of rereading): the cut and
   // summary then stay byte-identical until the history grows by another quarter. It is
   // computed from the history alone, so a restart or a provider fallback cuts the same way.
   // Room for the summary is set aside first, sized as if every exchange were dropped,
@@ -110,7 +111,7 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   index.push(...groups.flatMap(group=>group.calls));
   const summaryRoom=JSON.stringify(summary()).length+1;
   index.length=0;
-  const chunk=Math.max(1,Math.floor(maxChars/4)),target=Math.ceil((estimate()+summaryRoom-maxChars)/chunk)*chunk;
+  const chunk=Math.max(1,Math.floor(maxChars*cut)),target=Math.ceil((estimate()+summaryRoom-maxChars)/chunk)*chunk;
   let removed=0;
   // The newest exchange is what the model just asked for. Dropping it made the model ask for the
   // same thing again and again, so it is shortened when needed and dropped only as a last resort.
@@ -150,8 +151,8 @@ export function compactConnectorTools(tools){
     description:short(String(tool.function.description||'').split('\n')[0],200),parameters:walk(tool.function.parameters)}}:tool);
 }
 
-export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars}={}){
-  const options={maxChars:Math.min(maxChars,settings.maxHistoryChars),maxToolChars:settings.maxToolChars};
+export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut}={}){
+  const options={maxChars:Math.min(maxChars,settings.maxHistoryChars),maxToolChars:settings.maxToolChars,...(cut?{cut}:{})};
   if(settings.automaticCompression)return fitInferenceMessages(messages,options);
   const copy=boundedInferenceMessages(messages,options);
   if(JSON.stringify(copy).length>options.maxChars)throw new Error('Model context capacity exceeded. Use /compact or enable automatic compression in Nimbus settings. Full work is retained.');

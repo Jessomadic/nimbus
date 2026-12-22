@@ -69,3 +69,14 @@ test('small prompts are not counted, and a server that cannot count keeps the ca
   const blind=await server(t,{counts:false});const long=[{role:'user',content:'Go.'},...Array.from({length:30},(_,i)=>read('r'+i,'file'+i,20000)).flat()];
   await blind.chat(long);assert.ok(JSON.stringify(blind.seen.bodies[0].messages).length<(65536-16384)*2.5);
 });
+test('a full window is trimmed in large steps, so the prompt start stays cached for many steps',async t=>{
+  const s=await server(t),messages=[{role:'system',content:'S'.repeat(26000)},{role:'user',content:'Go.'}];let cuts=0,last=null,steps=0;
+  for(let i=0;i<90;i++){
+    messages.push(...read('r'+i,'file'+i,2200));await s.chat(messages,tools.slice(0,20));
+    const body=s.seen.bodies.at(-1),start=JSON.stringify(body.messages.slice(0,4));
+    if(last!==null&&start!==last)cuts++;last=start;steps++;
+    assert.ok((JSON.stringify(body.messages).length+JSON.stringify(tools.slice(0,20)).length)/4+body.max_tokens<65536);
+    assert.equal(body.messages.at(-1).tool_call_id,'r'+i);
+  }
+  assert.ok(cuts>=1&&steps/cuts>=12,`${cuts} cuts in ${steps} steps`);
+});

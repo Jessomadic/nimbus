@@ -33,8 +33,9 @@ async function countTokens(c,messages,tools,signal){
   try{
     const response=await unslothFetch(c,'/tokenize',{method:'POST',body:{content:text},timeoutMs:15000,signal});
     const tokens=response.ok?(await response.json())?.tokens:null;
-    // The chat template adds markers around every message and a preamble for tools.
-    return Array.isArray(tokens)&&tokens.length?tokens.length+600+10*messages.length:null;
+    // The chat template writes tools and tool calls out longer than this text: real prompts of
+    // 52,000 tokens counted about 7% short.
+    return Array.isArray(tokens)&&tokens.length?Math.ceil(tokens.length*1.08)+600+10*messages.length:null;
   }catch(error){if(signal?.aborted)throw error;return null;}
 }
 // Use the window that is really there. A fixed guess of 2.5 characters per token left almost no
@@ -45,7 +46,7 @@ async function fitWindow(c,messages,tools,budget,signal){
   const room=ratio=>Math.floor(Math.min(c.context.maxHistoryChars,budget*ratio)-toolChars-1024);
   const view=ratio=>{
     if(room(ratio)<256)throw new Error('The selected loaded model does not have enough context capacity for instructions, tools and output; checkpoint retained.');
-    return inferenceView(messages,c.context,{maxChars:room(ratio)});
+    return inferenceView(messages,c.context,{maxChars:room(ratio),cut:0.45});
   };
   if(JSON.stringify(messages).length<=room(2.5))return view(2.5);
   let failure;
