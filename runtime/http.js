@@ -1,3 +1,4 @@
+import {serverPool,fastReady} from './server-pool.js';
 import {commandPurposes} from '../public/step-history.js';
 import {reviewAction} from './action-review.js';
 import { q, db } from '../db.js';
@@ -9,7 +10,7 @@ import { cloudStatus, CodexClient } from './codex.js';
 import { claudeStatus, setClaudeToken } from './claude.js';
 import { openaiCatalogTiers } from './plan-models.js';
 import { localCatalog, localAvailability } from './local.js';
-import { serviceStatuses } from './service-status.js';
+import { serviceStatuses, localService } from './service-status.js';
 import { resources } from './resources.js';
 import { browsers } from './tools.js';
 import { events, event } from './journal.js';
@@ -39,21 +40,26 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   const recentStatus=(key,read)=>lastStatus.get(key,read);
   const forgetStatus=()=>lastStatus.clear();
   route('GET','/api/runtime',async(req,res)=>{
-    const [cloud,local,hardware,claude]=await Promise.all([recentStatus('cloud',()=>cloudStatus()),recentStatus('local|'+config().local?.baseUrl,()=>localCatalog()),resources(),recentStatus('claude',()=>claudeStatus())]);
+    // The saved answers belong to one pool state, so waking or parking the models reads them again.
+    const pool=serverPool.state(),place=config().local?.baseUrl+(config().local?.external?'|'+pool.asleep+pool.waking:'');
+    const [cloud,local,hardware,claude,serverProbe]=await Promise.all([recentStatus('cloud',()=>cloudStatus()),recentStatus('local|'+place,()=>localCatalog()),resources(),recentStatus('claude',()=>claudeStatus()),
+      config().local.external&&config().local.enabled?recentStatus('server|'+place,async()=>{const c=config(),[availability,fast]=await Promise.all([localAvailability(c),fastReady(c)]);return {availability,fast};}):null]);
     const c=config();
+    // Models on another computer: where they run and whether they are ready or asleep.
+    const server=c.local.external?{...localService({c,catalog:local,...serverProbe,pool:serverPool.state()}),name:c.local.serverName||'the model server'}:undefined;
     const live=lumosState();let contact;try{contact=orchestratorStatus(q('SELECT id,name,template,parent_bot_id,model,default_model,effort FROM bots ORDER BY id').all(),{lumos:live});}catch(error){contact={configured:false,error:error.message};}
     json(res,200,{cloud:{ok:cloud.ok,subscription:cloud.subscription,plan:cloud.plan,tiers:openaiCatalogTiers(cloud,config()),models:cloud.models,runtime:cloud.runtime,error:cloud.error},
       claude:{ok:claude.ok,allowedTiers:claude.allowedTiers,excludedTiers:claude.excludedTiers,enabled:claude.enabled,subscription:claude.subscription,mode:claude.mode,plan:claude.plan,tokenAt:claude.tokenAt,limited:claude.limited,models:claude.models,error:claude.error},local,hardware,
-      queues:runtimeQueues(),browserGroups:browsers.snapshot(),configuration:{localModel:c.local.model,routerModel:c.routing.routerModel||'shared loaded model',resourceCeiling:c.local.resourceCeiling},
+      queues:runtimeQueues(),browserGroups:browsers.snapshot(),configuration:{localModel:c.local.model,routerModel:c.routing.routerModel||'shared loaded model',resourceCeiling:c.local.resourceCeiling},server,
       lumos:{connected:!!live?.ready,phase:live?.ready?'Lumos is served by Nimbus over iMessage':(contact.configured?'Orchestrator contact ready; Lumos on Nimbus is '+(live?(live.enabled?'not ready':'disabled'):'not configured'):'Orchestrator setup required; Lumos on Nimbus is '+(live?(live.enabled?'not ready':'disabled'):'not configured')),...(live?{uncertain:live.uncertain,schedulesEnabled:live.schedulesEnabled}:{}),contactConfigured:contact.configured,taskEndpoint:'/api/orchestrator/tasks',orchestrator:contact.orchestrator||null,...(contact.error?{error:contact.error}:{})}});
   });
   // Connection state of every model service, for the settings window.
   route('GET','/api/services/status',async(req,res)=>{
     const c=config();
-    const [catalog,availability,key,openai,claude]=await Promise.all([
-      c.local?.enabled?localCatalog(c):null,c.local?.enabled?localAvailability(c,{fresh:true}):null,c.local?.enabled?localKeyStatus().catch(error=>({configured:true,valid:false,message:error.message})):null,
+    const [catalog,availability,key,fast,openai,claude]=await Promise.all([
+      c.local?.enabled?localCatalog(c):null,c.local?.enabled?localAvailability(c,{fresh:true}):null,c.local?.enabled?localKeyStatus().catch(error=>({configured:true,valid:false,message:error.message})):null,c.local?.enabled?fastReady(c):false,
       cloudStatus().catch(error=>({ok:false,error:error.message})),claudeStatus().catch(error=>({ok:false,enabled:true,error:error.message}))]);
-    json(res,200,{services:serviceStatuses({c,catalog,availability,key,openai,claude})});
+    json(res,200,{services:serviceStatuses({c,catalog,availability,key,fast,pool:serverPool.state(),openai,claude})});
   });
   route('GET','/api/runtime/config',(req,res)=>{const c=config();delete c.mcpServers;json(res,200,c);});
   route('PUT','/api/runtime/config',async(req,res)=>{
