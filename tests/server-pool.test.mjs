@@ -49,3 +49,14 @@ test('a healthy but cold Studio must finish loading before dispatch and respects
   await assert.rejects(catalogWhenReady(c,load,AbortSignal.abort()),/abort/i);
   assert.equal(reads,3);
 });
+
+test('the pool tells the settings window when it sleeps and why a start failed', async () => {
+  let up = false, broken = true, time = 0;
+  const pool = createPool({now: () => time, check: async () => up, command: async action => { if (action === 'sleep') { up = false; return; } if (broken) throw new Error('could not wake'); up = true; }});
+  const c = {local: {external: true, serverIdleMinutes: 1}};
+  await assert.rejects(pool.acquire(c), /could not wake/); assert.equal(pool.state().failure, 'could not wake'); assert.equal(pool.state().waking, false);
+  broken = false; (await pool.acquire(c))(); assert.deepEqual(pool.state(), {asleep: false, waking: false, failure: null});
+  time = 61_000; await pool.tick(c, () => false); assert.equal(pool.state().asleep, true);
+  broken = true; await assert.rejects(pool.acquire(c)); up = true; time = 200_000; await pool.tick(c, () => false);
+  assert.deepEqual(pool.state(), {asleep: true, waking: false, failure: null}, 'parking the models clears an old failure');
+});

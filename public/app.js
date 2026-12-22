@@ -1503,7 +1503,7 @@ function botModal(b, opts = {}) {
 const WATERFALL_TIERS = ['claude-haiku', 'claude-sonnet', 'claude-opus', 'claude-fable', 'luna', 'terra', 'sol', 'astra', 'local'];
 function modelOrderEditor(host, b) {
   const body = $('.mo-body', host);
-  let info = null, list = [], useDefault = false, edited = false, plan = null, paid = !!Number(b.allow_paid_usage), paidInitial = paid;
+  let info = null, server = '', list = [], useDefault = false, edited = false, plan = null, paid = !!Number(b.allow_paid_usage), paidInitial = paid;
   const statusOf = (t) => info?.status?.find((x) => x.tier === t);
   const inPlan = (t) => !plan || t === 'local' || (WATERFALL_TIERS.indexOf(t) < 4 ? plan.claude.has(t) : plan.openai.has(t));
   const touch = () => { edited = true; useDefault = false; draw(); };
@@ -1513,7 +1513,7 @@ function modelOrderEditor(host, b) {
       const st = statusOf(t), ok = !st || st.available;
       return `<li class="mo-row" draggable="false" data-tier="${t}" data-i="${i}">
         <span class="mo-handle" draggable="true" title="Drag to reorder" aria-hidden="true">⋮⋮</span><span class="mo-num">${i + 1}.</span>
-        <span class="mo-name">${esc(TIER_NAME[t] || t)}<small>${t === 'local' ? 'Unsloth (local)' : WATERFALL_TIERS.indexOf(t) < 4 ? 'Claude' : 'OpenAI'}</small></span>
+        <span class="mo-name">${esc(TIER_NAME[t] || t)}<small>${t === 'local' ? (server ? 'Runs on ' + esc(server) : 'Unsloth (local)') : WATERFALL_TIERS.indexOf(t) < 4 ? 'Claude' : 'OpenAI'}</small></span>
         <span class="mo-state ${ok ? 'ok' : 'warn'}" title="${esc(st?.reason || '')}"><i class="mo-dot"></i>${ok ? 'Available' : esc(st?.reason || 'Unavailable')}</span>
         <button type="button" class="icon-btn" data-mo="up" aria-label="Move ${esc(TIER_NAME[t] || t)} up" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button type="button" class="icon-btn" data-mo="down" aria-label="Move ${esc(TIER_NAME[t] || t)} down" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
@@ -1551,6 +1551,7 @@ function modelOrderEditor(host, b) {
     api(`/api/bots/${b.id}/waterfall`).then((r) => ({ r }), (err) => ({ err })),
     api('/api/runtime').catch(() => null),
   ]).then(([res, rt]) => {
+    server = rt?.server?.name || '';
     if (rt) plan = { openai: new Set(rt.cloud?.ok ? rt.cloud.tiers || [] : []), claude: new Set(rt.claude?.ok ? rt.claude.allowedTiers || [] : []) };
     if (res.err) {
       body.innerHTML = res.err.status === 404

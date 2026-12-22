@@ -95,6 +95,7 @@ export function validateConfig(c) {
   for(const [key,min,max] of [['maxHistoryChars',24000,900000],['maxToolChars',256,32000]])if(!Number.isSafeInteger(c.context[key])||c.context[key]<min||c.context[key]>max)throw new Error(`Invalid context ${key}`);
   for(const value of [c.toolDevelopment.maxAutomaticContinuations,c.toolDevelopment.maxAutomaticRepairs])if(!Number.isInteger(value)||value<0||value>10)throw new Error('Automatic tool recovery limits must be integers from 0 to 10');
   if(c.local.serverIdleMinutes!=null && (!c.local.external||!Number.isInteger(c.local.serverIdleMinutes)||c.local.serverIdleMinutes<1||c.local.serverIdleMinutes>1440))throw new Error('Invalid server model idle timeout');
+  if(c.local.serverName!=null && (typeof c.local.serverName!=='string'||c.local.serverName.length>60))throw new Error('Invalid model server name');
   if(c.local.agentTemperature!=null && (!Number.isFinite(c.local.agentTemperature)||c.local.agentTemperature<0||c.local.agentTemperature>2))throw new Error('Invalid local agent temperature');
   for(const field of ['maxDelegatedActions','inspectionLimit']){
     const n=c.workers[field];

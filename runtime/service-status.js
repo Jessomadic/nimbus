@@ -2,11 +2,34 @@
 // for Unsloth, OpenAI and Claude, each with the real reason. Pure: callers pass the probes.
 const hostOf = url => { try { return new URL(url).host; } catch { return String(url || ''); } };
 
-export function localService({ c, catalog, availability, key }) {
+const modelName = id => String(id || '').replace(/-\d{5}-of-\d{5}$/, '');
+const minutes = n => `${n} idle minute${n === 1 ? '' : 's'}`;
+// Models on another computer: Nimbus reaches them through a private connection, lets them sleep and wakes them.
+function serverModels({ c, catalog, availability, pool = {}, fast }) {
+  const place = c.local.serverName || 'the model server', idle = c.local.serverIdleMinutes, main = (catalog?.models || []).find(m => m.id === c.local.model);
+  const other = !main?.loaded && !catalog?.loadInFlight && catalog?.models?.find(m => m.loaded), slow = catalog?.code === 'local_timeout';
+  // A task checks the servers before each request, so models that already answer are ready, not waking up.
+  const state = catalog?.ok && main?.loaded && !catalog.loadInFlight ? 'ready' : pool.waking ? 'waking' : other ? 'off' : catalog?.ok ? 'loading'
+    : !slow && (pool.asleep || availability?.startable && !pool.failure) ? 'asleep' : 'off';
+  const reason = other ? `${place} runs ${modelName(other.id)} instead of the model chosen under Connection.` : pool.failure || (slow ? `${place} did not answer in time.` : availability?.available && catalog?.error || `${place} did not answer.`);
+  const models = [{ role: 'main', name: modelName(c.local.model), contextTokens: c.local.contextTokens, state }];
+  if (c.local.fast?.enabled) models.push({ role: 'helper', name: modelName(c.local.fast.model), contextTokens: c.local.fast.contextTokens, state: fast ? 'ready' : state !== 'ready' ? state : pool.waking ? 'waking' : 'off' });
+  const both = models.length > 1 ? 'The models' : 'The model', rest = idle ? ` ${both} sleep${models.length > 1 ? '' : 's'} after ${minutes(idle)} and wake${models.length > 1 ? '' : 's'} when Nimbus needs ${models.length > 1 ? 'them' : 'it'}.` : '';
+  const view = {
+    ready: fast || models.length === 1 ? ['connected', 'Ready', `Running on ${place}.${rest}`] : ['warning', 'Helper is off', `The main model runs on ${place}, but the helper model does not answer. ${pool.failure || (idle ? 'Nimbus tries to start it with the next local task.' : 'Nimbus works without it.')}`],
+    waking: ['warning', 'Waking up', `Starting on ${place}. This can take a few minutes.`], loading: ['warning', 'Loading', `Loading on ${place}. This can take a few minutes.`],
+    asleep: ['off', 'Asleep', `Nimbus wakes ${models.length > 1 ? 'them' : 'it'} on ${place} when a task needs ${models.length > 1 ? 'them' : 'it'}.`],
+    off: ['error', other ? 'Different model' : 'Not connected', reason],
+  }[state === 'ready' && models[1]?.state === 'waking' ? 'waking' : state];
+  return { state: view[0], label: view[1], detail: view[2], server: place, models };
+}
+
+export function localService({ c, catalog, availability, key, pool, fast }) {
   const base = { id: 'local', name: 'Unsloth' };
   if (!c.local?.enabled) return { ...base, state: 'off', label: 'Off', detail: 'Local models are switched off.' };
   if (key && key.configured && key.valid === false) return { ...base, state: 'error', label: 'Key rejected', detail: key.message || 'Unsloth rejected the saved API key.' };
-  if (key && !key.configured) return { ...base, state: 'error', label: 'No API key', detail: 'Save an Unsloth API key below.' };
+  if (key && !key.configured) return { ...base, state: 'error', label: 'No API key', detail: `Save an Unsloth API key ${c.local.external ? 'under Connection' : 'below'}.` };
+  if (c.local.external && catalog?.code !== 'local_auth') return { ...base, name: 'Local models', ...serverModels({ c, catalog, availability, pool, fast }) };
   if (catalog?.ok) {
     const loaded = (catalog.models || []).filter(m => m.loaded).map(m => m.id);
     const detail = loaded.length ? `Running at ${hostOf(c.local.baseUrl)} · ${loaded.join(', ')} loaded` : `Running at ${hostOf(c.local.baseUrl)} · ${c.local.model} loads when a task needs it`;

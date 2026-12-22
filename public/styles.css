@@ -703,3 +703,10 @@ select option { background: var(--panel); color: var(--text); }
 .pf-confirm { border:1px solid var(--bad);border-radius:10px;padding:10px 12px;margin:8px 0;font-size:13px; }
 .pf-confirm p { margin:0 0 8px; }
 #pf [hidden],.pf-confirm[hidden],.pf-error[hidden] { display:none; }
+.server-model { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.server-model .svc-status { flex: none; }
+.server-models:empty { display: none; }
+.modal:has(> .server-connection) > .btn { flex: none; align-self: flex-start; }
+.server-connection { flex: none; }
+.server-connection summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+.modal .server-connection > * + * { margin-top: 12px; }

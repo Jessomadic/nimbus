@@ -110,7 +110,8 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
 }
 export function releaseLocalSession(session) { localSlots.finish(session); }
 export async function localCatalog(c = config()) {
-  try { return await readCatalog(c); }
+  // A connection to another computer can hang, and the settings window must not wait for it.
+  try { return await readCatalog(c, c.local.external ? { timeoutMs: 8000 } : {}); }
   catch (e) { return { ok: false, models: [], error: e.message, code: e.code }; }
 }
 // Cheap availability signal for the fallback waterfall: one short health probe, cached ~15s.

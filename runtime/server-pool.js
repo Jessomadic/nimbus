@@ -26,6 +26,7 @@ async function healthy(url){
     await res.body?.cancel();return res.ok;
   }catch{return false;}
 }
+export const fastReady=async c=>c.local.fast?.enabled===true&&await healthy('http://127.0.0.1:'+c.local.fast.port+'/health');
 async function ready(c){
   const urls=[new URL('/api/health',c.local.baseUrl)];
   if(c.local.fast?.enabled)urls.push('http://127.0.0.1:'+c.local.fast.port+'/health');
@@ -45,8 +46,10 @@ export function poolBusy({q,queues,terminals}){
 // Only inference takes a lease. Settings pages, health probes and catalog
 // refreshes never wake the machines or extend their idle time.
 export function createPool({now=Date.now,check=ready,command=control}={}){
-  let last=now(),leases=0,waking=null,sleeping=null,cold=false;
+  let last=now(),leases=0,waking=null,sleeping=null,cold=false,failure=null;
   return {
+    // For the settings window: what the server models are doing now, and why the last start failed.
+    state:()=>({asleep:cold,waking:!!waking,failure}),
     async acquire(c,signal){
       if(!managedPool(c))return ()=>{};
       signal?.throwIfAborted();
@@ -58,7 +61,7 @@ export function createPool({now=Date.now,check=ready,command=control}={}){
         signal?.throwIfAborted();
         if(!waking){
           cold=false;
-          waking=(async()=>{if(!await check(c))await command('wake');})().finally(()=>{waking=null;});
+          waking=(async()=>{if(!await check(c))await command('wake');failure=null;})().catch(error=>{failure=error.message;throw error;}).finally(()=>{waking=null;});
         }
         await waking;
         signal?.throwIfAborted();
@@ -69,7 +72,7 @@ export function createPool({now=Date.now,check=ready,command=control}={}){
       if(!managedPool(c)||cold||sleeping)return;
       if(leases||waking||busy()){last=now();return;}
       if(now()-last<c.local.serverIdleMinutes*60000)return;
-      sleeping=command('sleep').then(()=>{cold=true;}).finally(()=>{sleeping=null;});
+      sleeping=command('sleep').then(()=>{cold=true;failure=null;}).finally(()=>{sleeping=null;});
       await sleeping;
     }
   };
