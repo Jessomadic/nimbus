@@ -80,7 +80,7 @@ print(json.dumps(out))`;
 async function pool(items, size, work) { const open = [...items]; await Promise.all(Array.from({ length: size }, async () => { while (open.length) await work(open.shift()); })); }
 
 // Returns the programs a restore installs, and what the backup may therefore leave out.
-export async function findPrograms({ home, nimbus, cacheFile, programFiles = process.env.ProgramFiles || 'C:\\Program Files', programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', systemDrive = process.env.SystemDrive || 'C:', ask = fetch, list = recipes }) {
+export async function findPrograms({ home, nimbus, cacheFile, programFiles = process.env.ProgramFiles || 'C:\\Program Files', programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', systemDrive = process.env.SystemDrive || 'C:', ask = fetch, list = recipes, windows = list === recipes }) {
   const w = web(ask), known = readJson(cacheFile) ?? {}, cache = {}, programs = [], leftOut = [], notes = [];
   // What was found once is asked for again only to see that it is still there. Without internet the last answer counts.
   const confirm = async (key, search, still) => {
@@ -98,6 +98,12 @@ export async function findPrograms({ home, nimbus, cacheFile, programFiles = pro
       leftOut.push(...r.parts.filter(has));
     } catch (e) { notes.push(`${r.name} is saved in the backup, because ${e.message}`); }
   }));
+
+  // Part of Windows, so it is in no saved folder. Without it packages like PyTorch do not load on a new PC.
+  if (windows) try {
+    const version = /Version\s+REG_SZ\s+v(\d+\.\d+\.\d+)/.exec(await run('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64', '/v', 'Version']))?.[1];
+    if (version) programs.push({ name: 'Visual C++ runtime', version, kind: 'runtime', stage: 'before', url: 'https://aka.ms/vc14/vc_redist.x64.exe', sha256: '', bytes: await w.size('https://aka.ms/vc14/vc_redist.x64.exe').catch(() => 0), signer: 'Microsoft Corporation', args: ['/install', '/quiet', '/norestart'] });
+  } catch { /* not installed here, so nothing needs it */ }
 
   // Packages for Python: all of them can be had again, or Python stays in the backup as a whole.
   const python = programs.find((p) => p.name === 'Python');
@@ -132,6 +138,6 @@ export async function findPrograms({ home, nimbus, cacheFile, programFiles = pro
     for (const b of wanted) if (!done.has(b.folder)) { done.add(b.folder); leftOut.push(path.join(store, b.folder)); }
   }
   if (cacheFile) { await fsp.mkdir(path.dirname(cacheFile), { recursive: true }); await fsp.writeFile(cacheFile, JSON.stringify(cache)); }
-  const order = ['Node', 'Git', 'GitHub CLI', 'Python', 'FFmpeg', 'cloudflared', 'Claude'], rank = (p) => (order.indexOf(p.name) + 1) || 99;
+  const order = ['Visual C++ runtime', 'Node', 'Git', 'GitHub CLI', 'Python', 'FFmpeg', 'cloudflared', 'Claude'], rank = (p) => (order.indexOf(p.name) + 1) || 99;
   return { programs: programs.sort((a, b) => rank(a) - rank(b)), leftOut, notes: notes.sort() };
 }

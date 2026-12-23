@@ -20,7 +20,11 @@ function Get-ProgramVersion($p) {
   $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try { $ask = @($p.ask); return ((& $exe @ask 2>&1 | Select-Object -First 1) | Out-String).Trim() } catch { return '' } finally { $ErrorActionPreference = $old }
 }
-function Test-ProgramThere($p) { return (Get-ProgramVersion $p) -match ('(^|[^\d.])' + [regex]::Escape($p.version) + '($|[^\d])') }
+function Test-ProgramThere($p) {
+  # A part of Windows that Python packages need. A newer one fits as well (learn.microsoft.com: latest-supported-vc-redist).
+  if ($p.kind -eq 'runtime') { $have = "$((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue).Version)".TrimStart('v'); return [bool]($have -and ([version]$have -ge [version]$p.version)) }
+  return (Get-ProgramVersion $p) -match ('(^|[^\d.])' + [regex]::Escape($p.version) + '($|[^\d])')
+}
 function Get-Sum([string]$file) { return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower() }
 
 function Save-Program($p) {
@@ -41,7 +45,7 @@ function Save-Program($p) {
 function Install-Download($p, [string]$file) {
   $target = Get-Place $p.target; $code = 0
   if ($p.kind -eq 'msi') { $code = (Start-Process msiexec.exe -ArgumentList @('/i', "`"$file`"", '/qn', '/norestart') -Wait -PassThru).ExitCode }
-  elseif ($p.kind -eq 'exe') { $code = (Start-Process $file -ArgumentList @($p.args | ForEach-Object { $a = $_.Replace('{target}', $target); if ($a -match '^(\w+=)(.* .*)$') { $Matches[1] + '"' + $Matches[2] + '"' } else { $a } }) -Wait -PassThru).ExitCode }
+  elseif ($p.kind -in 'exe', 'runtime') { $code = (Start-Process $file -ArgumentList @($p.args | ForEach-Object { $a = $_.Replace('{target}', $target); if ($a -match '^(\w+=)(.* .*)$') { $Matches[1] + '"' + $Matches[2] + '"' } else { $a } }) -Wait -PassThru).ExitCode }
   elseif ($p.kind -eq 'file') { foreach ($to in $p.copies) { $to = Get-Place $to; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null; Copy-Item -LiteralPath $file -Destination $to -Force } }
   else {
     $open = Join-Path (Split-Path -Parent $file) 'open'; New-Item -ItemType Directory -Path $open | Out-Null
@@ -54,7 +58,8 @@ function Install-Download($p, [string]$file) {
     $code = Invoke-Logged (Join-Path $env:SystemRoot 'System32\robocopy.exe') @($exe.FullName.Substring(0, $exe.FullName.Length - $rest.Length - 1), $target, '/E', '/MOVE', '/R:5', '/W:2', '/NFL', '/NDL', '/NP', '/NJH')
     if ($code -ge 8) { throw "its files could not be put in place (code $code)" }; $code = 0
   }
-  if ($code -ne 0 -and $code -ne 3010) { throw "its installer ended with code $code" }
+  # 3010: done, a restart is due later. 1638: a newer one is there already.
+  if ($code -notin 0, 3010, 1638) { throw "its installer ended with code $code" }
 }
 # Everything is downloaded and checked before the first program is installed. Returns what went wrong.
 function Install-Programs($list) {
@@ -69,7 +74,7 @@ function Install-Programs($list) {
     $p = $r.program
     try {
       Say "   Installing $($p.name) $($p.version)"; Install-Download $p $r.file
-      if (-not (Test-ProgramThere $p)) { throw "after the installation it reports '$(Get-ProgramVersion $p)' instead of $($p.version)" }
+      if (-not (Test-ProgramThere $p)) { throw "after the installation it reports '$(if ($p.exe) { Get-ProgramVersion $p })' instead of $($p.version)" }
     } catch { $wrong += "$($p.name): $($_.Exception.Message)"; Say "   ! $($p.name): $($_.Exception.Message)" 'Yellow' }
     Remove-Item -LiteralPath $r.file -Force -ErrorAction SilentlyContinue
   }
