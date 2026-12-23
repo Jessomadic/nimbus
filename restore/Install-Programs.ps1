@@ -20,9 +20,11 @@ function Get-ProgramVersion($p) {
   $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try { $ask = @($p.ask); return ((& $exe @ask 2>&1 | Select-Object -First 1) | Out-String).Trim() } catch { return '' } finally { $ErrorActionPreference = $old }
 }
+function Get-RuntimeVersion { return "$((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue).Version)".TrimStart('v') }
 function Test-ProgramThere($p) {
   # A part of Windows that Python packages need. A newer one fits as well (learn.microsoft.com: latest-supported-vc-redist).
-  if ($p.kind -eq 'runtime') { $have = "$((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue).Version)".TrimStart('v'); return [bool]($have -and ([version]$have -ge [version]$p.version)) }
+  # Microsoft offers only its current one, and the last part of the number can be a little lower than on the old PC.
+  if ($p.kind -eq 'runtime') { $have = Get-RuntimeVersion; $want = [version]$p.version; return [bool]($have -and ([version]$have -ge [version]"$($want.Major).$($want.Minor)")) }
   return (Get-ProgramVersion $p) -match ('(^|[^\d.])' + [regex]::Escape($p.version) + '($|[^\d])')
 }
 function Get-Sum([string]$file) { return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower() }
@@ -74,7 +76,7 @@ function Install-Programs($list) {
     $p = $r.program
     try {
       Say "   Installing $($p.name) $($p.version)"; Install-Download $p $r.file
-      if (-not (Test-ProgramThere $p)) { throw "after the installation it reports '$(if ($p.exe) { Get-ProgramVersion $p })' instead of $($p.version)" }
+      if ($p.kind -eq 'runtime') { if (-not (Get-RuntimeVersion)) { throw 'it is not there after its installation' } } elseif (-not (Test-ProgramThere $p)) { throw "after the installation it reports '$(Get-ProgramVersion $p)' instead of $($p.version)" }
     } catch { $wrong += "$($p.name): $($_.Exception.Message)"; Say "   ! $($p.name): $($_.Exception.Message)" 'Yellow' }
     Remove-Item -LiteralPath $r.file -Force -ErrorAction SilentlyContinue
   }
