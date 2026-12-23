@@ -85,6 +85,10 @@ export const defaults = {
   toolDevelopment: { maxAutomaticContinuations: 3, maxAutomaticRepairs: 2 },
   context: { automaticCompression: true, maxHistoryChars: 240000, maxToolChars: 12000 },
   browser: { enabled: true, headless: true, channel: '', maxGroups: 12, maxTabsPerGroup: 8 },
+  // Backups. keep: good backups that stay, per day, week and month. lumosFolder: the Lumos project folder.
+  // extraFolders: more folders to save, [{name, path}]. leftOut: paths never saved. optional: paths of other
+  // projects; when one of them cannot be saved, the backup only mentions it.
+  backup: { keep: { daily: 14, weekly: 8, monthly: 12 }, lumosFolder: '', extraFolders: [], leftOut: [], optional: [] },
   mcpServers: {},
   mcpScopeGroups: {},
 };
@@ -134,6 +138,11 @@ export function validateConfig(c) {
   if(!['luna','terra','sol','astra'].includes(c.routing.cloudFallbackTier))throw new Error('Invalid cloud fallback tier');
   if(c.routing.cloudBotIds!==null&&(!Array.isArray(c.routing.cloudBotIds)||c.routing.cloudBotIds.some(id=>!Number.isSafeInteger(id)||id<1)))throw new Error('routing.cloudBotIds must be null or a list of agent ids');
   if(typeof c.claude?.enabled!=='boolean')throw new Error('Claude enabled must be a boolean');
+  {const b=c.backup,full=p=>typeof p==='string'&&path.isAbsolute(p);
+    for(const k of ['daily','weekly','monthly'])if(!Number.isSafeInteger(b?.keep?.[k])||b.keep[k]<1||b.keep[k]>366)throw new Error(`backup.keep.${k} must be a whole number from 1 to 366`);
+    if(b.lumosFolder!==''&&!full(b.lumosFolder))throw new Error('backup.lumosFolder must be empty or a full path');
+    for(const k of ['leftOut','optional'])if(!Array.isArray(b[k])||!b[k].every(full))throw new Error(`backup.${k} must list full paths`);
+    if(!Array.isArray(b.extraFolders)||b.extraFolders.some(f=>!/^[\w-]{1,40}$/.test(f?.name||'')||!full(f.path)))throw new Error('backup.extraFolders must list folders with a name and a full path');}
   if(!Number.isInteger(c.claude.maxConcurrent)||c.claude.maxConcurrent<1||c.claude.maxConcurrent>16)throw new Error('Invalid Claude concurrency');
   const claudeTiers=['claude-haiku','claude-sonnet','claude-opus','claude-fable'];
   if(!Object.keys(c.claude.models||{}).every(k=>claudeTiers.includes(k))||!Array.isArray(c.claude.disabledTiers)||c.claude.disabledTiers.some(t=>!claudeTiers.includes(t)))throw new Error('Unknown Claude model tier');

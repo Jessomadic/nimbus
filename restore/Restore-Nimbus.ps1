@@ -1,0 +1,181 @@
+# Restores Nimbus one to one on a new PC. Uses only what Windows has, restic.exe beside this file, the backup and the recovery key.
+param(
+  [string]$Backup,                              # name of a backup; without it the newest good one
+  [string]$KeyFile,                             # file with the recovery key; without it the key is asked for
+  [switch]$OldPcIsOff,                          # answers the question about the old PC
+  [string]$DriveFolder = 'C:\NimbusDrives',     # holds drives that this PC does not have
+  [string]$Store,                               # folder that holds "repo"; without it the folder above this one
+  [switch]$NoStart                              # restore and check, but start nothing
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if (-not $Store) { $Store = Split-Path -Parent $PSScriptRoot }
+$log = Join-Path $env:SystemDrive 'Nimbus-Restore.log'
+function Say([string]$text, [string]$color = 'Gray') { Write-Host $text -ForegroundColor $color; try { Add-Content -LiteralPath $log -Encoding UTF8 -Value ('{0:HH:mm:ss} {1}' -f (Get-Date), $text) } catch { } }
+function Step([string]$text) { Say ''; Say ('== ' + $text) 'Cyan' }
+
+# --- Administrator rights: programs, services and tasks need them. The kit is copied first, because an elevated window may not see a network folder yet.
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  $kit = Join-Path $env:TEMP 'nimbus-restore-kit'; if (Test-Path -LiteralPath $kit) { Remove-Item -LiteralPath $kit -Recurse -Force }
+  Copy-Item -LiteralPath $PSScriptRoot -Destination $kit -Recurse
+  $list = @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File',('"' + (Join-Path $kit 'Restore-Nimbus.ps1') + '"'),'-Store',('"' + $Store + '"'),'-DriveFolder',('"' + $DriveFolder + '"'))
+  if ($Backup) { $list += @('-Backup',$Backup) }; if ($KeyFile) { $list += @('-KeyFile',('"' + $KeyFile + '"')) }; if ($OldPcIsOff) { $list += '-OldPcIsOff' }; if ($NoStart) { $list += '-NoStart' }
+  Start-Process powershell.exe -Verb RunAs -ArgumentList $list | Out-Null; exit 0
+}
+$problems = New-Object Collections.Generic.List[string]
+function Attempt([string]$what, [scriptblock]$work) { try { & $work } catch { $problems.Add("${what}: $($_.Exception.Message)"); Say "   ! ${what}: $($_.Exception.Message)" 'Yellow' } }
+
+try {
+  Say 'Nimbus restore' 'White'
+  $repo = Join-Path $Store 'repo'
+  if (-not (Test-Path -LiteralPath $repo) -and $Store -match '^(\\\\[^\\]+\\[^\\]+)') {
+    $share = $Matches[1]; $login = Get-Credential -Message "User name and password for $share"
+    # Saved for this user, because Nimbus needs the same folder every night.
+    New-SmbMapping -RemotePath $share -UserName $login.UserName -Password $login.GetNetworkCredential().Password -Persistent $true -SaveCredentials | Out-Null
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $repo 'config'))) { throw "No backup was found in $Store" }
+
+  # --- The recovery key. It is only kept in this window's memory.
+  if ($KeyFile) { $key = (Get-Content -LiteralPath $KeyFile -Raw).Trim() }
+  else { $secret = Read-Host 'Recovery key' -AsSecureString; $key = (New-Object Net.NetworkCredential('', $secret)).Password.Trim() }
+  $size = 0; try { $size = [Convert]::FromBase64String($key).Length } catch { }
+  if ($size -ne 32) { throw 'This is not a Nimbus recovery key.' }
+  $restic = Join-Path $PSScriptRoot 'restic.exe'
+  $env:RESTIC_PASSWORD = $key; $env:RESTIC_REPOSITORY = $repo; $env:RESTIC_CACHE_DIR = Join-Path $env:TEMP 'nimbus-restore-cache'; $env:RESTIC_PROGRESS_FPS = '0.2'
+  $utf8 = New-Object Text.UTF8Encoding $false; [Console]::OutputEncoding = $utf8
+  function Read-Restic([string[]]$list) { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $out = & $restic @list 2>$null; $code = $LASTEXITCODE; $ErrorActionPreference = $old
+    if ($code -eq 12) { throw 'The recovery key does not fit this backup.' }; if ($code -ne 0) { throw "The backup could not be read (restic code $code)." }; return ($out -join "`n") }
+
+  Step 'Choosing the backup'
+  $all = (Read-Restic @('snapshots','--json','--no-lock')) | ConvertFrom-Json
+  $runs = @{}
+  foreach ($s in $all) { $run = @($s.tags | Where-Object { $_ -like 'run-*' })[0]; if (-not $run) { continue }; $run = $run.Substring(4); if (-not $runs[$run]) { $runs[$run] = @{ state = 'unfinished' } }
+    foreach ($p in 'files','databases','sign-ins','info','result') { if ($s.tags -contains $p) { $runs[$run][$p] = $s.id; if ($p -eq 'files') { $runs[$run].bytes = $s.summary.total_bytes_processed }; if ($p -eq 'result') { $runs[$run].state = $(if ($s.tags -contains 'good') { 'good' } else { 'incomplete' }) } } } }
+  $usable = $runs.Keys | Where-Object { $r = $runs[$_]; $r.files -and $r.databases -and $r.info -and $r.'sign-ins' -and $r.state -ne 'unfinished' } | Sort-Object -Descending
+  if (-not $Backup) { $Backup = @($usable | Where-Object { $runs[$_].state -eq 'good' })[0]; if (-not $Backup) { $Backup = @($usable)[0] } }
+  if (-not $Backup -or $usable -notcontains $Backup) { throw 'There is no usable backup with this name.' }
+  $run = $runs[$Backup]; $info = (Read-Restic @('dump','--no-lock',$run.info,'/info.json')) | ConvertFrom-Json
+  if ($info.version -ne 1) { throw 'This backup has an unknown format.' }
+  Say "   Backup $Backup ($($run.state)), $([math]::Round($run.bytes / 1GB)) GB, made on $($info.computer)"
+  if ($info.computer -eq $env:COMPUTERNAME -and (Test-Path -LiteralPath (Join-Path $info.setup.nimbus 'data\nimbus.db'))) { throw 'Nimbus is already on this PC. Use Restore in its own Backup page.' }
+  if (-not $OldPcIsOff) { Say ''; Say "Two copies of Nimbus would both answer your messages and disturb each other's sign-ins." 'Yellow'
+    if ((Read-Host "Type YES when $($info.computer) is switched off") -cne 'YES') { throw 'Stopped. Nothing was changed.' } }
+
+  Step 'Preparing drives and folders'
+  foreach ($letter in ($info.paths | ForEach-Object { $_.Substring(0,1).ToUpper() } | Sort-Object -Unique)) {
+    if (Test-Path -LiteralPath "${letter}:\") { continue }
+    $place = Join-Path $DriveFolder $letter; New-Item -ItemType Directory -Force -Path $place | Out-Null
+    # Only this user, administrators and Windows itself may open it: it will hold sign-ins.
+    & icacls.exe $DriveFolder /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($me.User.Value):(OI)(CI)F" /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "The rights of $DriveFolder could not be set." }
+    # A mapping for the whole computer, so that services see the drive too. It is there again after every start.
+    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\DOS Devices' -Name "${letter}:" -Value "\??\$place" -PropertyType String -Force | Out-Null
+    # Made by the SYSTEM account now, because only then do services and normal programs see the drive before the next start.
+    $job = "NimbusRestoreDrive$letter"
+    Register-ScheduledTask -TaskName $job -User 'SYSTEM' -RunLevel Highest -Force -Action (New-ScheduledTaskAction -Execute 'subst.exe' -Argument "${letter}: `"$place`"") | Out-Null
+    try { Start-ScheduledTask -TaskName $job; for ($i = 0; $i -lt 40 -and -not (Test-Path -LiteralPath "${letter}:\"); $i++) { Start-Sleep -Milliseconds 500 } } finally { Unregister-ScheduledTask -TaskName $job -Confirm:$false }
+    if (-not (Test-Path -LiteralPath "${letter}:\")) { throw "Drive ${letter}: could not be made." }
+    Say "   Drive ${letter}: is kept in $place"
+  }
+  $disks = $info.paths | ForEach-Object { $l = $_.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath (Join-Path $DriveFolder $l)) { $DriveFolder.Substring(0,1).ToUpper() } else { $l } } | Sort-Object -Unique
+  $free = ($disks | ForEach-Object { (New-Object IO.DriveInfo $_).AvailableFreeSpace } | Measure-Object -Sum).Sum
+  if ($free -lt $run.bytes + 5GB) { throw "Not enough free space: $([math]::Round($run.bytes / 1GB)) GB are needed." }
+  if ($info.setup.home -ne $env:USERPROFILE -and -not (Test-Path -LiteralPath $info.setup.home)) {
+    New-Item -ItemType Junction -Path $info.setup.home -Target $env:USERPROFILE | Out-Null; Say "   $($info.setup.home) leads to $env:USERPROFILE" }
+
+  # Before anything else: programs started from now on can then handle very long paths.
+  if ($info.windows.longPaths) { Attempt 'Long file paths' { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord } }
+
+  Step 'Restoring files (this is the long part)'
+  # The real place of a path: restic would replace a link that it is told to restore into.
+  function Get-Place([string]$p) { $h = $info.setup.home; if ($h -ne $env:USERPROFILE -and ($p -eq $h -or $p.StartsWith($h + '\', [StringComparison]::OrdinalIgnoreCase))) { return $env:USERPROFILE + $p.Substring($h.Length) }; return $p }
+  function ConvertTo-StorePath([string]$p) { return '/' + $p.Substring(0,1).ToUpper() + '/' + $p.Substring(3).Replace('\','/') }
+  $n = 0
+  foreach ($p in $info.paths) { $n++; Say "   $n of $($info.paths.Count): $p"
+    if ($info.singleFiles -contains $p) { $from = ConvertTo-StorePath (Split-Path -Parent $p); $target = Get-Place (Split-Path -Parent $p); $more = @('--include',('/' + (Split-Path -Leaf $p))) } else { $from = ConvertTo-StorePath $p; $target = Get-Place $p; $more = @() }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & $restic restore --no-lock "$($run.files):$from" --target $target --exclude-xattr '*' @more 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\[') { Write-Host "`r      $l   " -NoNewline } elseif ($l -match 'error|fatal|ignoring') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $l } }
+    $code = $LASTEXITCODE; $ErrorActionPreference = $old; Write-Host ''
+    if ($code -ne 0) { $problems.Add("Some files in $p could not be restored (see $log)"); Say "      restic code $code" 'Yellow' }
+  }
+
+  Step 'Rights, databases, links and sign-ins'
+  # The old PC's accounts mean nothing here: files take the rights of the folder they are in.
+  function Reset-Rights([string]$p, [bool]$folder) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $list = @($p); $other = ''
+    # A list on purpose: a single text would be handed over letter by letter.
+    [string[]]$more = @('/reset','/C','/Q'); if ($folder) { $more += '/T' }
+    try {
+      # Folders that only the old accounts could open are taken over first; each round goes one level deeper.
+      for ($round = 0; $round -lt 12 -and $list.Count; $round++) {
+        $closed = @{}
+        foreach ($x in $list) {
+          if ($round) { & takeown.exe /F $x /A 2>&1 | Out-Null; & icacls.exe $x /reset /C /Q 2>&1 | Out-Null }
+          & icacls.exe $x @more 2>&1 | ForEach-Object { if ("$_" -match '^([A-Za-z]:\\.+?)(\\\*)?: [^:\\]+$') { $closed[$Matches[1]] = $true } elseif ("$_" -notmatch '\d+.*\d+' -and "$_".Trim()) { $other = "$_" } }
+        }
+        $list = @($closed.Keys)
+      }
+      if ($list.Count) { $problems.Add("The rights of $($list.Count) files or folders could not be set, for example $($list[0])") }
+      if ($other) { $problems.Add("Setting the rights of ${p}: $other") }
+    } finally { $ErrorActionPreference = $old }
+  }
+  # Windows does not take over folders through a substitute drive, so the rights are set at the real place.
+  function Get-RealPlace([string]$p) { $q = Get-Place $p; $own = Join-Path $DriveFolder $q.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath $own) { return Join-Path $own $q.Substring(3) }; return $q }
+  # Restored with administrator rights, everything belongs to the administrators. Nimbus locks its folder to the owner of it,
+  # and runs without those rights: so the folders must belong to this user.
+  foreach ($p in $info.paths) { $q = Get-RealPlace $p; if ($p -notlike "$env:ProgramFiles*" -and $p -notlike "${env:ProgramFiles(x86)}*" -and $p -notlike "$env:ProgramData*") { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & icacls.exe $q /setowner "*$($me.User.Value)" /C /Q 2>&1 | Out-Null; $ErrorActionPreference = $old }; Reset-Rights $q ($info.singleFiles -notcontains $p) }
+  $node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
+  $env:NIMBUS_RESTORE = (@{ backup = $Backup; repo = $repo; restic = $restic } | ConvertTo-Json -Compress)
+  $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $done = ($key | & $node --no-warnings (Join-Path $PSScriptRoot 'finish.mjs') 2>> "$log.errors.txt") -join "`n"; $ErrorActionPreference = $old
+  try { $done = $done | ConvertFrom-Json } catch { throw "Databases and sign-ins could not be restored. See $log" }
+  if (-not $done.ok) { throw $done.error }
+  Say "   $($done.databases) databases, $($done.links) links, $($done.signIns) sign-ins"; foreach ($x in $done.notes) { Say "   $x" 'Yellow' }
+
+  Step 'Windows settings'
+  foreach ($scope in 'Machine','User') { $saved = $(if ($scope -eq 'User') { $info.windows.userPath } else { $info.windows.machinePath }); $now = [Environment]::GetEnvironmentVariable('Path',$scope); $have = @($now -split ';' | ForEach-Object { $_.TrimEnd('\') })
+    $add = @($saved -split ';' | Where-Object { $_ -and $have -notcontains $_.TrimEnd('\') -and (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($_))) })
+    if ($add) { [Environment]::SetEnvironmentVariable('Path', ((@($now.TrimEnd(';')) + $add) -join ';'), $scope) } }
+  $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+  # A new Windows runs no PowerShell scripts, and Nimbus is started by one. The old PC's own setting comes back.
+  foreach ($scope in @(@('machine','LocalMachine'), @('user','CurrentUser'))) { $want = $info.windows.scripts.($scope[0]); if ($want -and $want -ne 'Undefined' -and "$(Get-ExecutionPolicy -Scope $scope[1])" -ne $want) { Attempt 'Permission to run scripts' { try { Set-ExecutionPolicy -Scope $scope[1] -ExecutionPolicy $want -Force } catch { if ("$(Get-ExecutionPolicy -Scope $scope[1])" -ne $want) { throw } } } } }
+  foreach ($r in $info.windows.startup) { Attempt "Start at sign-in $($r.name)" { $k = "$($r.hive):\Software\Microsoft\Windows\CurrentVersion\Run"; if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }; Set-ItemProperty $k -Name $r.name -Value $r.command } }
+  foreach ($r in $info.windows.firewall) { Attempt "Firewall rule $($r.name)" { if ($r.enabled -and -not (Get-NetFirewallRule -DisplayName $r.name -ErrorAction SilentlyContinue | Where-Object { "$($_.Direction)" -eq $r.direction })) {
+    $a = @{ DisplayName = $r.name; Direction = $r.direction; Action = $r.action; Profile = ($r.profile -split ',\s*') }; if ($r.protocol -and $r.protocol -ne 'Any') { $a.Protocol = $r.protocol; if ($r.ports -and "$($r.ports)" -ne 'Any') { $a.LocalPort = @($r.ports) } }
+    if ($r.program -and $r.program -ne 'Any') { $a.Program = $r.program }; if ($r.remote -and "$($r.remote)" -ne 'Any') { $a.RemoteAddress = @($r.remote) }; New-NetFirewallRule @a | Out-Null } } }
+  foreach ($s in $info.windows.services) { Attempt "Service $($s.name)" { if (-not (Get-Service -Name $s.name -ErrorAction SilentlyContinue)) {
+    if ($s.account -notmatch 'LocalSystem|LocalService|NetworkService') { throw "it runs as $($s.account) and must be set up by hand" }
+    New-Service -Name $s.name -DisplayName $s.display -BinaryPathName $s.command -StartupType $(if ($s.start -eq 'Auto') { 'Automatic' } elseif ($s.start -eq 'Disabled') { 'Disabled' } else { 'Manual' }) | Out-Null } } }
+  foreach ($t in $info.windows.tasks) { Attempt "Task $($t.name)" {
+    $xml = [regex]::Replace($t.xml, '<UserId>(?!S-1-5-(18|19|20)<)[^<]*</UserId>', "<UserId>$($me.User.Value)</UserId>"); $xml = [regex]::Replace($xml, '<Author>[^<]*</Author>', "<Author>$([Security.SecurityElement]::Escape($me.Name))</Author>")
+    Register-ScheduledTask -TaskName $t.name -Xml $xml -Force | Out-Null; if (-not $t.enabled -or $NoStart) { Disable-ScheduledTask -TaskName $t.name | Out-Null } } }
+
+  # Services of other projects (listed as optional in the backup) may need something that is not in it.
+  function Test-Extra($s) { foreach ($o in @($info.optional)) { if ($o -and "$($s.command)" -like "*$o*") { return $true } }; return $false }
+  if (-not $NoStart) {
+    Step 'Starting'
+    foreach ($s in $info.windows.services) { if ($s.start -eq 'Auto' -and (Test-Extra $s)) { try { Start-Service -Name $s.name -WarningAction SilentlyContinue } catch { Say "   $($s.name) does not run here yet; it belongs to another project" } } elseif ($s.start -eq 'Auto') { Attempt "Service $($s.name)" { Start-Service -Name $s.name -WarningAction SilentlyContinue } } }
+    foreach ($t in ($info.windows.tasks | Sort-Object { $_.name -ne 'Nimbus' })) { if ($t.enabled) { Attempt "Task $($t.name)" { Start-ScheduledTask -TaskName $t.name } } }
+    $port = 8787; $envFile = Join-Path $info.setup.nimbus '.env'; if ((Test-Path -LiteralPath $envFile) -and ((Get-Content -LiteralPath $envFile -Raw) -match '(?m)^PORT=(\d+)')) { $port = $Matches[1] }
+    $up = $false; for ($i = 0; $i -lt 180 -and -not $up; $i++) { try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 5; $up = [bool]$health.ok } catch { Start-Sleep 2 } }
+    if ($up) { Say '   Nimbus is running' 'Green' } else { $problems.Add('Nimbus did not answer after its start') }
+  }
+
+  Step 'Check of every part'
+  $rows = @(); function Test-Part([string]$name, [scriptblock]$work) { $ok = $false; $text = ''; try { $text = "$(& $work)".Trim(); $ok = $true } catch { $text = $_.Exception.Message }; $script:rows += [pscustomobject]@{ Part = $name; OK = $ok; Result = $text }; Say ("   {0} {1}: {2}" -f $(if ($ok) { 'OK ' } else { 'NO ' }), $name, $text) $(if ($ok) { 'Green' } else { 'Yellow' }); if (-not $ok) { $problems.Add("${name}: $text") } }
+  function Get-Version([string]$exe, [string[]]$list = @('--version')) { if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { throw 'not found' }; $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $o = & $exe @list 2>&1; $c = $LASTEXITCODE; $ErrorActionPreference = $old; if ($c -ne 0) { throw "code ${c}: $($o | Select-Object -First 1)" }; return ($o | Select-Object -First 1) }
+  $h = $info.setup.home
+  Test-Part 'Node' { Get-Version $node }; Test-Part 'Python' { Get-Version "$h\AppData\Local\Programs\Python\Python312\python.exe" }; Test-Part 'Git' { Get-Version 'C:\Program Files\Git\cmd\git.exe' }; Test-Part 'GitHub CLI' { Get-Version 'C:\Program Files\GitHub CLI\gh.exe' }
+  Test-Part 'FFmpeg' { Get-Version 'C:\FFMPEG\bin\ffmpeg.exe' @('-version') }; Test-Part 'ChatGPT program' { Get-Version "$h\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe" }; Test-Part 'Claude program' { Get-Version "$h\.local\bin\claude.exe" }
+  Test-Part 'Lumos Python' { Get-Version "$h\Documents\HermesPilot\integrations\.venv\Scripts\python.exe" }
+  Test-Part 'Rights of the Nimbus folder' { $a = Get-Acl -LiteralPath $info.setup.nimbus; if (-not ($a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $me.User.Value -and "$($_.FileSystemRights)" -match 'FullControl' })) { throw 'this user may not open it' }; 'open for this user' }
+  Test-Part 'Nimbus database' { "$($done.agents) agents, $($done.messages) messages, $($done.check)" }
+  foreach ($s in $info.windows.services) { Test-Part "Service $($s.name)" { $x = Get-Service -Name $s.name; if ((Test-Extra $s) -and $x.Status -ne 'Running') { return 'other project, not running here yet' }; if (-not $NoStart -and $s.start -eq 'Auto' -and $x.Status -ne 'Running') { throw "$($x.Status)" }; $x.Status } }
+  foreach ($t in $info.windows.tasks) { Test-Part "Task $($t.name)" { (Get-ScheduledTask -TaskName $t.name).State } }
+  if (-not $NoStart) { Test-Part 'Nimbus' { if (-not $up) { throw 'does not answer' }; "answers on port $port" }; Test-Part 'Lumos' { if (-not $health.lumosConnected) { throw 'not connected yet' }; 'connected' } }
+  Say ''
+  if ($problems.Count) { Say "Finished, with $($problems.Count) points to look at:" 'Yellow'; $problems | Select-Object -Unique | ForEach-Object { Say "   - $_" 'Yellow' } } else { Say 'Finished. Everything was restored.' 'Green' }
+  Say "Details: $log"; exit 0
+} catch { Say ''; Say "Stopped: $($_.Exception.Message)" 'Red'; Say "Details: $log"; exit 1 }
+finally { $env:RESTIC_PASSWORD = $null; $key = $null }

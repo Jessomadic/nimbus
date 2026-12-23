@@ -710,3 +710,8 @@ select option { background: var(--panel); color: var(--text); }
 .server-connection { flex: none; }
 .server-connection summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
 .modal .server-connection > * + * { margin-top: 12px; }
+.btn[data-backup] { flex: none; align-self: flex-start; }
+.backup-list { flex: none; max-height: 320px; overflow: auto; margin: 10px 0; }
+.backup-list .two { display: flex; gap: 8px; }
+.backup-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+.backup-row p { flex-basis: 100%; margin: 0; }

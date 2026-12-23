@@ -164,16 +164,20 @@ node --env-file-if-exists=.env bin/nimbus.mjs GET /api/runs/1/events
 node --env-file-if-exists=.env bin/backup.mjs
 ```
 
-This creates an encrypted `.nbak` archive (AES-256-GCM) of the database, agent files, configuration and portable credentials in `data/backups/`, keeping the last fourteen. You can set an extra copy destination in settings.
+This saves everything needed to run Nimbus on another PC: the whole Nimbus folder, the Lumos folder, the programs and sign-ins they use, and the Windows tasks, services, firewall rules and search path. [restic](https://restic.net) stores it encrypted in the backup folder chosen in Server settings, for example a network share, and saves only what changed. Put `restic.exe` in `data/tools/restic/`.
 
-Before moving machines, export the recovery key to a private place, separate from the backup:
+Nimbus does this every night at 03:15 and catches up after a missed night. It checks every backup, tries a restore, and keeps good backups for 14 days, 8 weeks and 12 months (`backup.keep` in `nimbus.config.json`). A backup counts as good only when nothing is missing; otherwise the result names what is missing.
+
+Keep the recovery key in a private place, away from this PC and the backup folder. Nothing can be restored without it:
 
 ```powershell
 node --env-file-if-exists=.env bin/backup.mjs --export-key D:\Private\nimbus-recovery-key.txt
-node bin/backup.mjs --restore D:\Backups\nimbus.nbak D:\Nimbus-Restore D:\Private\nimbus-recovery-key.txt
 ```
 
-Restoring needs an empty folder. Sign in to Codex and Claude again on the new PC. See [Windows migration](docs/WINDOWS-MIGRATION.md).
+- **On this PC:** choose a backup in Server settings and select **Restore**. Nimbus saves its current state, goes back to the backup and restarts. This covers the Nimbus folder.
+- **On a new PC:** open the `restore` folder inside the backup folder and run `Restore-Nimbus.cmd`. It needs the recovery key and administrator rights, and installs nothing else first.
+
+`bin/backup.mjs` also has `--list`, `--check` (reads every stored part back), `--delete` and `--restore`. Old `.nbak` files open with `--restore-old <file> <empty folder> <key file>`.
 
 ## Development
 
@@ -217,7 +221,6 @@ Changes go in on feature branches through pull requests, one area per pull reque
 | Security model | [SECURITY.md](docs/SECURITY.md) |
 | Remote access | [REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md) |
 | iPhone web app | [IOS-PWA.md](docs/IOS-PWA.md) |
-| Moving to another Windows machine | [WINDOWS-MIGRATION.md](docs/WINDOWS-MIGRATION.md) |
 | Test and live-verification records | [VERIFICATION.md](docs/VERIFICATION.md) |
 | Desktop app | [desktop/README.md](desktop/README.md) |
 

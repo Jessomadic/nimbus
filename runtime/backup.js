@@ -1,14 +1,12 @@
+// The recovery key, and reading backups of the former .nbak kind. New backups: backup-job.mjs.
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createDecipheriv, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { ZipArchive } from 'archiver';
 import yauzl from 'yauzl';
 import { DatabaseSync } from 'node:sqlite';
-import { protect, unprotect, localToken } from './credentials.js';
-import { config, CONFIG_FILE } from './config.js';
+import { protect, unprotect } from './credentials.js';
 
 const MAGIC=Buffer.from('NIMBUS02');
 export async function recoveryKey(dataDir) {
@@ -20,58 +18,6 @@ function disposeStage(stage) {
   const resolved=path.resolve(stage),parent=path.resolve(os.tmpdir());
   if(path.dirname(resolved)!==parent||!path.basename(resolved).startsWith('nimbus-backup-'))throw new Error('Unexpected backup staging path');
   fs.rmSync(resolved,{recursive:true,force:true});
-}
-function walk(root,visit,relative='') {
-  for(const item of fs.readdirSync(path.join(root,relative),{withFileTypes:true})) {
-    const rel=path.join(relative,item.name),abs=path.join(root,rel);
-    if(item.isSymbolicLink())continue;
-    if(item.isDirectory()) {if(item.name!=='backups')walk(root,visit,rel);}
-    else if(item.isFile())visit(abs,rel);
-  }
-}
-export async function createBackup({dataDir,outputDir=path.join(dataDir,'backups'),key,extraCopy='',includeCredentials=true}) {
-  fs.mkdirSync(outputDir,{recursive:true});
-  key=key||await recoveryKey(dataDir);
-  const stage=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-backup-'));
-  const stamp=new Date().toISOString().replace(/[:.]/g,'-');
-  const file=path.join(outputDir,`nimbus-${stamp}.nbak`),part=file+'.part';
-  try {
-    const source=new DatabaseSync(path.join(dataDir,'nimbus.db'));
-    source.exec('PRAGMA busy_timeout=5000');
-    source.exec(`VACUUM INTO '${path.join(stage,'nimbus.db').replaceAll("'","''")}'`);source.close();
-    const archive=new ZipArchive({zlib:{level:6}});
-    const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
-    fs.writeFileSync(part,Buffer.concat([MAGIC,iv]),{mode:0o600});
-    const stream=fs.createWriteStream(part,{flags:'a'});
-    const written=pipeline(archive,cipher,stream);
-    // Observe pipeline errors before asynchronous credential packaging completes.
-    written.catch(()=>{});
-    walk(dataDir,(abs,rel)=>{
-      if(/^(nimbus\.db(?:-wal|-shm)?|admin\.token|auth-key\.dpapi|recovery-key\.dpapi)$/.test(rel)||rel.endsWith('state.dpapi')||rel.startsWith('credentials'+path.sep))return;
-      archive.file(abs,{name:'data/'+rel.split(path.sep).join('/')});
-    });
-    archive.file(path.join(stage,'nimbus.db'),{name:'data/nimbus.db'});
-    if(fs.existsSync(CONFIG_FILE))archive.file(CONFIG_FILE,{name:'nimbus.config.json'});
-    const portable={connectors:{},browser:{},localToken:null};
-    if(includeCredentials) {
-      const snapshot=new DatabaseSync(path.join(stage,'nimbus.db'),{readOnly:true});
-      for(const row of snapshot.prepare('SELECT id,secrets FROM plugins').all())portable.connectors[row.id]=await unprotect(row.secrets);
-      snapshot.close();
-      const browserRoot=path.join(dataDir,'browser');
-      if(fs.existsSync(browserRoot))walk(browserRoot,(abs,rel)=>{if(path.basename(rel)==='state.dpapi')portable.browser[rel]=fs.readFileSync(abs,'utf8');});
-      for(const rel of Object.keys(portable.browser))portable.browser[rel]=await unprotect(portable.browser[rel]);
-      try{portable.localToken=await localToken(config().local);}catch{}
-    }
-    archive.append(JSON.stringify(portable),{name:'portable-credentials.json'});
-    archive.append(JSON.stringify({format:2,createdAt:new Date().toISOString(),nativeCodexAuthIncluded:false}),{name:'manifest.json'});
-    await archive.finalize();await written;
-    fs.appendFileSync(part,cipher.getAuthTag());fs.renameSync(part,file);
-    let copied=null;
-    if(extraCopy){const target=path.resolve(extraCopy);fs.mkdirSync(target,{recursive:true});copied=path.join(target,path.basename(file));await fsp.copyFile(file,copied);}
-    const all=fs.readdirSync(outputDir).filter(n=>/^nimbus-.*\.nbak$/.test(n)).sort().reverse();
-    for(const old of all.slice(14))fs.rmSync(path.join(outputDir,old));
-    return{ok:true,file,size:fs.statSync(file).size,remote:copied,at:Date.now()};
-  } finally {if(fs.existsSync(part))fs.rmSync(part);disposeStage(stage);}
 }
 async function extract(zipFile,destination) {
   const zip=await new Promise((resolve,reject)=>yauzl.open(zipFile,{lazyEntries:true},(e,z)=>e?reject(e):resolve(z)));

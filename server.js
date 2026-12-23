@@ -1,4 +1,6 @@
 import http from 'node:http';
+import {superviseBackup,startRestore,takeRestoreResult} from './runtime/backup-supervisor.mjs';
+import {backupDue} from './runtime/backup-job.mjs';
 import {chatMessageView} from './runtime/chat-activity.js';
 import {schedulerHost} from './scheduler-host.mjs';
 import {createPrivateSchedulerPort} from './runner.js';
@@ -824,25 +826,68 @@ route('POST', '/api/speak', async (req, res) => {
 });
 
 // ---------- backups (bin/backup.mjs) ----------
-// Nightly at 03:15 local time, plus "Back up now" in Server settings. The last result is kept in settings.
-let backupRunning = false;
-function runBackup() {
-  if (backupRunning) return Promise.resolve(JSON.parse(getSetting('backup_last') || '{}'));
-  backupRunning = true;
-  return new Promise((resolve) => execFile(process.execPath, ['--no-warnings', path.join(HERE, 'bin/backup.mjs')], { timeout: 30 * 60_000, windowsHide:true }, (err, out) => {
-    backupRunning = false;
-    let r; try { r = JSON.parse(String(out).trim().split('\n').pop()); } catch { r = { ok: false, error: err?.message || 'backup failed', at: Date.now() }; }
-    setSetting('backup_last', JSON.stringify(r));
-    if (!r.ok) addMessage('bot:3', 'system', 'note', `⚠ Nightly backup failed: ${r.error}`);
-    resolve(r);
-  }));
+// Every night at 03:15 local time, or as soon as possible after a missed night, and on request. A backup is
+// ended only when it stands still, never for taking long. One job at a time: backup, delete or restore.
+let backupJob = null;
+const saved = (key) => JSON.parse(getSetting(key) || 'null');
+const backupStatus = () => ({ last: saved('backup_last'), lastSuccessAt: Number(getSetting('backup_last_ok') || 0) || null, list: saved('backup_list') || [],
+  running: !!backupJob, job: backupJob?.kind || null, progress: backupJob?.progress() || null });
+const backupLead = () => 'bot:' + (q("SELECT orchestrator_bot_id AS id FROM agent_projects WHERE name='Backups' AND archived_at IS NULL").get()?.id || 3);
+const backupProblem = (r) => redact(String(r.error || (r.problems || []).join('. ') || 'unknown'));
+function backupCommand(kind, args) {
+  let progress = { phase: 'start' };
+  const job = backupJob = { kind, progress: () => progress };
+  job.done = superviseBackup({ command: process.execPath, args: ['--no-warnings', path.join(HERE, 'bin/backup.mjs'), ...args], onProgress: (p) => { progress = p; } }).then((r) => {
+    backupJob = null;
+    if (Array.isArray(r.backups)) { setSetting('backup_list', JSON.stringify(r.backups)); delete r.backups; }
+    return r;
+  });
+  return job.done;
 }
+function runBackup(type = 'manual') {
+  setSetting('backup_last_attempt', String(Date.now()));
+  return backupCommand('backup', ['--type', type]).then((r) => {
+    const before = saved('backup_last'), again = before?.ok === false && backupProblem(before) === backupProblem(r);
+    setSetting('backup_last', JSON.stringify(r));
+    if (r.run) setSetting('backup_last_saved', String(r.at));
+    if (r.ok) setSetting('backup_last_ok', String(r.at));
+    // One notice when it starts failing or fails for another reason, and one when it works again.
+    if (!r.ok && !again) addMessage(backupLead(), 'system', 'note', r.run ? `⚠ The backup was saved but is not complete: ${backupProblem(r)}` : `⚠ Backup failed: ${backupProblem(r)}. Nimbus tries again every hour.`);
+    if (r.ok && before?.ok === false) addMessage(backupLead(), 'system', 'note', `Backups work again: ${Number(r.files).toLocaleString('en-US')} files are saved in ${r.target}.`);
+    broadcast('state_changed', {});
+    return r;
+  });
+}
+function reportRestore() {
+  const r = takeRestoreResult(path.join(DATA_DIR, 'restore-result.json'));
+  if (!r) return;
+  addMessage(backupLead(), 'system', 'note', r.ok ? `Nimbus was put back to the backup ${r.run}. The state from before is in the backup ${r.safety}.`
+    : `⚠ Restoring the backup ${r.run} did not work: ${redact(String(r.error))}${r.putBack ? ' The state from before was put back.' : ''}`);
+  broadcast('state_changed', {});
+}
+reportRestore();
 setInterval(() => {
-  const d = new Date();
-  if (d.getHours() === 3 && d.getMinutes() === 15) runBackup();
+  reportRestore(); // the restore program writes its result shortly after this server has started
+  if (!backupJob && backupDue({ now: Date.now(), startedAt: Date.parse(startedAt), lastSuccessAt: Number(getSetting('backup_last_saved') || 0), lastAttemptAt: Number(getSetting('backup_last_attempt') || 0) })) runBackup('nightly');
 }, 60_000).unref();
-route('GET', '/api/backup', (req, res) => json(res, 200, { last: JSON.parse(getSetting('backup_last') || 'null'), running: backupRunning }));
-route('POST', '/api/backup', async (req, res) => json(res, 200, await runBackup()));
+// A restore replaces everything and a deleted backup is gone. With several accounts only the named owner may do that;
+// with a single password whoever knows it is the owner.
+const backupOwner = (req, res) => adminAuth(req) || (OWNER_MODE ? req.user?.username === OWNER_USERNAME : !ACCOUNTS) || (json(res, 403, { error: 'Only the owner may delete or restore backups' }), false);
+const backupBusy = (res) => backupJob ? (json(res, 409, { error: backupJob.kind === 'backup' ? 'A backup is running. Try again when it is finished.' : 'Another backup job is running. Try again when it is finished.' }), true) : false;
+const knownBackup = (input, res) => { const found = (saved('backup_list') || []).find((b) => b.run === input?.run); if (!found) json(res, 404, { error: 'This backup is not in the list' }); return found; };
+route('GET', '/api/backup', (req, res) => json(res, 200, backupStatus()));
+// These answer at once; GET /api/backup shows how far the job is.
+route('POST', '/api/backup', (req, res) => { if (backupBusy(res)) return; runBackup(); json(res, 202, { ok: true, started: true, ...backupStatus() }); });
+route('POST', '/api/backup/list', async (req, res) => { if (backupJob) return json(res, 200, backupStatus()); const r = await backupCommand('list', ['--list']); json(res, r.ok ? 200 : 502, r.ok ? backupStatus() : { error: backupProblem(r) }); });
+route('POST', '/api/backup/delete', async (req, res) => { if (!backupOwner(req, res)) return; const b = knownBackup(await body(req), res); if (!b || backupBusy(res)) return; const r = await backupCommand('delete', ['--delete', b.run]); json(res, r.ok ? 200 : 502, r.ok ? backupStatus() : { error: backupProblem(r) }); });
+route('POST', '/api/backup/restore', async (req, res) => {
+  if (!backupOwner(req, res)) return;
+  const input = await body(req), b = knownBackup(input, res); if (!b || backupBusy(res)) return;
+  if (b.state === 'unfinished') return json(res, 400, { error: 'This backup never finished' });
+  if (b.state !== 'good' && input.incomplete !== true) return json(res, 400, { error: 'This backup is not complete. Confirm that it may be used.' });
+  const job = startRestore({ command: process.execPath, args: ['--no-warnings', path.join(HERE, 'bin/backup.mjs'), '--restore', b.run, ...(b.state === 'good' ? [] : ['--incomplete'])], onExit: () => { backupJob = null; reportRestore(); } });
+  backupJob = { kind: 'restore', progress: job.progress }; json(res, 202, { ok: true, started: true, ...backupStatus() });
+});
 
 // ---------- search, activity log, usage by bot ----------
 route('GET', '/api/search', (req, res, _p, url) => {

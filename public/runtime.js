@@ -153,8 +153,16 @@ export function createRuntimeUI(ctx) {
       <div class="two"><label class="field">Maximum history characters<input id="rt-context-history" type="number" min="24000" max="900000" step="1000" value="${c.context?.maxHistoryChars??240000}"></label><label class="field">Tool result preview characters<input id="rt-context-tool" type="number" min="256" max="32000" value="${c.context?.maxToolChars??12000}"></label></div>
       <p class="muted">The loaded model’s capacity may lower this budget. Full canonical history and action evidence stay in storage. Use <code>/compact</code> in a paused or idle worker chat to archive and compact its context now. User instructions and durable memory are kept.</p>
       <h3>Browser groups</h3><label class="toggle-row"><span>Run worker browsers in the background</span><input id="rt-headless" type="checkbox" ${c.browser.headless?'checked':''}></label><p class="muted">Changing browser mode takes effect after a Nimbus restart. Group cookies and sign-ins are saved for this Windows account.</p>
-      <h3>Backups</h3><label class="field">Additional local or UNC backup folder<input id="rt-backup-target" value="${esc(s.backup_target||'')}" placeholder="Optional"></label><button class="btn" data-backup>Back up now</button><p class="muted" data-backup-status>Encrypted backups include tasks, artifacts, worker memory, and configuration. Keep the recovery key separately for migration.</p>
+      <h3>Backups</h3><label class="field">Backup folder<input id="rt-backup-target" value="${esc(s.backup_target||'')}" placeholder="\\\\server\\share\\folder"></label><button class="btn" data-backup>Back up now</button><p class="muted" data-backup-status>Loading…</p><div class="backup-list" data-backup-list></div><p class="muted">Nimbus saves everything each night: itself, Lumos, the programs and sign-ins they use, and the Windows tasks and services. Backups are encrypted. Keep the recovery key away from this PC; without it nothing can be restored. For a new PC, open the restore folder inside the backup folder.</p>
       <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save changes</button></div>`,{wide:true});
+    const backupLine=el.querySelector('[data-backup-status]'),backupList=el.querySelector('[data-backup-list]');
+    let backups={list:[]},backupAsk=null;
+    const drawBackups=()=>{backupLine.textContent=backupText(backups);el.querySelector('[data-backup]').disabled=!!backups.running;backupList.innerHTML=backupRows(backups.list,{ask:backupAsk,running:backups.running,esc});};
+    const showBackups=async first=>{if(!el.isConnected)return;
+      try{backups=await api('/api/backup');drawBackups();if(first&&!backups.running){backups=await api('/api/backup/list',{method:'POST'});drawBackups();}}
+      catch(error){backupLine.textContent=backups.job==='restore'?'Restoring. Nimbus is off for a moment.':'The backups could not be listed: '+error.message;}
+      if(backups.running)setTimeout(showBackups,3000);};
+    showBackups(true);
     const localSwitch=el.querySelector('#rt-local-enabled'),localStatus=el.querySelector('#rt-local-status'),saveButton=el.querySelector('[data-save]');
     api('/api/runtime').then(rt=>{
       if(!document.body.contains(el))return;
@@ -205,7 +213,13 @@ export function createRuntimeUI(ctx) {
       if(t.hasAttribute('data-claude-connect')){const input=el.querySelector('#rt-claude-token');t.disabled=true;try{showClaude(await api('/api/claude/token',{method:'POST',body:{token:input.value.trim()}}));input.value='';showServices();}finally{t.disabled=false;}return;}
       if(t.hasAttribute('data-claude-disconnect')){showClaude(await api('/api/claude/token',{method:'DELETE'}));showServices();return;}
       if(t.hasAttribute('data-login')){const r=await api('/api/openai/login',{method:'POST'});if(r.authUrl)window.open(r.authUrl,'_blank','noopener');return;}
-      if(t.hasAttribute('data-backup')){t.disabled=true;const r=await api('/api/backup',{method:'POST'});el.querySelector('[data-backup-status]').textContent=r.ok?'Backup saved: '+r.file:'Backup failed: '+r.error;t.disabled=false;return;}
+      if(t.hasAttribute('data-backup')){t.disabled=true;try{await api('/api/backup',{method:'POST'});}finally{t.disabled=false;}showBackups();return;}
+      if(t.dataset.backupAsk){backupAsk={run:t.dataset.run,action:t.dataset.backupAsk};drawBackups();return;}
+      if(t.hasAttribute('data-backup-no')){backupAsk=null;drawBackups();return;}
+      if(t.dataset.backupDo){const {run,backupDo}=t.dataset;backupAsk=null;t.disabled=true;
+        if(backupDo==='restore'){backups=await api('/api/backup/restore',{method:'POST',body:{run,incomplete:t.dataset.incomplete==='1'}});drawBackups();setTimeout(showBackups,3000);}
+        else{backupLine.textContent='Deleting. This can take a few minutes.';backups=await api('/api/backup/delete',{method:'POST',body:{run}});drawBackups();}
+        return;}
       if(t.hasAttribute('data-save')){
         await api('/api/runtime/config',{method:'PUT',body:{context:{automaticCompression:el.querySelector('#rt-context-auto').checked,maxHistoryChars:Number(el.querySelector('#rt-context-history').value),maxToolChars:Number(el.querySelector('#rt-context-tool').value)},local:{baseUrl:el.querySelector('#rt-url').value,model:el.querySelector('#rt-model').value||c.local.model,...(el.querySelector('#rt-server-idle')?{serverIdleMinutes:Number(el.querySelector('#rt-server-idle').value)}:{})},workers:{maxConcurrent:Number(el.querySelector('#rt-workers').value),permissionMode:el.querySelector('#rt-permissions').value},cloud:{maxConcurrent:Number(el.querySelector('#rt-cloud').value)},claude:{maxConcurrent:Number(el.querySelector('#rt-claude-max').value)},billing:{allowPaidUsage:el.querySelector('#rt-paid').checked},browser:{headless:el.querySelector('#rt-headless').checked}}});
         await api('/api/settings',{method:'PUT',body:{backup_target:el.querySelector('#rt-backup-target').value}});closeModal();await refreshState();toast('Nimbus settings saved');
@@ -219,4 +233,29 @@ export function serverModelRows(models,esc=s=>String(s)){
   const states={ready:['connected','Ready'],asleep:['off','Asleep'],waking:['warning','Waking up'],loading:['warning','Loading'],off:['error','Off']};
   return (models||[]).map(m=>{const [css,label]=states[m.state]||states.off,size=m.contextTokens?' · '+Math.round(m.contextTokens/1024)+'K context':'';
     return '<div class="server-model"><div><b>'+esc(m.name)+'</b><br><span class="muted">'+(m.role==='main'?'Main model for all agents':'Helper that reviews files')+size+'</span></div><span class="svc-status '+css+'">'+label+'</span></div>';}).join('');
+}
+const backupSize=n=>n>=1e9?(n/1e9).toFixed(1)+' GB':Math.max(1,Math.round((n||0)/1e6))+' MB';
+const backupPhases={scan:'Looking for files',databases:'Copying databases',copy:'Copying files',check:'Checking',trial:'Trying a restore',cleanup:'Removing old backups',repair:'Repairing',restore:'Restoring files','safety backup':'Saving the current state first',stop:'Stopping Nimbus',start:'Starting Nimbus','put back':'Putting the old state back'};
+// One line about the backups, and the list of them, for the settings window.
+export function backupText(b){
+  const when=t=>new Date(t).toLocaleString();
+  if(b.running){
+    const p=b.progress||{},of=p.totalFiles?' of '+p.totalFiles.toLocaleString():'';
+    return ({backup:'Backing up. ',restore:'Restoring. ',delete:'Deleting. ',list:'Reading the list. '}[b.job]||'')+(backupPhases[p.phase]||'Starting')+(p.files?': '+p.files.toLocaleString()+of+' files, '+backupSize(p.bytes):p.total?': '+p.done+' of '+p.total:'')+'.';
+  }
+  const l=b.last,good=b.lastSuccessAt?' The last good backup is from '+when(b.lastSuccessAt)+'.':' There is no good backup yet.';
+  if(!l)return 'No backup has been made yet.';
+  if(!l.ok)return l.run?'The last backup was saved but is not complete: '+(l.problems||[]).join('. ')+'.'+good:'The last backup failed: '+l.error+'.'+good;
+  return 'Last backup: '+when(l.at)+', '+Number(l.files||0).toLocaleString()+' files, '+backupSize(l.bytes)+', of which '+backupSize(l.newBytes)+' new. Everything passed its check.';
+}
+export function backupRows(list,{ask=null,running=false,esc=s=>String(s)}={}){
+  if(!list?.length)return '';
+  const types={nightly:'Nightly',manual:'Manual','before-restore':'Before a restore'},states={good:['connected','Good'],incomplete:['warning','Not complete'],unfinished:['error','Unfinished']},off=running?' disabled':'';
+  return list.map(b=>{
+    const [css,label]=states[b.state]||states.unfinished,asked=ask?.run===b.run?ask.action:null,run=esc(b.run);
+    const text=asked==='delete'?'Delete this backup for good?':asked?'Nimbus first saves its current state. Then its folder goes back to this backup, and Nimbus restarts. Newer chats and files are replaced.'+(b.state==='good'?'':' This backup is not complete.'):'';
+    return '<div class="backup-row"><div><b>'+esc(new Date(b.at).toLocaleString())+'</b><span class="svc-status '+css+'">'+label+'</span><br><span class="muted">'+(types[b.type]||'Other')+(b.files?' · '+Number(b.files).toLocaleString()+' files · '+backupSize(b.bytes)+' ('+backupSize(b.newBytes)+' new)':'')+'</span></div>'+
+      (asked?'<p>'+text+'</p><div class="two"><button class="btn small'+(asked==='delete'?' danger':' primary')+'" data-backup-do="'+asked+'" data-run="'+run+'" data-incomplete="'+(b.state==='good'?0:1)+'"'+off+'>'+(asked==='delete'?'Delete':'Restore')+'</button><button class="btn small" data-backup-no>Cancel</button></div>'
+      :'<div class="two">'+(b.state==='unfinished'?'':'<button class="btn small" data-backup-ask="restore" data-run="'+run+'"'+off+'>Restore</button>')+'<button class="btn small danger" data-backup-ask="delete" data-run="'+run+'"'+off+'>Delete</button></div>')+'</div>';
+  }).join('');
 }

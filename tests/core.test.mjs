@@ -18,7 +18,8 @@ const {journalTool,UncertainAction}=await import('../runtime/journal.js');
 const {q,db,writeBotBrief,parseBot}=await import('../db.js');
 const {executeTool}=await import('../runtime/tools.js');
 const {requiresApproval}=await import('../runtime/policy.js');
-const {createBackup,restoreBackup}=await import('../runtime/backup.js');
+const {restoreBackup}=await import('../runtime/backup.js');
+const {writeOldBackup}=await import('./fixtures/old-backup.mjs');
 const {BrowserGroups}=await import('../runtime/browser.js');
 const {codexTurn,dynamicToolNames}=await import('../runtime/codex.js');
 const {ROLE_PROFILES}=await import('../runtime/roles.js');
@@ -278,10 +279,10 @@ test('cancelling a running host tool retains an uncertain action and blocks repl
     assert.equal(calls,1);assert.equal(q('SELECT state FROM tool_calls WHERE id=?').get('992:cancel-host').state,'uncertain');
   }finally{clearTimeout(timer);}
 });
-test('encrypted backup restores durable state and rejects tampering before extraction',async()=>{
+test('a backup of the former kind restores durable state and rejects tampering before extraction',async()=>{
   const key=randomBytes(32),dataDir=process.env.NIMBUS_DATA;
   fs.writeFileSync(path.join(dataDir,'artifact.txt'),'backup artifact');
-  const backup=await createBackup({dataDir,key,includeCredentials:false});
+  const backup=await writeOldBackup({dataDir,key,file:path.join(root,'old.nbak')});
   const destination=path.join(root,'restore');
   await restoreBackup({file:backup.file,destination,key,protectCredential:async s=>s});
   assert.equal(fs.readFileSync(path.join(destination,'data','artifact.txt'),'utf8'),'backup artifact');
