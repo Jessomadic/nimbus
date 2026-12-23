@@ -113,7 +113,9 @@ function collectReferences({configFile, dbFile, windows = {}, depth = 3}) {
     seen.add(k);
     refs.push({path: norm(s), from: [from]});
   };
-  const cfg = readFileOrNull(configFile);
+  let cfg = readFileOrNull(configFile);
+  // The backup's own settings name folders to leave out; those are not something Nimbus uses.
+  try { const { backup, ...used } = JSON.parse(cfg); cfg = JSON.stringify(used); } catch { /* no JSON: search all of it */ }
   if (cfg !== null) for (const p of pathsIn(cfg)) add(p, 'settings file', false);
   for (const task of windows.tasks || []) {
     const xml = String(task.xml || '');
@@ -274,12 +276,14 @@ function findLinks(paths){
 function wholeSetup({folders, leftOut, references}) {
   const places = [];
   const seen = new Set();
-  for (const f of folders) {
+  // A whole folder of the list can be left out too; then it is not a starting point either.
+  const kept = folders.filter(f => !(leftOut || []).some(l => inside(f.path, l)));
+  for (const f of kept) {
     const rp = realPlace(f.path);
     if (!rp || !seen.has(key(rp))) { if (rp) { seen.add(key(rp)); places.push(rp); } }
   }
   const paths = places.filter(p => !places.some(q => q !== p && inside(p, q)));
-  const links = findLinks([...folders.map(f => norm(f.path)), ...references.map(r => r.path)]);
+  const links = findLinks([...kept.map(f => norm(f.path)), ...references.map(r => r.path)]);
   return {paths, exclude: (leftOut || []).map(norm), links};
 }
 

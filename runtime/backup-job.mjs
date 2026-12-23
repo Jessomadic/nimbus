@@ -139,6 +139,8 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
     const {created}=await store.open();await store.clearDeadLocks();
     const before=await listRuns(store);
     let run=fmtRun(now);while(before.some(r=>r.run===run))run+='x';
+    // What the files are compared with: the newest backup, or else the largest snapshot there is.
+    const parent=before.find(r=>r.ids.files)?.ids.files??(await store.list()).sort((a,b)=>b.files-a.files)[0]?.id;
     const tags=part=>[part,'run-'+run,'type-'+type];
 
     // What belongs in it, and whether anything Nimbus uses lies outside.
@@ -172,7 +174,7 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
       if(lostCopy)throw new Error('A database copy could not be saved: '+lostCopy.path);
       return {infoSnap,signSnap,dbSnap,fileSnap:await saveFiles()};
     };
-    const saveFiles=()=>store.backup({paths:whole.paths,exclude:[...whole.exclude,...ODD_NAMES,...scan.links.map(l=>l.path.replaceAll('[','[[]'))],tags:tags('files')});
+    const saveFiles=()=>store.backup({paths:whole.paths,exclude:[...whole.exclude,...ODD_NAMES,...scan.links.map(l=>l.path.replaceAll('[','[[]'))],tags:tags('files'),parent});
     let saved=await saveAll();
 
     // Check first, and only then call it good. A first backup is read back completely, later ones a fourteenth.

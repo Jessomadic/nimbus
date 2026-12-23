@@ -47,6 +47,10 @@ test('A5 a killed backup is not counted, its lock is cleared, and the next one c
   for(let i=0;i<1500&&packs()<2;i++)await new Promise(r=>setTimeout(r,20));spawnSync('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true});await gone;await new Promise(r=>setTimeout(r,500));
   assert.equal((await s.r.list({tag:'files'})).length,0);await s.r.clearDeadLocks();const b=await s.r.backup({paths:[s.src],tags:['files']});assert.equal(b.files,8);assert.equal((await s.r.check({part:'all'})).ok,true);await s.r.prune();
 });
+test('A12 with a snapshot to compare with, unchanged files are not read again although a folder was added',{timeout:90000},async t=>{
+  const s=setup(t);await s.r.open();for(let i=0;i<30;i++)s.put('one/f'+i,'file '+i);const a=await s.r.backup({paths:[path.join(s.src,'one')],tags:['seed']});for(let i=0;i<5;i++)s.put('two/g'+i,'other '+i);
+  const both=[path.join(s.src,'one'),path.join(s.src,'two')],b=await s.r.backup({paths:both,tags:['files']}),c=await s.r.backup({paths:both,tags:['files'],parent:a.id});assert.equal(b.unchanged,0);assert.equal(c.unchanged,30);assert.equal(c.files,35);
+});
 test('A6 the check finds altered and missing data; repair and a new backup make it whole again',{timeout:90000},async t=>{
   const s=setup(t);await s.r.open();for(let i=0;i<4;i++)s.put('p'+i,randomBytes(40*2**20));await s.r.backup({paths:[s.src],tags:['files']});assert.deepEqual(await s.r.check(),{ok:true,problems:[],brokenPacks:[]});
   const packs=all(path.join(s.repo,'data')).sort((a,b)=>fs.statSync(b).size-fs.statSync(a).size),hit=packs[0];fs.chmodSync(hit,0o600);const h=fs.openSync(hit,'r+');fs.writeSync(h,'XXXX',5000);fs.closeSync(h);

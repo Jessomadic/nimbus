@@ -101,16 +101,19 @@ export function openRestic({exe,repo,key,cacheDir,host=os.hostname(),args=[],rea
 
   const summaryOf=(items)=>{for(const it of items)if(it&&it.message_type==='summary')return it;return null;};
 
-  async function backup({paths,exclude=[],tags=[]}){
+  // parent: a snapshot to compare with. Files that are the same there are not opened. Without it restic looks for one of
+  // exactly the same folders, and reads everything again as soon as a folder is added.
+  async function backup({paths,exclude=[],tags=[],parent}){
     const a=['backup','--json','--host',host,'--read-concurrency','2','--pack-size','64'];
     for(const t of tags)a.push('--tag',t);
     for(const x of exclude)a.push('--iexclude',x);
+    if(parent)a.push('--parent',parent);
     a.push('--',...paths);
     const r=await run(a,{input:undefined,phase:'copy',ok:[0,3]});
     const s=summaryOf(r.items);
     if(!s||!s.snapshot_id)throw new Error('restic backup printed no summary with a snapshot id');
     const unreadable=r.errors.filter(e=>e&&e.message_type==='error').map(e=>({path:e.item,reason:String(e?.error?.message??e?.message??'').slice(0,300)}));
-    return {id:s.snapshot_id,files:s.total_files_processed??0,bytes:s.total_bytes_processed??0,newBytes:s.data_added_packed??0,unreadable};
+    return {id:s.snapshot_id,files:s.total_files_processed??0,bytes:s.total_bytes_processed??0,newBytes:s.data_added_packed??0,unchanged:s.files_unmodified??0,unreadable};
   }
 
   async function list({tag}={}){

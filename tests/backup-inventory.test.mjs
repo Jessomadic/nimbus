@@ -31,6 +31,14 @@ test('B2 the folder list covers Nimbus, Lumos, the programs, the sign-ins and th
   assert.equal(new Set(l.map(x=>x.name)).size,l.length,'names are unique');assert.deepEqual(l.filter(x=>x.required).map(x=>x.name).sort(),['claude','codex','lumos','nimbus','node','python']);
   const out=M.defaultLeftOut({home:'C:\\Users\\J K',nimbus:'F:\\Nimbus'});for(const p of ['F:\\Nimbus\\data\\backups','F:\\Nimbus\\data\\backup-stage','F:\\Nimbus\\data\\backup-cache'])assert.ok(has(out,p),p);
 });
+test('B8 a folder that the backup settings leave out does not count as used',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-inv-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const config=path.join(root,'c.json');fs.writeFileSync(config,JSON.stringify({tool:'C:\\used\\x.exe',backup:{leftOut:['C:\\big\\originals']}}));
+  assert.deepEqual(M.collectReferences({configFile:config,windows:{}}).map(r=>r.path),['C:\\used\\x.exe']);
+});
+test('B9 a whole folder of the list can be left out',t=>{
+  const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-inv-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));for(const n of ['a','b'])fs.mkdirSync(path.join(root,n));const folders=['a','b'].map(n=>({name:n,path:path.join(root,n)}));
+  assert.deepEqual(M.wholeSetup({folders,leftOut:[path.join(root,'b')],references:[]}).paths,[path.join(root,'a')]);assert.equal(M.wholeSetup({folders,leftOut:[],references:[]}).paths.length,2);
+});
 test('B7 a path behind an option, inside quotes or after a lone quote is found; an unreadable database is an error',t=>{
   const f=M.pathsIn;assert.deepEqual(f('["--userDataDir=F:\\\\Data\\\\my profile","C:\\\\a b\\\\c.exe"]'),['F:\\Data\\my profile','C:\\a b\\c.exe']);assert.deepEqual(f('it"s in C:\\x\\y.txt'),['C:\\x\\y.txt']);assert.deepEqual(f('"C:\\a\\b.exe C:\\c\\d.txt"'),['C:\\a\\b.exe','C:\\c\\d.txt']);
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-inv-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:200}));const config=path.join(root,'c.json'),db=path.join(root,'n.db');fs.writeFileSync(config,'{}');fs.writeFileSync(db,'this is not a database at all, only text that is long enough to be read as one');assert.throws(()=>M.collectReferences({configFile:config,dbFile:db,windows:{tasks:[],services:[]}}),/database/i);
