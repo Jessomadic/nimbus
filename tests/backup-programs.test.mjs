@@ -49,3 +49,18 @@ winTest('P3 the installer leaves a program alone that is there, and never instal
   // Not https, so nothing may arrive.
   const no=go({version:'0.0.1'});assert.equal(no.status,1,no.stdout);assert.match(no.stdout,/could not be downloaded/);assert.equal(fs.existsSync(s.p('tool/bin/new.exe')),false);assert.equal(fs.statSync(s.p('tool/bin/tool.exe')).mtimeMs,before);
 });
+winTest('P4 the restore for a new PC refuses where Nimbus already is, but goes on after an interruption',{timeout:60000},t=>{
+  const s=pc(t),db=s.p('F/Nimbus/data/nimbus.db'),begun=s.p('begun'),script=path.join(ROOT,'restore','Restore-Nimbus.ps1');s.put('F/Nimbus/data/nimbus.db');s.put('marked','20261223-120000');
+  // Only this one function is taken out of the program; nothing of it is started.
+  const code=`$a=[Management.Automation.Language.Parser]::ParseFile($env:S,[ref]$null,[ref]$null);. ([scriptblock]::Create($a.Find({param($x)$x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Test-NotFresh'},$true).Extent.Text))
+foreach($c in @(@($env:NO,$env:B,$false),@($env:DB,$env:B,$false),@($env:DB,$env:M,$false),@($env:DB,$env:M,$true),@($env:NO,$env:B,$true))){'['+(Test-NotFresh -Database $c[0] -Begun $c[1] -Installed $c[2])+']'}`;
+  const r=spawnSync('powershell.exe',['-NoProfile','-Command',code],{encoding:'utf8',windowsHide:true,env:{...process.env,S:script,DB:db,NO:s.p('none/data/nimbus.db'),B:begun,M:s.p('marked')}});
+  const [fresh,data,resumed,installed,installedElsewhere]=r.stdout.trim().split(/\r?\n/);assert.equal(fresh,'[]',r.stderr);assert.match(data,/already a Nimbus with its own data in .*F\\Nimbus\./);assert.equal(resumed,'[]');assert.match(installed,/already on this PC/);assert.match(installedElsewhere,/already on this PC/);
+  // Asked before the first change to the PC and before anything is installed.
+  const text=fs.readFileSync(script,'utf8'),at=x=>{const i=text.indexOf(x);assert.ok(i>0,x);return i;};assert.ok(at('if ($notFresh) { throw')<at("Step 'Preparing drives"));assert.ok(at("Step 'Preparing drives")<at("Step 'Installing programs'"));
+});
+winTest('P5 the chats of Codex are never saved, its sign-in and settings are',async t=>{
+  const s=pc(t),{defaultLeftOut}=await load('backup-inventory.mjs');for(const f of ['sessions/2026/a.jsonl','thread_history_2.sqlite','thread_history_2.sqlite-wal','state_5.sqlite','auth.json','config.toml','skills/x.md'])s.put('home/.codex/'+f);
+  const out=defaultLeftOut({home:s.p('home'),nimbus:s.p('N')}).filter(x=>x.includes('.codex')).map(x=>path.basename(x));
+  for(const f of ['sessions','archived_sessions','thread_history_2.sqlite','thread_history_2.sqlite-wal','state_5.sqlite'])assert.ok(out.includes(f),f);for(const f of ['auth.json','config.toml','skills'])assert.equal(out.includes(f),false,f);
+});

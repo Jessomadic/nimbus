@@ -83,7 +83,13 @@ function defaultFolders({home, nimbus, lumos, systemDrive = 'C:'}) {
   return L.map(([name,p,required]) => ({name, path: norm(p), required}));
 }
 function defaultLeftOut({home, nimbus}) {
+  // The chats of ChatGPT/Codex with their pictures and lists. Nimbus does not use them; its sign-in and settings are saved.
+  const codex = home+'\\.codex';
+  let lists = [];
+  try { lists = fs.readdirSync(codex).filter(n => /^(thread_history|state|logs)_\d+\.sqlite(-wal|-shm|-journal)?$/i.test(n)); } catch { /* no Codex on this PC */ }
+  const chats = ['sessions','archived_sessions','history.jsonl','generated_images','codex-remote-attachments','attachments','visualizations','dictation-history'];
   return [
+    ...[...chats, ...lists].map(n => codex+'\\'+n),
     nimbus+'\\data\\backups', nimbus+'\\data\\backup-stage', nimbus+'\\data\\backup-cache',
     home+'\\.unsloth\\cache', home+'\\.codex\\.tmp', home+'\\.codex\\tmp',
   ].map(norm);

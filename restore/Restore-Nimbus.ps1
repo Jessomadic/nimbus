@@ -24,6 +24,13 @@ if (-not (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security
   Start-Process powershell.exe -Verb RunAs -ArgumentList $list | Out-Null; exit 0
 }
 $problems = New-Object Collections.Generic.List[string]
+# Only for a PC without Nimbus: nothing is installed and nothing is replaced where Nimbus already is, whatever that PC is called.
+# A restore that was interrupted may go on: it left a mark, and Windows does not know Nimbus yet.
+function Test-NotFresh([string]$Database, [string]$Begun, [bool]$Installed) {
+  if ($Installed) { return 'Nimbus is already on this PC. Use Restore in its own Backup page. Nothing was changed.' }
+  if ((Test-Path -LiteralPath $Database) -and -not (Test-Path -LiteralPath $Begun)) { return "There is already a Nimbus with its own data in $(Split-Path -Parent (Split-Path -Parent $Database)). Rename that folder if you want to restore a backup instead. Nothing was changed." }
+  return ''
+}
 function Attempt([string]$what, [scriptblock]$work) { try { & $work } catch { $problems.Add("${what}: $($_.Exception.Message)"); Say "   ! ${what}: $($_.Exception.Message)" 'Yellow' } }
 
 try {
@@ -58,10 +65,13 @@ try {
   $run = $runs[$Backup]; $info = (Read-Restic @('dump','--no-lock',$run.info,'/info.json')) | ConvertFrom-Json
   if ($info.version -ne 1) { throw 'This backup has an unknown format.' }
   Say "   Backup $Backup ($($run.state)), $([math]::Round($run.bytes / 1GB)) GB, made on $($info.computer)"
-  if ($info.computer -eq $env:COMPUTERNAME -and (Test-Path -LiteralPath (Join-Path $info.setup.nimbus 'data\nimbus.db'))) { throw 'Nimbus is already on this PC. Use Restore in its own Backup page.' }
+  $begun = Join-Path $env:SystemDrive 'Nimbus-Restore.unfinished'
+  $notFresh = Test-NotFresh -Database (Join-Path $info.setup.nimbus 'data\nimbus.db') -Begun $begun -Installed ([bool](Get-ScheduledTask -TaskName 'Nimbus' -ErrorAction SilentlyContinue))
+  if ($notFresh) { throw $notFresh }
   if (-not $OldPcIsOff) { Say ''; Say "Two copies of Nimbus would both answer your messages and disturb each other's sign-ins." 'Yellow'
     if ((Read-Host "Type YES when $($info.computer) is switched off") -cne 'YES') { throw 'Stopped. Nothing was changed.' } }
 
+  Set-Content -LiteralPath $begun -Value $Backup
   Step 'Preparing drives and folders'
   foreach ($letter in ($info.paths | ForEach-Object { $_.Substring(0,1).ToUpper() } | Sort-Object -Unique)) {
     if (Test-Path -LiteralPath "${letter}:\") { continue }
@@ -184,6 +194,7 @@ try {
   foreach ($s in $info.windows.services) { Test-Part "Service $($s.name)" { $x = Get-Service -Name $s.name; if ((Test-Extra $s) -and $x.Status -ne 'Running') { return 'other project, not running here yet' }; if (-not $NoStart -and $s.start -eq 'Auto' -and $x.Status -ne 'Running') { throw "$($x.Status)" }; $x.Status } }
   foreach ($t in $info.windows.tasks) { Test-Part "Task $($t.name)" { (Get-ScheduledTask -TaskName $t.name).State } }
   if (-not $NoStart) { Test-Part 'Nimbus' { if (-not $up) { throw 'does not answer' }; "answers on port $port" }; Test-Part 'Lumos' { if (-not $health.lumosConnected) { throw 'not connected yet' }; 'connected' } }
+  Remove-Item -LiteralPath $begun -Force -ErrorAction SilentlyContinue
   Say ''
   if ($problems.Count) { Say "Finished, with $($problems.Count) points to look at:" 'Yellow'; $problems | Select-Object -Unique | ForEach-Object { Say "   - $_" 'Yellow' } } else { Say 'Finished. Everything was restored.' 'Green' }
   Say "Details: $log"; exit 0
