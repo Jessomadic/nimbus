@@ -79,3 +79,9 @@ test('word matching prefers rare words and ignores common ones',()=>{
 test('the fast model cannot share the port of the main one',()=>{
   assert.throws(()=>validateConfig({...c,local:{...c.local,fast:{...c.local.fast,port:8888}}}),/fast model/);
 });
+test('the five passages the small model is surest of reach the main model',async()=>{
+  const text=Array.from({length:900},(_,i)=>i%100===50?'candidate '+(i-50)/100:'some other line '+i).join('\n');
+  const {view}=await run(async(_target,_route,{body})=>{const n=/candidate (\d)/.exec(body.messages[1].content);return reply(n?0.9-Number(n[1])/20:0.05);},
+    {question:'zzz',result:{path:'C:/src/many.js',content:text,bytes:Buffer.byteLength(text),sha256:'c'.repeat(64)}});
+  assert.deepEqual([...view.passages.map(p=>p.text).join('').matchAll(/candidate (\d)/g)].map(m=>m[1]),['0','1','2','3','4']);
+});
