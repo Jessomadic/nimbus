@@ -8,6 +8,7 @@ import { config, CONFIG_FILE } from './config.js';
 import { openRestic } from './restic.mjs';
 import { defaultFolders, defaultLeftOut, readWindows } from './backup-inventory.mjs';
 import { readCredentials } from './backup-sources.mjs';
+import { findPrograms } from './backup-programs.mjs';
 
 export function backupTarget(dbFile) {
   const db = new DatabaseSync(dbFile, { readOnly: true, timeout: 10_000 });
@@ -26,5 +27,6 @@ export async function backupSetup({ root, data, home = os.homedir(), onProgress,
   return { target, repo, store, options: { store, setup, configFile: CONFIG_FILE, dbFile,
     folders: [...defaultFolders(setup), ...settings.extraFolders.map((f) => ({ ...f, required: true }))],
     leftOut: [...defaultLeftOut(setup), ...settings.leftOut], optional: settings.optional, stage: path.join(data, 'backup-stage'), lockFile: path.join(data, 'backup.lock'),
-    windows: readWindows, credentials: readCredentials, rules: settings.keep, onProgress, signal } };
+    windows: readWindows, credentials: readCredentials,
+    programs: () => findPrograms({ home, nimbus: root, cacheFile: path.join(data, 'backup-cache', 'programs.json') }), rules: settings.keep, onProgress, signal } };
 }

@@ -12,7 +12,8 @@ export const README = `Nimbus - restore on a new PC
 2. Type or paste the recovery key. It is not in this folder, and without it nothing here can be opened.
 3. Type YES when the old PC is switched off. Two copies of Nimbus would disturb each other.
 
-Then wait. Nothing has to be installed first. At the end you see a check of every part;
+Then wait. The new PC needs the internet: Node, Python, Git, Claude, ChatGPT and the other programs
+are downloaded from their makers, in the versions of the old PC. Nothing has to be installed first. At the end you see a check of every part;
 the details are in C:\\Nimbus-Restore.log.
 
 The new PC may ask once for the user name and password of the network drive. ChatGPT, Claude,
@@ -24,7 +25,7 @@ export async function writeRestoreKit({ target, root, modules = HERE }) {
   const kit = path.join(target, 'restore'), part = kit + '.new', old = kit + '.old';
   await fsp.rm(part, { recursive: true, force: true }); await fsp.mkdir(part, { recursive: true });
   for (const name of MODULES) await fsp.copyFile(path.join(modules, name), path.join(part, name));
-  for (const name of ['Restore-Nimbus.cmd', 'Restore-Nimbus.ps1', 'finish.mjs']) await fsp.copyFile(path.join(root, 'restore', name), path.join(part, name));
+  for (const name of ['Restore-Nimbus.cmd', 'Restore-Nimbus.ps1', 'Install-Programs.ps1', 'finish.mjs']) await fsp.copyFile(path.join(root, 'restore', name), path.join(part, name));
   await fsp.copyFile(path.join(root, 'data', 'tools', 'restic', 'restic.exe'), path.join(part, 'restic.exe'));
   await fsp.writeFile(path.join(part, 'README.txt'), README.replaceAll('\n', '\r\n'));
   await fsp.rm(old, { recursive: true, force: true }); if (fs.existsSync(kit)) await fsp.rename(kit, old);

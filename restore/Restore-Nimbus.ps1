@@ -1,4 +1,4 @@
-# Restores Nimbus one to one on a new PC. Uses only what Windows has, restic.exe beside this file, the backup and the recovery key.
+# Restores Nimbus one to one on a new PC. Uses only what Windows has, restic.exe beside this file, the backup, the recovery key and the internet for the programs.
 param(
   [string]$Backup,                              # name of a backup; without it the newest good one
   [string]$KeyFile,                             # file with the recovery key; without it the key is asked for
@@ -80,16 +80,24 @@ try {
   }
   $disks = $info.paths | ForEach-Object { $l = $_.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath (Join-Path $DriveFolder $l)) { $DriveFolder.Substring(0,1).ToUpper() } else { $l } } | Sort-Object -Unique
   $free = ($disks | ForEach-Object { (New-Object IO.DriveInfo $_).AvailableFreeSpace } | Measure-Object -Sum).Sum
-  if ($free -lt $run.bytes + 5GB) { throw "Not enough free space: $([math]::Round($run.bytes / 1GB)) GB are needed." }
+  if ($free -lt $run.bytes + 20GB) { throw "Not enough free space: $([math]::Round($run.bytes / 1GB) + 20) GB are needed." }
   if ($info.setup.home -ne $env:USERPROFILE -and -not (Test-Path -LiteralPath $info.setup.home)) {
     New-Item -ItemType Junction -Path $info.setup.home -Target $env:USERPROFILE | Out-Null; Say "   $($info.setup.home) leads to $env:USERPROFILE" }
 
   # Before anything else: programs started from now on can then handle very long paths.
   if ($info.windows.longPaths) { Attempt 'Long file paths' { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord } }
 
-  Step 'Restoring files (this is the long part)'
   # The real place of a path: restic would replace a link that it is told to restore into.
   function Get-Place([string]$p) { $h = $info.setup.home; if ($h -ne $env:USERPROFILE -and ($p -eq $h -or $p.StartsWith($h + '\', [StringComparison]::OrdinalIgnoreCase))) { return $env:USERPROFILE + $p.Substring($h.Length) }; return $p }
+  if ($info.programs) {
+    Step 'Installing programs'
+    # First, because a missing internet connection then shows before anything large is copied.
+    . (Join-Path $PSScriptRoot 'Install-Programs.ps1')
+    foreach ($x in @(Install-Programs @($info.programs | Where-Object { $_.stage -eq 'before' }))) { $problems.Add($x) }
+    if (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'nodejs\node.exe'))) { throw 'Node could not be installed, and nothing works without it. Connect this PC to the internet and start again.' }
+  }
+
+  Step 'Restoring files (this is the long part)'
   function ConvertTo-StorePath([string]$p) { return '/' + $p.Substring(0,1).ToUpper() + '/' + $p.Substring(3).Replace('\','/') }
   $n = 0
   foreach ($p in $info.paths) { $n++; Say "   $n of $($info.paths.Count): $p"
@@ -132,6 +140,8 @@ try {
   try { $done = $done | ConvertFrom-Json } catch { throw "Databases and sign-ins could not be restored. See $log" }
   if (-not $done.ok) { throw $done.error }
   Say "   $($done.databases) databases, $($done.links) links, $($done.signIns) sign-ins"; foreach ($x in $done.notes) { Say "   $x" 'Yellow' }
+
+  if ($info.programs) { Step 'Installing packages and test browsers'; foreach ($x in @(Install-Packages @($info.programs | Where-Object { $_.stage -eq 'after' }))) { $problems.Add($x) } }
 
   Step 'Windows settings'
   foreach ($scope in 'Machine','User') { $saved = $(if ($scope -eq 'User') { $info.windows.userPath } else { $info.windows.machinePath }); $now = [Environment]::GetEnvironmentVariable('Path',$scope); $have = @($now -split ';' | ForEach-Object { $_.TrimEnd('\') })

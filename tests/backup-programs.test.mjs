@@ -1,0 +1,51 @@
+// Programs that a restore installs again: only left out of the backup when exactly this version can be had.
+import nodeTest from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+const ROOT=fileURLToPath(new URL('..',import.meta.url)),load=n=>import(pathToFileURL(path.join(ROOT,'runtime',n)).href);
+const {findPrograms}=await load('backup-programs.mjs'),J=await load('backup-job.mjs'),{openRestic,resticPath}=await load('restic.mjs');
+const exe=process.env.RESTIC_EXE||path.join(ROOT,'data','tools','restic','restic.exe');
+const winTest=process.platform==='win32'?nodeTest:nodeTest.skip,test=process.platform==='win32'&&fs.existsSync(exe)?nodeTest:nodeTest.skip;
+const answer=(status,body='',headers={})=>({ok:status<400,status,json:async()=>JSON.parse(body),text:async()=>body,headers:new Headers(headers)});
+function pc(t){const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-prog-')));const open=[];t.after(()=>{for(const d of open)try{d.close();}catch{}fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
+  const p=(...x)=>path.join(root,...x),put=(n,d='x')=>{fs.mkdirSync(path.dirname(p(n)),{recursive:true});fs.writeFileSync(p(n),d);};put('tool/bin/helper.txt');put('tool/bin/own.txt','not of the program');put('tool/key.txt','of the owner');fs.copyFileSync(process.execPath,p('tool/bin/tool.exe'));
+  const version=process.version.slice(1),list=()=>[{name:'Tool',exe:p('tool/bin/tool.exe'),version:/v(\d+\.\d+\.\d+)/,kind:'file',target:p('tool'),copies:[p('tool/bin/tool.exe')],parts:[p('tool/bin/tool.exe'),p('tool/bin/helper.txt'),p('tool/bin/missing.txt')],find:async(v,w)=>({url:'https://maker.test/'+v,sha256:(await w.text('https://maker.test/sum')).trim(),bytes:await w.size('https://maker.test/'+v)})}];
+  return {p,put,open,version,find:ask=>findPrograms({home:p('home'),nimbus:p('N'),cacheFile:p('cache/programs.json'),list,ask})};}
+
+winTest('P1 only the parts of the program are left out, and only while its maker offers this version',async t=>{
+  const s=pc(t),good=async(url,o)=>o.method==='HEAD'?answer(200,'',{'content-length':'7'}):answer(200,'abc123\n');
+  const r=await s.find(good);assert.deepEqual(r.notes,[]);assert.deepEqual(r.leftOut,[s.p('tool/bin/tool.exe'),s.p('tool/bin/helper.txt')]);
+  const [x]=r.programs;assert.deepEqual([x.name,x.version,x.stage,x.sha256,x.bytes,x.url],['Tool',s.version,'before','abc123',7,'https://maker.test/'+s.version]);assert.match(x.exeSha256,/^[0-9a-f]{64}$/);
+  // Without internet the last answer counts, so that one bad night does not change what is saved.
+  const off=await s.find(async()=>{throw new Error('no internet');});assert.equal(off.programs.length,1);assert.equal(off.leftOut.length,2);
+  const busy=await s.find(async()=>answer(503));assert.equal(busy.programs.length,1);
+  const gone=await s.find(async()=>answer(404));assert.deepEqual([gone.programs,gone.leftOut],[[],[]]);assert.match(gone.notes[0],/Tool is saved in the backup, because it is not offered any more/);
+  // Never confirmed before and no internet: it is saved.
+  const first=await s.find(async()=>{throw new Error('no internet');});assert.deepEqual(first.leftOut,[]);assert.match(first.notes[0],/no internet/);
+  const noSum=await s.find(async(u,o)=>o.method==='HEAD'?answer(200):answer(200,'\n'));assert.deepEqual(noSum.leftOut,[]);assert.match(noSum.notes[0],/no checksum/);
+});
+test('P2 the backup names the programs, does not hold them, keeps the files beside them and stays complete',{timeout:120000},async t=>{
+  const s=pc(t),{p}=s;s.put('N/server.js','code');s.put('N/nimbus.config.json',JSON.stringify({tool:p('tool/bin/tool.exe')}));fs.mkdirSync(p('N/data'));fs.mkdirSync(p('net'));
+  const db=new DatabaseSync(p('N/data/nimbus.db'));db.exec('PRAGMA journal_mode=WAL;CREATE TABLE settings(key TEXT,value TEXT)');s.open.push(db);
+  const store=openRestic({exe,repo:p('net/repo'),key:randomBytes(32),cacheDir:p('rc')}),o={store,setup:{home:p('home'),nimbus:p('N'),lumos:p('N')},configFile:p('N/nimbus.config.json'),dbFile:p('N/data/nimbus.db'),folders:[{name:'n',path:p('N')},{name:'tool',path:p('tool'),required:true}],leftOut:[p('N/data/stage')],stage:p('N/data/stage'),lockFile:p('N/data/lock'),windows:async()=>({tasks:[],services:[],firewall:[]})};
+  const good=async(url,x)=>x.method==='HEAD'?answer(200,'',{'content-length':'7'}):answer(200,'abc123');
+  const r=await J.runBackup({...o,programs:()=>s.find(good)});assert.deepEqual(r.problems,[]);assert.match(r.notes.join('\n'),/Installed again by a restore, not saved: Tool/);
+  let [{ids}]=await J.listRuns(store);const info=JSON.parse(await store.readData({id:ids.info,name:'info.json'}));assert.equal(info.programs[0].name,'Tool');
+  await store.restore({id:ids.files,from:resticPath(p('tool')),target:p('out')});assert.deepEqual(fs.readdirSync(p('out'),{recursive:true}).sort(),['bin','bin\\own.txt','key.txt']);
+  // When the programs cannot be looked up at all, they are saved.
+  const two=await J.runBackup({...o,now:Date.now()+5000,programs:async()=>{throw new Error('broken');}});assert.deepEqual(two.problems,[]);assert.match(two.notes.join('\n'),/All programs are saved in the backup, because broken/);
+  [{ids}]=await J.listRuns(store);await store.restore({id:ids.files,from:resticPath(p('tool')),target:p('out2')});assert.ok(fs.existsSync(p('out2/bin/tool.exe')));
+});
+winTest('P3 the installer leaves a program alone that is there, and never installs an unchecked download',{timeout:120000},t=>{
+  const s=pc(t),script=path.join(ROOT,'restore','Install-Programs.ps1'),before=fs.statSync(s.p('tool/bin/tool.exe')).mtimeMs;
+  const go=x=>{fs.writeFileSync(s.p('list.json'),JSON.stringify({programs:[{name:'Tool',version:s.version,kind:'file',stage:'before',target:s.p('tool'),exe:s.p('tool/bin/tool.exe'),ask:['--version'],copies:[s.p('tool/bin/new.exe')],url:'http://127.0.0.1:9/tool.exe',bytes:1,...x}]}));return spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',script,'-ProgramList',s.p('list.json')],{encoding:'utf8',windowsHide:true,env:{...process.env,SystemDrive:s.p('home'),TEMP:s.p('temp')}});};
+  fs.mkdirSync(s.p('home'));fs.mkdirSync(s.p('temp'));const there=go({});assert.equal(there.status,0,there.stdout+there.stderr);assert.match(there.stdout,/already there/);
+  // Not https, so nothing may arrive.
+  const no=go({version:'0.0.1'});assert.equal(no.status,1,no.stdout);assert.match(no.stdout,/could not be downloaded/);assert.equal(fs.existsSync(s.p('tool/bin/new.exe')),false);assert.equal(fs.statSync(s.p('tool/bin/tool.exe')).mtimeMs,before);
+});

@@ -131,7 +131,7 @@ async function tryRestore({store,stage,dbSnap,mainCopy,dbFile,fileSnap,configFil
 }
 
 export async function runBackup({store,type='manual',setup,configFile,dbFile,folders,leftOut,optional=[],stage,lockFile,
-  windows,credentials=async()=>[],unprotect,rules,onProgress=()=>{},signal,now=Date.now()}){
+  windows,credentials=async()=>[],programs:findPrograms=async()=>({}),unprotect,rules,onProgress=()=>{},signal,now=Date.now()}){
   const began=Date.now(),problems=[],notes=[],unlock=takeLock(lockFile);
   const clean=()=>fs.rmSync(stage,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   try{
@@ -145,10 +145,15 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
 
     // What belongs in it, and whether anything Nimbus uses lies outside.
     const win=await windows(),references=collectReferences({configFile,dbFile,windows:win});
-    const open=findUncovered({references,folders,leftOut,optional}),whole=wholeSetup({folders,leftOut,references});
+    // What a restore can install again is not saved. If that cannot be found out, it is saved like everything else.
+    const prog=await findPrograms().catch(e=>({notes:['All programs are saved in the backup, because '+e.message]}));
+    const open=findUncovered({references,folders,leftOut,optional}),whole=wholeSetup({folders,leftOut:[...leftOut,...prog.leftOut??[]],references});
     if(open.requiredMissing.length)problems.push('Missing folders: '+list5(open.requiredMissing));
     if(open.uncovered.length)problems.push('Not in the backup: '+list5(open.uncovered.map(u=>`${u.path} (${u.reason})`)));
     if(open.notNeeded.length)notes.push('Not saved, and not needed for Nimbus: '+list5(open.notNeeded.map(u=>u.path)));
+
+    if(prog.programs?.length)notes.push('Installed again by a restore, not saved: '+prog.programs.map(p=>`${p.name} (${p.version})`).join(', '));
+    notes.push(...prog.notes??[]);
 
     // Databases in use are copied before the files, so that a copy is never newer than the files around it.
     const scan=await scanFolders({paths:whole.paths,exclude:whole.exclude,changedSince:now-2*DAY,onProgress,signal});
@@ -164,7 +169,7 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
     const via=findLinks(scan.links.map(l=>l.target).filter(Boolean));
     const links=[...new Map([...whole.links,...via,...scan.links].map(l=>[low(l.path),l])).values()];
     const info={version:1,run,type,at:now,computer:os.hostname(),node:process.version,setup,paths:whole.paths,singleFiles:whole.paths.filter(p=>fs.statSync(p).isFile()),
-      leftOut:whole.exclude,links,windows:win,stage:path.join(stage,'db'),databases:dbs.copies,uncovered:open.uncovered,optional};
+      leftOut:whole.exclude,links,windows:win,stage:path.join(stage,'db'),databases:dbs.copies,uncovered:open.uncovered,optional,programs:prog.programs??[]};
     // Links are made again from the list above; restoring them needs special rights. A bracket is a pattern for restic.
     const saveAll=async()=>{
       const infoSnap=await store.saveData({name:'info.json',data:Buffer.from(JSON.stringify(info)),tags:tags('info')});
