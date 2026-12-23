@@ -64,3 +64,9 @@ winTest('P5 the chats of Codex are never saved, its sign-in and settings are',as
   const out=defaultLeftOut({home:s.p('home'),nimbus:s.p('N')}).filter(x=>x.includes('.codex')).map(x=>path.basename(x));
   for(const f of ['sessions','archived_sessions','thread_history_2.sqlite','thread_history_2.sqlite-wal','state_5.sqlite'])assert.ok(out.includes(f),f);for(const f of ['auth.json','config.toml','skills'])assert.equal(out.includes(f),false,f);
 });
+winTest('P6 a step that is stuck is stopped, one that works or fails is not mistaken for it',{timeout:90000},t=>{
+  const s=pc(t),script=path.join(ROOT,'restore','Install-Programs.ps1');fs.mkdirSync(s.p('temp'));s.put('stuck.js','setInterval(()=>{},1000)');s.put('ends.js','console.log(process.argv[2]);process.exitCode=7');
+  const code=`$log=$env:L;function Say($t,$c){};. $env:S;$ErrorActionPreference='Stop';"code $(Invoke-Watched $env:N @($env:E,'two words'))";try{Invoke-Watched $env:N @($env:K) -QuietMinutes 0.1}catch{"stopped: $($_.Exception.Message)"};"left $(@(Get-CimInstance Win32_Process|Where-Object{$_.Name -eq 'node.exe' -and "$($_.CommandLine)".Contains($env:K)}).Count)"`;
+  const r=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-Command',code],{encoding:'utf8',windowsHide:true,env:{...process.env,S:script,L:s.p('log.txt'),N:process.execPath,E:s.p('ends.js'),K:s.p('stuck.js'),TEMP:s.p('temp')}});
+  assert.match(r.stdout,/code 7/,r.stdout+r.stderr);assert.match(r.stdout,/stopped: it did nothing/);assert.match(r.stdout,/left 0/);assert.match(fs.readFileSync(s.p('log.txt'),'utf8'),/two words/);
+});

@@ -75,24 +75,44 @@ function Install-Programs($list) {
   }
   return $wrong
 }
+# Like Invoke-Logged, for steps that can take long. It stops one only when it is stuck: no output and no work done for 20 minutes.
+function Invoke-Watched([string]$exe, [string[]]$list, [double]$QuietMinutes = 20) {
+  $out = Join-Path $env:TEMP ('nimbus-step-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)); $line = ($list | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' '
+  $run = Start-Process -FilePath $exe -ArgumentList $line -NoNewWindow -PassThru -RedirectStandardOutput "$out.txt" -RedirectStandardError "$out.err"; $null = $run.Handle
+  $seen = ''; $since = Get-Date; $stuck = $false
+  while (-not $run.WaitForExit(5000)) {
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, KernelModeTime, UserModeTime); $ids = @($run.Id)
+    do { $n = $ids.Count; $ids = @($ids + @($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId }) | Select-Object -Unique) } while ($ids.Count -gt $n)
+    # A program that only waits still uses a little time, so only every full 5 seconds of work count.
+    $work = [math]::Floor((($all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { $_.KernelModeTime + $_.UserModeTime } | Measure-Object -Sum).Sum) / 5e7)
+    $now = "$work $((Get-Item -LiteralPath "$out.txt").Length) $((Get-Item -LiteralPath "$out.err").Length)"; if ($now -ne $seen) { $seen = $now; $since = Get-Date }
+    if (((Get-Date) - $since).TotalMinutes -ge $QuietMinutes) { $stuck = $true; $null = Invoke-Logged (Join-Path $env:SystemRoot 'System32\taskkill.exe') @('/PID', "$($run.Id)", '/T', '/F'); break }
+  }
+  foreach ($x in "$out.txt", "$out.err") { try { Get-Content -LiteralPath $x -Encoding UTF8 | Where-Object { $_ -notmatch '% of [\d.]+ MiB' } | ForEach-Object { Add-Content -LiteralPath $log -Encoding UTF8 -Value "      $_" } } catch { } }
+  if ($stuck) { throw "it did nothing for $QuietMinutes minutes and was stopped" }; return $run.ExitCode
+}
 # Packages and browsers come last: they need Python, Node and the restored folders.
 function Install-Packages($list) {
-  $wrong = @(); $node = Join-Path $env:ProgramFiles 'nodejs'; if ($env:Path -notlike "*$node*") { $env:Path = "$node;$env:Path" }
+  $wrong = @(); $node = Join-Path $env:ProgramFiles 'nodejs'
+  # What was installed a moment ago, Git above all, is only in Windows' own search path and not yet in the one of this window.
+  $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path, $node) | Where-Object { $_ } | ForEach-Object { $_.Trim(';') }) -join ';'
   foreach ($p in $list) {
     try {
       $target = Get-Place $p.target
       if ($p.kind -eq 'pip') {
         Say "   $($p.name): $($p.version)"; $file = Join-Path $env:TEMP 'nimbus-python-packages.txt'; [IO.File]::WriteAllLines($file, [string[]]$p.packages)
         # Exactly the old list, so nothing else may be chosen in its place.
-        $code = Invoke-Logged (Get-Place $p.exe) @('-m','pip','install','--no-deps','--disable-pip-version-check','--no-warn-script-location','--progress-bar','off','--retries','10','-r',$file)
+        $code = Invoke-Watched (Get-Place $p.exe) @('-m','pip','install','--no-deps','--disable-pip-version-check','--no-warn-script-location','--progress-bar','off','--retries','10','-r',$file)
         Remove-Item -LiteralPath $file -Force; if ($code -ne 0) { throw "pip ended with code $code" }
       } elseif ($p.kind -eq 'npm') {
         Say "   $($p.name): $($p.packages -join ', ')"; New-Item -ItemType Directory -Force -Path $target | Out-Null
-        $code = Invoke-Logged (Join-Path $node 'node.exe') (@((Join-Path $node 'node_modules\npm\bin\npm-cli.js'),'install','--global','--prefix',$target,'--no-audit','--no-fund','--loglevel','error') + @($p.packages))
+        $code = Invoke-Watched (Join-Path $node 'node.exe') (@((Join-Path $node 'node_modules\npm\bin\npm-cli.js'),'install','--global','--prefix',$target,'--no-audit','--no-fund','--loglevel','error') + @($p.packages))
         if ($code -ne 0) { throw "npm ended with code $code" }
       } elseif ($p.kind -eq 'playwright') {
         Say "   $($p.name): $($p.folders -join ', ')"; $cli = Get-Place $p.cli; if (-not (Test-Path -LiteralPath $cli)) { throw "$cli is missing" }
-        $env:PLAYWRIGHT_BROWSERS_PATH = $target; try { $code = Invoke-Logged (Join-Path $node 'node.exe') (@($cli,'install') + @($p.browsers)) } finally { $env:PLAYWRIGHT_BROWSERS_PATH = $null }
+        # An older Playwright gets stuck with a newer Node. The one for Python brings the Node that fits it.
+        $own = Join-Path (Split-Path -Parent (Split-Path -Parent $cli)) 'node.exe'; if (-not (Test-Path -LiteralPath $own)) { $own = Join-Path $node 'node.exe' }
+        $env:PLAYWRIGHT_BROWSERS_PATH = $target; try { $code = Invoke-Watched $own (@($cli,'install') + @($p.browsers)) } finally { $env:PLAYWRIGHT_BROWSERS_PATH = $null }
         $miss = @($p.folders | Where-Object { -not (Test-Path -LiteralPath (Join-Path $target $_)) }); if ($code -ne 0 -or $miss) { throw "code $code, missing: $($miss -join ', ')" }
       } else { throw "unknown kind $($p.kind)" }
     } catch { $wrong += "$($p.name): $($_.Exception.Message)"; Say "   ! $($p.name): $($_.Exception.Message)" 'Yellow' }
