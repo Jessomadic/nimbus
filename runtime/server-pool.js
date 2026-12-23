@@ -33,14 +33,15 @@ async function ready(c){
   return (await Promise.all(urls.map(healthy))).every(Boolean);
 }
 
-export function poolBusy({q,queues,terminals}){
+// A question to the owner can stay open for days, and the task behind it needs no model until it is
+// answered: neither keeps the models awake. `parked` lists those tasks.
+export function poolBusy({q,queues,terminals,parked}){
   const snapshot=queues();
   if(Object.values(snapshot).some(s=>s.active||s.queued))return true;
-  if(q("SELECT 1 FROM task_questions WHERE status='pending' LIMIT 1").get() ||
-     q("SELECT 1 FROM approvals WHERE status='pending' LIMIT 1").get() ||
+  if(q("SELECT 1 FROM approvals WHERE status='pending' LIMIT 1").get() ||
      q("SELECT 1 FROM runs WHERE status='waiting_tool' LIMIT 1").get() ||
      q("SELECT 1 FROM ob_outbox WHERE state='dispatching' LIMIT 1").get())return true;
-  return !restartDrainStatus({q,queues:()=>snapshot,terminals}).ready;
+  return !restartDrainStatus({q,queues:()=>snapshot,terminals,parked}).ready;
 }
 
 // Only inference takes a lease. Settings pages, health probes and catalog
@@ -78,9 +79,9 @@ export function createPool({now=Date.now,check=ready,command=control}={}){
   };
 }
 export const serverPool=createPool();
-export function watchPool({config,q,queues,terminals}){
+export function watchPool({config,q,queues,terminals,parked}){
   const timer=setInterval(()=>{
-    Promise.resolve().then(()=>serverPool.tick(config(),()=>poolBusy({q,queues,terminals}))).catch(error=>console.warn('Local server idle check:',error.message));
+    Promise.resolve().then(()=>serverPool.tick(config(),()=>poolBusy({q,queues,terminals,parked}))).catch(error=>console.warn('Local server idle check:',error.message));
   },30000);
   timer.unref();
   return ()=>clearInterval(timer);

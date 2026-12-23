@@ -77,7 +77,7 @@ const bootSourceHash = maintenance.inventory().hash;
 const startedAt = new Date().toISOString();
 
 await migrateConnectorSecrets();
-const stopPoolWatch=watchPool({config,q,queues:runtimeQueues,terminals});
+const stopPoolWatch=watchPool({config,q,queues:runtimeQueues,terminals,parked:parkedQuestionRuns});
 await startLocalService().catch(error=>console.error('Local inference not ready at boot:',error.message));
 // Recovery is deferred until host grant resolver exists (no handoff queue escape).
 startScheduler();

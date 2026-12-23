@@ -35,9 +35,19 @@ test('real pending decisions, delegated jobs and active requests prevent parking
     db.exec("CREATE TABLE runs(status);CREATE TABLE task_questions(status);CREATE TABLE approvals(status);CREATE TABLE tool_calls(state);CREATE TABLE ob_outbox(state);INSERT INTO runs VALUES('needs_review'),('done'),('error')");
     const busy=(n=0)=>poolBusy({q:s=>db.prepare(s),queues:()=>({workers:{active:0,queued:0},fast:{active:n,queued:0}}),terminals:{active:()=>[]}});
     assert.equal(busy(),false);assert.equal(busy(1),true);
-    for(const [table,status] of [['task_questions','pending'],['approvals','pending'],['runs','queued'],['runs','waiting_tool'],['runs','waiting_input'],['tool_calls','running'],['ob_outbox','dispatching']]){
+    for(const [table,status] of [['approvals','pending'],['runs','queued'],['runs','waiting_tool'],['runs','waiting_input'],['tool_calls','running'],['ob_outbox','dispatching']]){
       db.prepare('INSERT INTO '+table+' VALUES(?)').run(status);assert.equal(busy(),true);db.exec('DELETE FROM '+table);
     }
+  }finally{db.close();}
+});
+
+test('an open question to the owner does not keep the models awake, other waiting work does',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec("CREATE TABLE runs(id INTEGER,status);CREATE TABLE task_questions(status);CREATE TABLE approvals(status);CREATE TABLE tool_calls(run_id INTEGER,name,state);CREATE TABLE ob_outbox(state);INSERT INTO runs VALUES(7,'waiting_input');INSERT INTO task_questions VALUES('pending');INSERT INTO tool_calls VALUES(7,'request_user_input','running')");
+    const busy=parked=>poolBusy({q:s=>db.prepare(s),queues:()=>({workers:{active:0,queued:0}}),terminals:{active:()=>[]},parked});
+    assert.equal(busy(()=>[7]),false);assert.equal(busy(()=>[]),true,'a waiting task that no question explains still counts');
+    db.exec("INSERT INTO runs VALUES(8,'running')");assert.equal(busy(()=>[7]),true);
   }finally{db.close();}
 });
 
