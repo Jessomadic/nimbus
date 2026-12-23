@@ -5,7 +5,8 @@
 # since the last verified scan: the protected root ACL means only the owner,
 # SYSTEM or Administrators can add items, and adding, moving or renaming an
 # item updates its parent directory's modification time. A weekly Full scan
-# covers in-place ACL edits by an administrator.
+# covers in-place ACL edits by an administrator. The large folder of Lumos
+# (data\hermes) is checked itself every time and item by item in the Full scan.
 param([ValidateSet('Full','Incremental')][string]$Mode='Incremental')
 $ErrorActionPreference='Stop'
 $nimbusStarted=[DateTime]::UtcNow
@@ -57,7 +58,11 @@ while($nimbusQueue.Count){
   foreach($nimbusItem in $nimbusDir.EnumerateFileSystemInfos()){
     $nimbusTotal++
     if($nimbusItem.Attributes -band [IO.FileAttributes]::ReparsePoint){$nimbusLinks.Add($nimbusItem.FullName);continue}
-    if($nimbusItem -is [IO.DirectoryInfo]){$nimbusItems.Add($nimbusItem);$nimbusQueue.Enqueue($nimbusItem);continue}
+    if($nimbusItem -is [IO.DirectoryInfo]){
+      $nimbusItems.Add($nimbusItem)
+      if($Mode -eq 'Full' -or $nimbusItem.FullName -ne (Join-Path $nimbusDataRoot 'hermes')){$nimbusQueue.Enqueue($nimbusItem)}
+      continue
+    }
     if($nimbusCheckFiles -or $nimbusItem.LastWriteTimeUtc -ge $nimbusSince -or $nimbusItem.CreationTimeUtc -ge $nimbusSince){$nimbusItems.Add($nimbusItem)}
   }
 }

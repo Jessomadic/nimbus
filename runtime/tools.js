@@ -97,7 +97,7 @@ function workerPath(botId, relative = '.') { return path.resolve(botDir(botId), 
 // (and its older Documents location, still named in remembered facts) is the
 // stopped backend's state: reading it gives stale data and writing it edits data
 // Nimbus never uses. Any Lumos tool call naming it is refused with the Nimbus path.
-const HERMES_HOME=/[A-Za-z]:(?:\\\\|\\|\/)+(?:Projects(?:\\\\|\\|\/)+Lumos|Users(?:\\\\|\\|\/)+[^\\\/"]+(?:\\\\|\\|\/)+Documents)(?:\\\\|\\|\/)+HermesPilot(?:\\\\|\\|\/)+home(?![\w-])/i;
+const HERMES_HOME=/[A-Za-z]:(?:\\\\|\\|\/)+(?:Projects(?:\\\\|\\|\/)+Lumos(?:-old)?|Nimbus(?:\\\\|\\|\/)+data(?:\\\\|\\|\/)+hermes|Users(?:\\\\|\\|\/)+[^\\\/"]+(?:\\\\|\\|\/)+Documents)(?:\\\\|\\|\/)+HermesPilot(?:\\\\|\\|\/)+home(?![\w-])/i;
 export function lumosHermesHomeError(args,homeDir){
   const text=JSON.stringify(args??{});
   const match=text.match(HERMES_HOME);

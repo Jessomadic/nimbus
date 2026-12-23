@@ -12,10 +12,11 @@ import {createHash} from 'node:crypto';
 import {DatabaseSync,backup} from 'node:sqlite';
 import {DATA_DIR} from '../runtime/data-dir.js';
 import {config} from '../runtime/config.js';
+import {lumosFolder} from '../runtime/lumos-folder.js';
 import {fileURLToPath} from 'node:url';
 
 const argv=process.argv.slice(2),opt=f=>{const i=argv.indexOf(f);return i>=0?argv[i+1]:null;};
-const hermes=path.resolve(opt('--hermes-home')||'F:/Projects/Lumos/HermesPilot/home');
+const hermes=path.resolve(opt('--hermes-home')||lumosFolder('HermesPilot','home'));
 const agentsFile=path.resolve(opt('--agents')||path.join(path.dirname(hermes),'AGENTS.md'));
 const dry=argv.includes('--dry-run');
 const ownerName=opt('--owner-name')||config().lumos?.ownerName||'the owner';
@@ -67,7 +68,7 @@ ${keep.map(p=>'- '+p).join('\n')}
 }
 
 export function homeNote(home){
-  return `Your Lumos home is ${home}. Your data (trackers, run records, feedback), scripts, memories and skills live there, and the scheduled checks run from there. Remembered facts and skills may still name F:\\Projects\\Lumos\\HermesPilot\\home or Documents\\HermesPilot\\home: that is the retired Hermes copy, which Nimbus never reads. Use the same relative path under your Lumos home, and never read or change the Hermes copy.`;
+  return `Your Lumos home is ${home}. Your data (trackers, run records, feedback), scripts, memories and skills live there, and the scheduled checks run from there. Remembered facts and skills may still name ${hermes}, F:\\Projects\\Lumos\\HermesPilot\\home or Documents\\HermesPilot\\home: that is the retired Hermes copy, which Nimbus never reads. Use the same relative path under your Lumos home, and never read or change the Hermes copy.`;
 }
 export function ensureIntegrationsLink(root,target){
   const link=path.join(root,'integrations');

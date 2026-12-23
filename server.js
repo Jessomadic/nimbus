@@ -21,6 +21,7 @@ import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,parkedQuestionRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
 import { config, saveConfig, ROOT } from './runtime/config.js';
+import { lumosFolder } from './runtime/lumos-folder.js';
 import {BranchHostSnapshot,branchHostApi} from './runtime/branch-host-snapshot.js';
 import {configureBranchHost,enqueueCommittedRun} from './runner.js';
 import {compactConversation} from './runtime/compact.js';
@@ -1012,7 +1013,7 @@ lumosSchedules.start();
 route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
 // The lumos-memory server's CLI modes (integration/lumos-memory/server.py).
 function lumosMemoryHooks(){
-  const py='F:/Projects/Lumos/HermesPilot/integrations/.venv/Scripts/python.exe',script=path.join(ROOT,'integration','lumos-memory','server.py'),home=path.join(DATA_DIR,'lumos','home');
+  const py=lumosFolder('HermesPilot','integrations','.venv','Scripts','python.exe'),script=path.join(ROOT,'integration','lumos-memory','server.py'),home=path.join(DATA_DIR,'lumos','home');
   const run=(args,input,timeout)=>new Promise((resolve,reject)=>{
     if(!fs.existsSync(path.join(home,'current.json'))||!fs.existsSync(script))return resolve(null);
     const child=spawn(py,['-B',script,'--home',home,...args],{windowsHide:true,stdio:['pipe','pipe','ignore']});

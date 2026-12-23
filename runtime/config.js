@@ -3,13 +3,15 @@ import { createHash } from 'node:crypto';
 import {validateMcpScopes,policyHash,policyView} from './mcp-scope.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Stands alone on purpose: this file is also used without the rest of the program.
+const LUMOS_FOLDER = path.resolve(process.env.NIMBUS_DATA || './data', 'hermes');
 // Lumos (iMessage) connection settings; file-only (see runtime/lumos-config.js).
 export const LUMOS_DEFAULTS={
   enabled:false,
   ingressPort:8646,
   bridgeUrl:'http://127.0.0.1:12345',
-  bridgeConfigPath:'F:/Projects/Lumos/OpenBubblesResearch/bridge/config.json',
-  ownerConfigPath:'F:/Projects/Lumos/HermesPilot/route.json',
+  bridgeConfigPath:path.join(LUMOS_FOLDER,'OpenBubblesResearch','bridge','config.json'),
+  ownerConfigPath:path.join(LUMOS_FOLDER,'HermesPilot','route.json'),
   completeUrl:'http://127.0.0.1:12436/complete',
   botId:null,
   homeDir:'',
@@ -85,7 +87,7 @@ export const defaults = {
   toolDevelopment: { maxAutomaticContinuations: 3, maxAutomaticRepairs: 2 },
   context: { automaticCompression: true, maxHistoryChars: 240000, maxToolChars: 12000 },
   browser: { enabled: true, headless: true, channel: '', maxGroups: 12, maxTabsPerGroup: 8 },
-  // Backups. keep: good backups that stay, per day, week and month. lumosFolder: the Lumos project folder.
+  // Backups. keep: good backups that stay, per day, week and month. lumosFolder: the folder of Lumos, used by the whole program (runtime/lumos-folder.js).
   // extraFolders: more folders to save, [{name, path}]. leftOut: paths never saved. optional: paths of other
   // projects; when one of them cannot be saved, the backup only mentions it.
   backup: { keep: { daily: 14, weekly: 8, monthly: 12 }, lumosFolder: '', extraFolders: [], leftOut: [], optional: [] },

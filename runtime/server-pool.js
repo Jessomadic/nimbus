@@ -4,11 +4,12 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {restartDrainStatus} from './restart-drain.js';
+import {DATA_DIR} from './data-dir.js';
 
 // The installer supplies a fixed, user-owned controller. No model text, paths
 // from the config, or request parameters are passed through to a shell.
 const run=promisify(execFile);
-const controller=path.join(process.env.LOCALAPPDATA||'.','Nimbus','ServerModels','Connect-Jesse-Models.ps1');
+const controller=path.join(DATA_DIR,'host-tools','server-models','Connect-Jesse-Models.ps1');
 export const managedPool=c=>c.local.external===true && c.local.serverIdleMinutes>0;
 export const canWakePool=c=>managedPool(c)&&process.platform==='win32'&&fs.existsSync(controller);
 async function control(action){

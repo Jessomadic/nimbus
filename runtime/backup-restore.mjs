@@ -13,6 +13,8 @@ export const KEEP=[
   'data/backups','data/backup-stage','data/backup-cache','data/backup.lock',
   'data/supervisor.lock','data/server.pid','data/stop.request','data/restore-result.json',
   'data/server.stdout.log','data/server.stderr.log','data/tools/restic',
+  // Lumos runs beside Nimbus and is not stopped by a restore. Older backups do not hold it here, and a mirror would delete it.
+  'data/hermes','data/leftovers',
 ];
 
 const low=p=>path.resolve(p).toLowerCase();

@@ -90,7 +90,7 @@ function defaultLeftOut({home, nimbus}) {
   const chats = ['sessions','archived_sessions','history.jsonl','generated_images','codex-remote-attachments','attachments','visualizations','dictation-history'];
   return [
     ...[...chats, ...lists].map(n => codex+'\\'+n),
-    nimbus+'\\data\\backups', nimbus+'\\data\\backup-stage', nimbus+'\\data\\backup-cache',
+    nimbus+'\\data\\backups', nimbus+'\\data\\backup-stage', nimbus+'\\data\\backup-cache', nimbus+'\\data\\leftovers',
     home+'\\.unsloth\\cache', home+'\\.codex\\.tmp', home+'\\.codex\\tmp',
   ].map(norm);
 }
