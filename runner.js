@@ -72,7 +72,7 @@ import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,p
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {reviews} from './runtime/citations.js';
 import {commandHint} from './runtime/command-docs.js';
-import {madeChange,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
+import {madeChange,historyShortened,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
 export const botStatus = new Map();
@@ -1020,7 +1020,8 @@ async function execute(runId,prompt) {
             };
             let r;
             try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')+(tools.some(tool=>['write_file','apply_patch'].includes(tool.function.name))?'\n'+LOCAL_PARTS:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,think:!state.localCutoffs});}
-            catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep(error.kind||'length',error.partial||{},error);continue;}
+            catch(error){if(error.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep(error.kind||'length',error.partial||{},error);continue;}
+            if(r.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;

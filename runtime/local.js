@@ -72,7 +72,8 @@ export async function fitWindow(c,messages,tools,budget,signal,earlier=0,session
     if(count>budget)continue;
     best=candidate;if(!session||!continued&&candidate.length===messages.length||roomLeft(candidate,count))break;
   }
-  if(best)return keep(best);
+  // Said aloud, because the worker now has to read again what was left out.
+  if(best){if(JSON.stringify(best).length<JSON.stringify(messages).length*0.9)Object.defineProperty(best,'shortened',{value:true});return keep(best);}
   throw failure||Object.assign(new Error('Retained user instructions, replies or unfinished actions exceed model context capacity. Full work is retained; a larger-context model or an explicit narrower task is required.'),{code:'inference_context_capacity'});
 }
 // Full GPU memory or RAM never refuses local work: the model spills from VRAM to RAM to
@@ -151,7 +152,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal: signal ? AbortSignal.any([signal, enough.signal]) : enough.signal, ...(answer ? { onText: listen } : {}) }).catch(error => {
       if (!enough.signal.aborted || signal?.aborted) throw error;
       const { tokens, message, prompt } = answer.thought();
-      throw Object.assign(localError('local_truncated', 'the local model only planned for a long time; its thinking is kept'), { kind: 'thinking', partial: partialAnswer(message), usage: { prompt_tokens: prompt || 0, completion_tokens: tokens } });
+      throw Object.assign(localError('local_truncated', 'the local model only planned for a long time; its thinking is kept'), { kind: 'thinking', shortened: !!inference.shortened, partial: partialAnswer(message), usage: { prompt_tokens: prompt || 0, completion_tokens: tokens } });
     });
     if (!response.ok) throw localError('local_http', `request failed (${response.status}): ${(await response.text()).slice(0, 600)}`);
     let data, speed;
@@ -162,11 +163,11 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     } else try { data = await response.json(); } catch (error) { throw localError('local_http', 'the local response was not valid JSON', error); }
     const message = data.choices?.[0]?.message;
     if (!message) throw localError('local_empty', 'the local model returned no assistant message');
-    if (data.choices[0].finish_reason === 'length') throw Object.assign(localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained'),{partial:partialAnswer(message),usage:data.usage});
+    if (data.choices[0].finish_reason === 'length') throw Object.assign(localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained'),{partial:partialAnswer(message),usage:data.usage,shortened:!!inference.shortened});
     lastFailure = null;
     // Writing speed only. Time spent reading the prompt has its own number; without a stream
     // the two cannot be told apart, so no speed is given then.
-    return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, tokensPerSecond: speed?.writeTps, readTokensPerSecond: speed?.readTps };
+    return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, shortened: !!inference.shortened, tokensPerSecond: speed?.writeTps, readTokensPerSecond: speed?.readTps };
     }
   }, session, priority);
 }

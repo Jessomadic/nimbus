@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {observeAssignment,observeInspection} from '../runtime/inspection-streak.js';
+import {observeAssignment,observeInspection,historyShortened} from '../runtime/inspection-streak.js';
 
 test('mixed inspection loops fail despite changing scripts, plan updates and process IDs',()=>{
   let state={};
@@ -16,6 +16,20 @@ test('mixed inspection loops fail despite changing scripts, plan updates and pro
   }
   assert.throws(()=>inspect(59),e=>e.code==='assignment_stalled' && e.pause);
 });
+test('reading again what Nimbus left out is not held against a worker, but an endless reader is still stopped',()=>{
+  const state={},read=(i,limit=24)=>observeAssignment(state,'read_file',{path:'F:/w/f'+i+'.py'},{content:'x'},limit);
+  assert.equal(historyShortened(state),false,'nothing was read yet');
+  for(let i=0;i<16;i++)read(i);
+  assert.equal(historyShortened(state),true);
+  for(let i=0;i<23;i++)read(i);
+  assert.equal(historyShortened(state),false,'only once until the next change');
+  assert.throws(()=>read(99),error=>error.code==='assignment_stalled');
+  // A change that worked opens a new window, also for this.
+  const next={};for(let i=0;i<10;i++)observeAssignment(next,'read_file',{path:'F:/w/f'+i},{content:'x'},24);historyShortened(next);
+  observeAssignment(next,'write_file',{path:'F:/w/a.py'},{path:'F:/w/a.py',bytes:3},24);for(let i=0;i<10;i++)observeAssignment(next,'read_file',{path:'F:/w/f'+i},{content:'x'},24);
+  assert.equal(historyShortened(next),true);
+});
+
 test('completed writes and checks allow productive work across multiple inspection windows',()=>{
   const state={};
   for(const [name,args,result] of [['exec_command',{command:'node -e "fs.writeFileSync(file,data)"'},{exitCode:0}],['write_file',{},{saved:true}],['run_checks',{},{pass:true}]]){

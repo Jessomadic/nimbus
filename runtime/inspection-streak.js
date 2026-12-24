@@ -51,12 +51,22 @@ export function madeChange(name, args, result) {
   const good = result?.exitCode == null || result.exitCode === 0 || /\brobocopy\b/i.test(command) && result.exitCode > 0 && result.exitCode < 8;
   return { command, acted, succeeded: !!acted && !neverRan(result) && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted && result?.pass !== false && good && !failing };
 }
+// The local model's window was full, so Nimbus left out files that this worker had read. It has to read
+// them again and must not be failed for that: the count starts anew. Once until the next change, so an
+// endless reader is still stopped. (Task 3176 stood at 16 of 24 before it had changed anything.)
+export function historyShortened(state) {
+  if (!state.assignmentInspections || state.readAgain) return false;
+  state.readAgain = true; state.assignmentInspections = ''; state.inspectionStreak = 0;
+  delete state.assignmentPages;
+  return true;
+}
 export function observeAssignment(state, name, args, result, limit=60) {
   if (NEUTRAL.has(name) || name === 'write_stdin') return;
   const { command, acted, succeeded } = madeChange(name, args, result);
   if (succeeded) {
     delete state.assignmentInspections;
     delete state.assignmentPages;
+    delete state.readAgain;
     return;
   }
   if (continuesFile(state, name, result)) return;

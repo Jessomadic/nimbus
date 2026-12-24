@@ -87,6 +87,14 @@ test('dense text that needs more tokens gets a smaller history instead of an ove
   const [body]=s.seen.bodies;assert.ok((JSON.stringify(body.messages).length*0.9+JSON.stringify(tools.slice(0,10)).length)/2.6+body.max_tokens<65536);
   assert.equal(body.messages.at(-1).tool_call_id,'c');
 });
+test('an answer says when the history before it was shortened, and only then',async t=>{
+  const {c}=await server(t);const files=n=>[{role:'user',content:'Go.'},...Array.from({length:n},(_,i)=>read('r'+i,'file'+i+'.js',20000)).flat()];
+  const ask=(messages,session)=>localChat(messages,{c,guard:async()=>{},session});
+  assert.equal((await ask(files(2),'run:a')).shortened,false);
+  assert.equal((await ask(files(40),'run:a')).shortened,true);
+  assert.equal((await ask([...files(40),...read('new','last.js',400)],'run:a')).shortened,false,'the same shortened view goes on');
+});
+
 test('small prompts are not counted, and a server that cannot count keeps the careful guess',async t=>{
   const s=await server(t);await s.chat([{role:'user',content:'hi'}]);assert.equal(s.seen.counted,0);
   const blind=await server(t,{counts:false});const long=[{role:'user',content:'Go.'},...Array.from({length:30},(_,i)=>read('r'+i,'file'+i,20000)).flat()];
