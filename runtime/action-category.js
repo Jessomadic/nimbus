@@ -33,7 +33,7 @@ export function routeAction({name,args,result,enabled=false,exact=false,mustRead
   if(name!=='read_file')return main('no_reader');
   if(result?.error||result?.truncated||typeof result?.content!=='string'||!result.sha256)return main('no_text');
   if(!enabled)return main('off');
-  if(Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit'))return main('page');
+  if(['offset','limit','startLine','endLine'].some(key=>Object.hasOwn(args,key)))return main('page');
   if(args.full===true)return main('full');
   if(result.content.length<LONG_TEXT)return main('short');
   if(exact)return main('review_task');

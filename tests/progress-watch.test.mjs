@@ -1,0 +1,90 @@
+// A stuck worker is noticed by its coordinator early, and the coordinator can correct it although
+// both use the one local model. Real server and runner; only the model's answers are scripted.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {Slots} from '../runtime/slots.js';
+import {observeAssignment} from '../runtime/inspection-streak.js';
+import {reviewDue,reviewAnswered,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),temp=(t,name)=>{const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),name)));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200}));return dir;};
+
+test('a coordinator never waits for a worker that keeps the model; workers still get their turns',async()=>{
+  const order=[],slots=new Slots(1,{sticky:{graceMs:300,maxStreak:3}}),step=(key,tag,priority=false,ms=10)=>slots.use(null,async()=>{order.push(tag);await sleep(ms);},key,priority);
+  const w1=step('W','W1',false,30);await sleep(5);const c1=step('C','C1',true),w2=step('W','W2');await Promise.all([w1,c1]);
+  assert.deepEqual(order.slice(0,2),['W1','C1'],'right after the running step, not after the worker is done');
+  slots.finish('C');await w2;
+  order.length=0;let more=6;const loop=(async()=>{while(more-->0)await step('C','C',true);})();await sleep(5);await step('W','W');await loop;
+  assert.ok(order.indexOf('W')<=3,'a busy coordinator lets others go after its full turn: '+order.join(''));
+});
+test('a turn can be handed to the coordinator before it asks for it',async()=>{
+  const order=[],slots=new Slots(1,{sticky:{graceMs:300,maxStreak:50}}),step=(key,tag)=>slots.use(null,async()=>{order.push(tag);},key);
+  await step('W','W1');slots.yieldTo('C',500);const w2=step('W','W2');await sleep(20);await step('C','C1');slots.finish('C');await w2;assert.deepEqual(order,['W1','C1','W2']);
+});
+test('the look comes at a third of the reads or after 12 quiet minutes, once per silence, and a success starts over',()=>{
+  const read=(state,now)=>{observeAssignment(state,'read_file',{path:'x'},{content:'y'},24);return reviewDue(state,24,now);};
+  let state={},now=0;const seen=[];for(let i=1;i<=12;i++)if(read(state,now+=1000))seen.push(i);assert.deepEqual(seen,[8]);
+  reviewAnswered(state,now);assert.equal(state.assignmentInspections,undefined,'a corrected worker gets a fair try');seen.length=0;for(let i=1;i<=9;i++)if(read(state,now+=1000))seen.push(i);assert.deepEqual(seen,[8]);
+  state={};for(let i=0;i<3;i++)read(state,now);observeAssignment(state,'write_file',{path:'x'},{ok:true},24);assert.equal(reviewDue(state,24,now),null);assert.equal(state.review.calls,0);
+  state={};now=0;let due=null;for(let i=1;i<=7&&!due;i++){observeAssignment(state,'exec_command',{command:'node broken.mjs'},{exitCode:1},60);due=reviewDue(state,60,now+=130000);}assert.equal(due?.reason,'no_result_for_long');
+});
+test('the report names what the worker did and which required files are missing',t=>{
+  const dir=temp(t,'nimbus-report-'),made=path.join(dir,'made.txt');fs.writeFileSync(made,'x');const calls=Array.from({length:14},(_,i)=>({name:'read_file',args:JSON.stringify({path:'F:/work/a.js',offset:i}),state:i===13?'error':'done'}));
+  const r=progressReport(calls,{state:{assignmentInspections:'1111',review:{since:0}},limit:24,startedAt:0,outputs:[made,path.join(dir,'result.json')],now:600000});
+  assert.equal(r.readsSinceLastResult,4);assert.equal(r.minutesSinceLastResult,10);assert.deepEqual(r.requiredOutputs.map(o=>o.exists),[true,false]);assert.deepEqual(r.mostUsedPaths,[{path:'F:/work/a.js',times:14}]);assert.equal(r.recentActions.length,10);assert.match(r.recentActions.at(-1),/\(failed\)$/);
+});
+test('a pattern that matches nothing is reported with the place where such files are; everything else is left alone',t=>{
+  const dir=temp(t,'nimbus-paths-').replaceAll('\\','/');fs.mkdirSync(dir+'/dev');fs.writeFileSync(dir+'/dev/a.test.mjs','');fs.mkdirSync(dir+'/node_modules/x',{recursive:true});fs.writeFileSync(dir+'/node_modules/x/b.test.mjs','');
+  const notes=assignmentPathNotes(`Copy ${dir}. Run node --test tests/*.test.mjs, not bare node --test.`);assert.equal(notes.length,1);assert.match(notes[0],/"tests\/\*\.test\.mjs" matches no file/);assert.match(notes[0],/dev\/\*\.test\.mjs \(1\)/);assert.doesNotMatch(notes[0],/node_modules/);
+  for(const text of [`Run dev/*.test.mjs in ${dir}`,`Write new/*.png into ${dir}`,'Run tests/*.test.mjs',`Read ${dir}/dev/a.test.mjs`])assert.deepEqual(assignmentPathNotes(text),[],text);
+});
+
+test('end to end: the stuck worker is corrected by its coordinator and finishes',{timeout:120000},async t=>{
+  let app,model,db;t.after(async()=>{db?.close();if(app&&app.exitCode===null){app.kill();await new Promise(r=>app.once('exit',r));}model?.closeAllConnections();model?.close();});
+  const repo=fileURLToPath(new URL('..',import.meta.url)),dir=temp(t,'nimbus-watch-'),data=path.join(dir,'data'),shared=path.join(data,'shared','watch'),log=[];fs.mkdirSync(shared,{recursive:true});
+  const port=()=>new Promise(r=>{const s=http.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});}),modelPort=await port(),appPort=await port();
+  const project=dir.replaceAll('\\','/');let workerId,outputRoot,check,checkHash;const says=(text)=>({content:text}),calls=(name,args)=>({tool_calls:[{index:0,id:'c'+Math.random().toString(36).slice(2,9),type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+  const last=(messages,name)=>{const ids=new Set(messages.flatMap(m=>m.tool_calls||[]).filter(c=>c.function.name===name).map(c=>c.id));const found=messages.filter(m=>m.role==='tool'&&ids.has(m.tool_call_id)).at(-1);try{return found&&JSON.parse(found.content);}catch{return null;}};
+  const coordinator=messages=>{
+    const asked=last(messages,'ask_worker'),result=last(messages,'worker_result'),sent=last(messages,'send_child_context');
+    if(!asked?.runId)return calls('ask_worker',{to:String(workerId),executionScope:'execution',task:'WORKER_TASK write the result',completionDescriptor:{version:2,outputRoot,inputPins:[{path:check,sha256:checkHash}],sourcePins:[{path:check,sha256:checkHash}],outputs:[outputRoot+'/result.json'],steps:[{id:'check-1',check:{args:{runner:'node_test',path:project,files:[check]},assertions:[{path:'pass',equals:true}]}}]}});
+    if(result?.needsYourReview&&!sent){log.push({review:result});return calls('send_child_context',{childRunId:asked.runId,requestId:'fix-1',text:'CORRECTION: write result.json now'});}
+    if(result&&!['queued','routing','running','waiting_local'].includes(result.status))return says('Finished: worker is '+result.status);
+    return calls('worker_result',{runId:asked.runId});
+  };
+  const worker=messages=>{
+    if(!JSON.stringify(messages).includes('CORRECTION: write result.json now')){const n=log.filter(x=>x.read).length;log.push({read:1});return calls('read_file',{path:path.join(shared,'note'+n+'.txt')});}
+    if(!last(messages,'write_file'))return calls('write_file',{path:outputRoot+'/result.json',content:'{"ok":true}'});
+    if(!last(messages,'run_checks'))return calls('run_checks',{runner:'node_test',path:project,files:[check]});
+    // Finished only after reading back what was written.
+    if(!String(last(messages,'read_file')?.path||'').endsWith('result.json'))return calls('read_file',{path:outputRoot+'/result.json'});
+    return says('Result written and checked.');
+  };
+  model=http.createServer(async(req,res)=>{let raw='';for await(const c of req)raw+=c;const json=v=>{res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(v));};
+    if(req.url==='/v1/models')return json({data:[{id:'m',loaded:true,context_length:131072}]});if(req.url==='/v1/status')return json({active_model:'m',loaded:['m'],context_length:131072});if(req.url==='/api/health')return json({status:'ok'});
+    if(req.url==='/v1/chat/completions'){const body=JSON.parse(raw),isWorker=JSON.stringify(body.messages).includes('Task from ')&&!(body.tools||[]).some(x=>x.function.name==='send_child_context');log.push({turn:isWorker?'worker':'coordinator'});const delta=(isWorker?worker:coordinator)(body.messages);await sleep(30);
+      if(!body.stream)return json({model:'m',choices:[{finish_reason:'stop',message:{role:'assistant',content:'',...delta}}],usage:{prompt_tokens:10,completion_tokens:5}});
+      res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: '+JSON.stringify({model:'m',choices:[{index:0,delta}]})+'\n\n');res.write('data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:delta.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:5}})+'\n\n');return res.end('data: [DONE]\n\n');}
+    res.writeHead(404);res.end('{}');});
+  await new Promise(r=>model.listen(modelPort,'127.0.0.1',r));
+  const config=path.join(dir,'config.json');fs.writeFileSync(config,JSON.stringify({cloud:{enabled:false},claude:{enabled:false},browser:{enabled:false},mcpServers:{},workers:{inspectionLimit:12,permissionMode:'all'},local:{enabled:true,external:true,baseUrl:`http://127.0.0.1:${modelPort}/v1`,healthUrl:`http://127.0.0.1:${modelPort}/api/health`,model:'m',approvedModels:['m'],contextTokens:131072,managed:{enabled:false,autoStart:false}}}));
+  const env={};for(const k of ['PATH','Path','SYSTEMROOT','SystemRoot','SystemDrive','TEMP','TMP','COMSPEC','APPDATA','LOCALAPPDATA','PROGRAMFILES','USERPROFILE','HOME'])if(process.env[k])env[k]=process.env[k];
+  let out='';app=spawn(process.execPath,['--no-warnings','server.js'],{cwd:repo,env:{...env,HOST:'127.0.0.1',PORT:String(appPort),NIMBUS_HTTPS_PORT:'0',NIMBUS_DATA:data,NIMBUS_CONFIG:config,NIMBUS_PASSWORD:'x'.repeat(40)},windowsHide:true,stdio:['ignore','pipe','pipe']});app.stdout.on('data',d=>out+=d);app.stderr.on('data',d=>out+=d);
+  const base='http://127.0.0.1:'+appPort;for(let i=0;;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}if(i>200||app.exitCode!==null)throw new Error('server: '+out.slice(-1500));await sleep(100);}
+  const admin=fs.readFileSync(path.join(data,'admin.token'),'utf8').trim(),api=async(method,route,body)=>{const r=await fetch(base+route,{method,headers:{'content-type':'application/json','x-nimbus-admin':admin},body:body&&JSON.stringify(body)});const v=await r.json();if(!r.ok)throw new Error(route+' '+r.status+' '+JSON.stringify(v));return v;};
+  const root=await api('POST','/api/templates/orchestrator/add',{}),made=await api('POST','/api/bots',{name:'Maker',role:'Makes files'});workerId=made.id;await api('PATCH','/api/bots/'+made.id,{tools:['read_file','write_file','list_files','run_checks'],parent_bot_id:root.id});
+  outputRoot=path.join(data,'bots',String(made.id),'artifacts','w1').replaceAll('\\','/');check=path.join(shared,'check.test.mjs').replaceAll('\\','/');fs.writeFileSync(check,`import test from 'node:test';import fs from 'node:fs';test('result',()=>{JSON.parse(fs.readFileSync(${JSON.stringify(outputRoot+'/result.json')},'utf8'));});\n`);for(let i=0;i<30;i++)fs.writeFileSync(path.join(shared,'note'+i+'.txt'),'note '+i+' '+'text '.repeat(i+3));checkHash=createHash('sha256').update(fs.readFileSync(check)).digest('hex');
+  await api('POST','/api/threads/bot:'+root.id+'/messages',{text:'Please get the result made.'});
+  const {DatabaseSync}=await import('node:sqlite');db=new DatabaseSync(path.join(data,'nimbus.db'),{readOnly:true});let runs=[];
+  for(let i=0;i<200;i++){runs=db.prepare('SELECT id,bot_id,status,last_error FROM runs ORDER BY id').all();if(runs[0]&&['done','error','paused','needs_review','stopped'].includes(runs[0].status))break;await sleep(200);}
+  const why=JSON.stringify(runs)+' '+JSON.stringify(log.slice(-12)).slice(0,1500)+' '+db.prepare("SELECT name,substr(result,1,400) r FROM tool_calls ORDER BY rowid DESC LIMIT 4").all().map(x=>x.name+': '+x.r).join(' || ')+out.slice(-300);
+  const child=runs.find(r=>r.bot_id===workerId);assert.equal(child?.status,'done',why);assert.equal(runs[0].status,'done',why);
+  const review=log.find(x=>x.review)?.review;assert.match(review.needsYourReview,/nothing after 4 reads/);assert.equal(review.progress.requiredOutputs[0].exists,false);assert.ok(review.progress.recentActions.every(a=>a.startsWith('read_file')));
+  assert.ok(log.filter(x=>x.read).length<=6,'corrected right away, long before the limit of 12: '+log.filter(x=>x.read).length);
+  assert.equal(db.prepare("SELECT count(*) n FROM task_events WHERE type='assignment.review_requested'").get().n,1);
+});

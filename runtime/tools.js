@@ -76,7 +76,7 @@ export const coreTools = [
     { action: { type: 'string', enum: ['status', 'snapshot', 'validate', 'apply'] }, snapshotId: text }, ['action']),
   spec('shell', 'Run a command on the Windows host in your workspace. Use for coding, builds and system tools. Side effects are journaled; do not replay uncertain actions.',
     { command: text, cwd: text, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600 } }, ['command']),
-  spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. Relative paths use your private workspace.', { path: text, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
+  spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. For known line numbers use startLine and endLine instead. Relative paths use your private workspace.', { path: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1}, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
   spec('write_file', 'Write a UTF-8 file, creating parent folders. Relative paths use your private workspace. Returns its absolute path, byte count and SHA-256.', { path: text, content: text }, ['path', 'content']),
   spec('list_files', 'List a directory with names, types and file sizes.', { path: text }),
   spec('shared_note', 'Read or update shared project knowledge. Keys are relative to the shared knowledge folder. Omit content to read. Returns the absolute path and full-file SHA-256; read previews may be truncated.', { key: text, content: text }, ['key']),
@@ -218,7 +218,10 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
     const file = workerPath(bot.id, args.path);
     // Local workers also send question and full; those choose who reads, not what is read.
     const {question,full,...read}=args;
-    return readWorkerFile(file,read);
+    const page=readWorkerFile(file,read);
+    // A very small page is nearly always line numbers given as characters.
+    if(question&&!page.error&&read.startLine===undefined&&read.offset!==undefined&&Number.isSafeInteger(read.limit)&&read.limit<500&&page.hasMore)page.note='offset and limit count characters, so this is only a small piece. If you meant line numbers, call read_file with startLine and endLine.';
+    return page;
   }
   if (name === 'write_file') {
     const file = workerPath(bot.id, args.path); fs.mkdirSync(path.dirname(file), { recursive: true });

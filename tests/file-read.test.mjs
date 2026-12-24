@@ -37,3 +37,12 @@ test('actual reads stay bounded when a file grows after its initial stat',()=>{
  try{const r=readWorkerFile(p);assert.equal(r.code,'file_too_large');assert.equal(Object.hasOwn(r,'content'),false);assert.ok(observed<=256001);}finally{fs.readSync=read;}
 });
 test.after(()=>{assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^nimbus-file-pages-/);fs.rmSync(root,{recursive:true,force:true});});
+test('lines are read as whole lines, exactly as in the file, and pages continue at the next line',()=>{
+ const lines=Array.from({length:700},(_,i)=>'line '+(i+1)+' é '+'x'.repeat(i%40)),p=file('lines.js',lines.join('\r\n')+'\r\n'),all=fs.readFileSync(p,'utf8');
+ const r=readWorkerFile(p,{startLine:430,endLine:480});
+ assert.equal(r.content,lines.slice(429,480).join('\r\n')+'\r\n');assert.deepEqual([r.startLine,r.endLine,r.totalLines,r.nextLine,r.hasMore],[430,480,700,481,true]);assert.equal(all.slice(r.offset,r.nextOffset),r.content,'offsets fit the character pages');
+ let text='',next=1,pages=0;while(next){const page=readWorkerFile(p,{startLine:next,endLine:700});assert.equal(page.error,undefined);assert.ok(JSON.stringify(page).length<=10000);text+=page.content;next=page.nextLine;pages++;}assert.equal(text,all);assert.ok(pages>1);
+ assert.equal(readWorkerFile(p,{startLine:699,endLine:900}).endLine,700);assert.equal(readWorkerFile(p,{startLine:5}).endLine,104);assert.equal(readWorkerFile(p,{endLine:2}).startLine,1);
+ for(const args of [{startLine:0},{startLine:9,endLine:3},{startLine:701},{startLine:1,offset:0},{startLine:1.5}])assert.equal(readWorkerFile(p,args).code,'invalid_lines',JSON.stringify(args));
+ assert.equal(readWorkerFile(file('long.txt','a'.repeat(30000)+'\nb'),{startLine:1,endLine:1}).code,'line_too_long');assert.equal(readWorkerFile(file('last.txt','a\nb'),{startLine:2,endLine:2}).content,'b');
+});

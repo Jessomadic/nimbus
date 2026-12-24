@@ -65,7 +65,7 @@ async function fitWindow(c,messages,tools,budget,signal,earlier=0){
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, earlier = 0, onProgress = null } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, earlier = 0, onProgress = null, priority = false } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
@@ -148,7 +148,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     // the two cannot be told apart, so no speed is given then.
     return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, tokensPerSecond: speed?.writeTps, readTokensPerSecond: speed?.readTps };
     }
-  }, session);
+  }, session, priority);
 }
 export function releaseLocalSession(session) { localSlots.finish(session); }
 export async function localCatalog(c = config()) {

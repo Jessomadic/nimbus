@@ -960,7 +960,7 @@ function liveStats(t, live) {
   if (live?.phase === 'waiting') { text = 'waiting for its turn'; title = 'Another task is using this model right now'; }
   else if (live?.phase === 'starting') { text = 'getting ready'; title = 'The model is being woken up if it was asleep'; }
   else if (live?.phase === 'searching') { text = 'searching a file'; title = 'The small, fast model looks for the relevant passages'; }
-  else if (live?.phase === 'reading') { const share = live.total > 0 ? Math.min(100, Math.floor(live.processed / live.total * 100)) : null; text = 'reading' + (share === null ? '' : ` ${share}%`) + per(live.tps); title = live.total > 0 ? `${live.processed.toLocaleString()} of ${live.total.toLocaleString()} input tokens, ${(live.cached || 0).toLocaleString()} of them from the cache` : 'The model is reading its input'; }
+  else if (live?.phase === 'reading') { const share = live.total > 0 ? Math.min(100, Math.floor(live.processed / live.total * 100)) : null; text = 'processing input' + (share === null ? '' : ` ${share}%`) + per(live.tps); title = live.total > 0 ? `${live.processed.toLocaleString()} of ${live.total.toLocaleString()} input tokens, ${(live.cached || 0).toLocaleString()} of them from the cache` : 'The model takes in its instructions and the results so far, before it can answer'; }
   else if (live?.phase === 'writing') { text = 'writing' + per(live.tps); title = `${(live.tokens || 0).toLocaleString()} tokens written in this step`; }
   return `${model ? `<span class="assignment-model" title="${esc(full)}">${esc(model)}</span>` : ''}${text ? `<span class="assignment-speed" title="${esc(title)}">${esc(text)}</span>` : ''}`;
 }

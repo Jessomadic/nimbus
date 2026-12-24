@@ -15,7 +15,7 @@ const liveStats=new Function('esc',pick('liveStats')+'\nreturn liveStats;')(s=>S
 test('the live line names the model that works at this moment and what it does',()=>{
   const t={model:'Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002',tokens:{tps:24.5}},text=live=>liveStats(t,live).replace(/<[^>]+>/g,'|').replace(/\|+/g,'|');
   assert.equal(text(null),'|Qwen4-35B-A3B-UD-Q5_K_XL|24.5 tok/s|');
-  assert.equal(text({phase:'reading',model:t.model,processed:4300,total:10000,cached:1000,tps:130.4}),'|Qwen4-35B-A3B-UD-Q5_K_XL|reading 43% · 130.4 tok/s|');
+  assert.equal(text({phase:'reading',model:t.model,processed:4300,total:10000,cached:1000,tps:130.4}),'|Qwen4-35B-A3B-UD-Q5_K_XL|processing input 43% · 130.4 tok/s|');
   assert.equal(text({phase:'writing',model:t.model,tokens:12,tps:23.9}),'|Qwen4-35B-A3B-UD-Q5_K_XL|writing · 23.9 tok/s|');
   assert.equal(text({phase:'searching',model:'Qwen2.5-Coder-3B-Instruct'}),'|Qwen2.5-Coder-3B-Instruct|searching a file|');
   assert.equal(text({phase:'waiting',model:t.model}),'|Qwen4-35B-A3B-UD-Q5_K_XL|waiting for its turn|');

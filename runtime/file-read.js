@@ -4,7 +4,13 @@ import {createHash} from 'node:crypto';
 
 const high=n=>n>=0xd800&&n<=0xdbff,low=n=>n>=0xdc00&&n<=0xdfff;
 export function readWorkerFile(file,args={}){
- const paged=Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit');
+ const byLine=Object.hasOwn(args,'startLine')||Object.hasOwn(args,'endLine');
+ const paged=byLine||Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit');
+ if(byLine){
+  const first=args.startLine??1,last=args.endLine??first+99;
+  if(!Number.isSafeInteger(first)||first<1||!Number.isSafeInteger(last)||last<first)return {path:file,error:'startLine and endLine are line numbers from 1, endLine not before startLine.',code:'invalid_lines'};
+  if(Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit'))return {path:file,error:'Use either startLine and endLine (lines) or offset and limit (characters), not both.',code:'invalid_lines'};
+ }
  const offset=args.offset===undefined?0:args.offset,limit=args.limit===undefined?4000:args.limit;
  if(paged&&(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<2||limit>4000))return {path:file,error:'Paging needs a nonnegative integer offset and a limit from 2 to 4000 UTF-16 characters.',code:'invalid_page',readGuidance:invalidPageGuidance(args)};
  if(args.expectedSha256!==undefined&&(typeof args.expectedSha256!=='string'||!/^[a-f0-9]{64}$/i.test(args.expectedSha256)))return {path:file,error:'expectedSha256 must be a full SHA-256.',code:'invalid_hash'};
@@ -32,6 +38,7 @@ export function readWorkerFile(file,args={}){
  const content=bytes.toString('utf8'),metadata={path:file,bytes:bytes.length,sha256};
  if(!paged)return {...metadata,content};
  if(offset>content.length||offset>0&&low(content.charCodeAt(offset))&&high(content.charCodeAt(offset-1)))return {...metadata,totalCharacters:content.length,error:'Offset is outside the text or splits a Unicode character. Use the returned nextOffset.',code:'invalid_offset'};
+ if(byLine)return linePage(content,metadata,args.startLine??1,args.endLine??(args.startLine??1)+99);
  const response=end=>({...metadata,content:content.slice(offset,end),offset,nextOffset:end<content.length?end:null,hasMore:end<content.length,totalCharacters:content.length,readGuidance:{advisory:true,complete:end>=content.length,message:end>=content.length?'File pagination complete; not task completion.':'Read the supplied path at the returned cursor with this hash.',...(end<content.length&&typeof args.path==='string'&&args.path.trim()?{nextCall:{tool:'read_file',args:{path:args.path,offset:end,limit,expectedSha256:sha256}}}:{})}});
  let end=Math.min(content.length,offset+limit);
  // JSON escapes can expand control characters; keep the entire page below the
@@ -49,4 +56,17 @@ export function readWorkerFile(file,args={}){
 function invalidPageGuidance(args){
  const nextCall=correctedReadArgs('read_file',args,{path:{type:'string'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'}});
  return {advisory:true,validRange:{offset:{minimum:0},limit:{minimum:2,maximum:4000}},...(nextCall?{nextCall}:{})};
+}
+// Whole lines, exactly as they are in the file, so that an edit can be made from them. Models think
+// in lines ("show lines 430-480"); asked for characters they got 55 letters out of a comment.
+function linePage(content,metadata,first,last){
+ const starts=[0];for(let i=content.indexOf('\n');i>=0;i=content.indexOf('\n',i+1))if(i+1<content.length)starts.push(i+1);
+ const totalLines=starts.length;
+ if(first>totalLines)return {...metadata,totalLines,error:'The file has only '+totalLines+' lines.',code:'invalid_lines'};
+ const page=end=>{const from=starts[first-1],to=end<totalLines?starts[end]:content.length;return {...metadata,content:content.slice(from,to),startLine:first,endLine:end,totalLines,nextLine:end<totalLines?end+1:null,hasMore:end<totalLines,offset:from,nextOffset:to<content.length?to:null,totalCharacters:content.length};};
+ let lo=first,hi=Math.min(last,totalLines);
+ if(JSON.stringify(page(hi)).length>10000){while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(JSON.stringify(page(mid)).length<=10000)lo=mid;else hi=mid-1;}hi=lo;}
+ const result=page(hi);
+ if(JSON.stringify(result).length>10000)return {...metadata,totalLines,error:'Line '+first+' alone is too long for one page. Read it with offset '+result.offset+' and limit 4000.',code:'line_too_long'};
+ return result;
 }

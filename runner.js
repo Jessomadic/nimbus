@@ -68,6 +68,7 @@ import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
+import {reviewDue,reviewAnswered,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
@@ -529,7 +530,9 @@ async function execute(runId,prompt) {
   let release, timer, trace, state,parkedForTool=null,pendingToolFeedback='';
   const save=()=>{checkpoint(runId,state);};
   const takeContext=()=>{
-    const rows=[...consumeRunContext(runId,state),...childContext.consume(runId,state)];
+    const corrections=childContext.consume(runId,state);
+    if(corrections.length&&state.review)reviewAnswered(state);
+    const rows=[...consumeRunContext(runId,state),...corrections];
     if(rows.length)addMessage(run.thread,'system','note',`Task #${runId} received your added context.`,runId);
     const notes=rows.map(row=>row.prompt),questions=questionRouter.pendingForCoordinator(runId);
     const fingerprint=JSON.stringify(questions.map(item=>[item.id,item.version,item.audience,item.holdReason]));
@@ -840,9 +843,13 @@ async function execute(runId,prompt) {
             if(['queued','routing','running','waiting_local','waiting_cloud'].includes(owned.status))releaseLocalSession('run:'+runId);
             const drop=release;release=null;drop?.();markTraceWaiting(runId,'worker_result',true,'delegated');setStatus(bot.id,'waiting','Waiting for delegated work');
             try{
-              const until=Date.now()+60000;
-              while(Date.now()<until){signal.throwIfAborted();const child=taskResult(id),inbox=questionRouter.pendingForCoordinator(runId);if(inbox.length||child.questions.length||['done','error','stopped','paused','interrupted','needs_review','waiting_tool','waiting_input'].includes(child.status))return{...child,coordinatorQuestions:inbox};await new Promise(r=>setTimeout(r,100));}
-              return taskResult(id);
+              // Nimbus watches every step of the task meanwhile and ends this wait at once when the
+              // task needs a look; without that the coordinator still looks at it every 5 minutes.
+              const until=Date.now()+300000;
+              while(Date.now()<until){signal.throwIfAborted();const review=pendingReviews.get(runId);
+                if(review?.childId===Number(id)){pendingReviews.delete(runId);return{...taskResult(id),progress:runProgress(id),needsYourReview:reviewAdvice(id,review)};}
+                const child=taskResult(id),inbox=questionRouter.pendingForCoordinator(runId);if(inbox.length||child.questions.length||['done','error','stopped','paused','interrupted','needs_review','waiting_tool','waiting_input'].includes(child.status))return{...child,coordinatorQuestions:inbox,...(child.status==='done'?{}:{progress:runProgress(id)})};await new Promise(r=>setTimeout(r,100));}
+              return{...taskResult(id),progress:runProgress(id)};
             }finally{markTraceWaiting(runId,'worker_result',false);release=await workerSlots.acquire(signal);if(!signal.aborted)setStatus(bot.id,'working','Collecting delegated results');}
           }});
       }});
@@ -877,6 +884,7 @@ async function execute(runId,prompt) {
           observeSameResult(state,name,args,result),observeSameOutcome(state,name,args,result),
           observeTestProgress(state,name,args,result)
         ];
+        if(assignment)requestReview(run,state,c);
         if(tier==='local'&&observeLocalStep(state,name,args,result)){
           event(runId,'local.loop_detected',{name,period:state.localProgress.period});
         }
@@ -974,7 +982,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,recovering:!!recovery?.notice,think:!state.localCutoffs});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,think:!state.localCutoffs});}
             catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep('length',error.partial||{},error);continue;}
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
@@ -1137,6 +1145,24 @@ export function reconcileCheckpoint(runId,state) {
   }
   state.messages=repaired;return state;
 }
+// Coordinators whose delegated task needs a look (see runtime/progress-watch.js).
+const pendingReviews=new Map();
+function runProgress(id){
+  const run=q('SELECT started_at,checkpoint FROM runs WHERE id=?').get(Number(id));let state={},outputs=[];
+  try{state=JSON.parse(run?.checkpoint||'{}');}catch{}
+  try{outputs=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(Number(id))?.binding||'null')?.contract?.outputs||[];}catch{}
+  return progressReport(q('SELECT name,args,state FROM tool_calls WHERE run_id=? ORDER BY rowid').all(Number(id)),{state,limit:config().workers.inspectionLimit,startedAt:run?.started_at,outputs});
+}
+function requestReview(run,state,c){
+  const review=reviewDue(state,c.workers.inspectionLimit);if(!review||!run.parent_run)return;
+  const parent=q('SELECT id,backend,status FROM runs WHERE id=?').get(run.parent_run);
+  if(!parent||!controllers.has(parent.id))return;
+  pendingReviews.set(parent.id,{childId:run.id,...review});
+  event(run.id,'assignment.review_requested',{coordinatorRun:parent.id,...review});
+  // Both use the same local model: without this the coordinator would get its turn only when
+  // the worker gives the model up, up to 20 minutes later.
+  if(parent.backend==='local')localSlots.yieldTo('run:'+parent.id);
+}
 function askFromWorker(bot,run,{to,task,context='',executionScope,completionDescriptor,maxActions}) {
   let limit;
   try{
@@ -1165,7 +1191,9 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   if(ancestors.has(target.id)||run.depth>=4)throw new Error('This handoff would create a cycle or exceed the handoff depth');
   const thread='bot:'+target.id;
   const completionContext=executionScope==='conversation'?conversationAssignmentContext:completionAssignmentContext(completionContract);
-  const prompt=`Task from ${bot.name}: ${task}\nContext: ${context}${completionContext}${limit==null?'':'\nNimbus hard limit: '+limit+' actions. Report blockers before exhaustion.'}\nReturn your result through Nimbus.`;
+  const pathNotes=executionScope==='execution'?assignmentPathNotes(task+'\n'+context):[];
+  const hostCheck=pathNotes.length?'\nNimbus host check of the paths in this assignment (facts from the disk): '+pathNotes.join(' '):'';
+  const prompt=`Task from ${bot.name}: ${task}\nContext: ${context}${hostCheck}${completionContext}${limit==null?'':'\nNimbus hard limit: '+limit+' actions. Report blockers before exhaustion.'}\nReturn your result through Nimbus.`;
   // A model re-entering after a nested question can repeat the exact handoff.
   // Reuse live work or the result just returned. A changed context, a later
   // operation, or a different assignment can still request a fresh inspection.
@@ -1182,7 +1210,7 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   if(failed)return {status:'setup_hold',hold:true,knownNonexecution:true,code:'failed_assignment',error:'This assignment already failed in #'+failed.id+'. Collect the failure and correct the prerequisite before retrying. No new worker started.'};
   addMessage(thread,'system','note',`${bot.name} assigned: ${task}`);
   const id=runBot({botId:target.id,thread,prompt,maxActions:limit,source:bot.name,parentRun:run.id,depth:run.depth+1,completionDescriptor,completionOwnedRoot,delegationScope:executionScope});
-  return{runId:id,to:target.name,status:'queued',...(limit==null?{}:{maxActions:limit}),note:'Use worker_result to collect the result; do not claim completion before it finishes.'};
+  return{runId:id,to:target.name,status:'queued',...(limit==null?{}:{maxActions:limit}),...(pathNotes.length?{pathNotes:pathNotes.concat('The worker was told this. If your check file or other requirements rely on the wrong path, correct them and tell the worker with send_child_context.')}:{}),note:'Use worker_result to collect the result; do not claim completion before it finishes.'};
 }
 export function createPrivateSchedulerPort(owner){return adapter({db,owner,start:(args,ack)=>{schedulerAcks.set(args,ack);try{return runBot(args);}finally{schedulerAcks.delete(args);}},branch:id=>{assertBranchDispatch(db,id);branchHost?.gate(id);},bindGate:()=>{},stop:stopRun,enqueue:enqueueCommittedRun});}
 export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),...poolQueues(),cloud:cloudSlots.snapshot()};}
