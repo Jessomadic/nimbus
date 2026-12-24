@@ -29,6 +29,8 @@ export function commandHint(state,name,args,result,root=COMMAND_DOCS){
   if(!['exec_command','shell'].includes(name)||!Number.isInteger(result?.exitCode)||result.exitCode===0||result.status==='running')return null;
   const command=String(args?.command||'');
   if(/\brobocopy\b/i.test(command)&&result.exitCode<8&&result.exitCode>0)return{exitCodeNote:'robocopy: an exit code below 8 is a success (1 = files were copied, 2 = extra files at the destination, 3 = both). Nothing has to be repeated.'};
+  // These report "nothing found" as 1. For a check that something is gone this is the good answer.
+  if(result.exitCode===1&&!String(result.output??'').trim()&&!String(result.stderr??'').trim()&&/(?:^|[|;&\n]\s*|\s)(?:findstr|grep|rg|where(?:\.exe)?|git\s+grep)(?:\.exe)?\s/i.test(' '+command))return{exitCodeNote:'Exit code 1 without output: the search ran and found no match. That is an answer, not an error. Nothing has to be repeated.'};
   const shown=state.commandPages??=[],page=commandPages(command,root).filter(p=>!/^(?:write-|out-|foreach-|select-object|where-object|format-)/i.test(path.basename(p.file))).find(p=>!shown.includes(p.file));
   if(!page)return null;
   state.commandPages=[...shown.slice(-39),page.file];

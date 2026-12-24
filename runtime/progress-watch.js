@@ -6,6 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 export const REVIEW_AFTER_MS=12*60000,REVIEW_MIN_CALLS=6,MAX_REVIEWS=3,MAX_FRESH_STARTS=2;
 
+// Reading is the work of these roles: a review of seven requirements with a line of evidence for
+// each needs more than the 24 reads after which a builder without a result is stopped. Repeats
+// of the same action are stopped elsewhere, for every role.
+const READING_ROLES=new Set(['reviewer','security-reviewer','qa-engineer','researcher','architect']);
+export const inspectionLimitFor=(template,limit)=>READING_ROLES.has(template)?limit*3:limit;
+
 // Call after observeAssignment: it clears assignmentInspections when a change or a check succeeded.
 export function reviewDue(state,limit=60,now=Date.now()){
   const previous=state.review;

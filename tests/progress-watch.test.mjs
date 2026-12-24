@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {Slots} from '../runtime/slots.js';
 import {observeAssignment} from '../runtime/inspection-streak.js';
-import {reviewDue,reviewAnswered,reviewResumed,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
+import {reviewDue,reviewAnswered,reviewResumed,inspectionLimitFor,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),temp=(t,name)=>{const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),name)));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200}));return dir;};
 
 test('a coordinator never waits for a worker that keeps the model; workers still get their turns',async()=>{
@@ -37,6 +37,10 @@ test('the report names what the worker did and which required files are missing'
   const dir=temp(t,'nimbus-report-'),made=path.join(dir,'made.txt');fs.writeFileSync(made,'x');const calls=Array.from({length:14},(_,i)=>({name:'read_file',args:JSON.stringify({path:'F:/work/a.js',offset:i}),state:i===13?'error':'done'}));
   const r=progressReport(calls,{state:{assignmentInspections:'1111',review:{since:0}},limit:24,startedAt:0,outputs:[made,path.join(dir,'result.json')],now:600000});
   assert.equal(r.readsSinceLastResult,4);assert.equal(r.minutesSinceLastResult,10);assert.deepEqual(r.requiredOutputs.map(o=>o.exists),[true,false]);assert.deepEqual(r.mostUsedPaths,[{path:'F:/work/a.js',times:14}]);assert.equal(r.recentActions.length,10);assert.match(r.recentActions.at(-1),/\(failed\)$/);
+});
+test('a reviewer may read three times as much as a builder before it is looked at or stopped',()=>{
+  const run=template=>{const limit=inspectionLimitFor(template,24),state={};let asked=null,stopped=null;for(let i=1;i<=200&&!stopped;i++){try{observeAssignment(state,'read_file',{path:'f'+i},{content:'y'},limit);}catch(error){assert.equal(error.code,'assignment_stalled');stopped=i;}if(reviewDue(state,limit,i))asked??=i;}return{asked,stopped};};
+  assert.deepEqual(run('builder'),{asked:8,stopped:24});for(const role of ['security-reviewer','reviewer','qa-engineer'])assert.deepEqual(run(role),{asked:24,stopped:72},role);assert.equal(inspectionLimitFor(undefined,24),24);
 });
 test('a copied file is not taken for a result; only what the task changed counts',t=>{
   const root=temp(t,'nimbus-copied-'),started=Math.floor(Date.now()/1000)-600,old=started-86400,at=(name,time)=>{const file=path.join(root,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'x');fs.utimesSync(file,time,time);return file;};

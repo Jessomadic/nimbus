@@ -18,3 +18,8 @@ test('a failed command points to the page once; success, running and unknown com
   assert.equal(commandHint({},'read_file',{command:'tar'},{exitCode:1},root),null);assert.match(hint('robocopy a b /E',{exitCode:1}).exitCodeNote,/below 8 is a success/);assert.match(hint('robocopy a b /E',{exitCode:16}).documentation,/robocopy\.md/);
 });
 test('the instructions name the folder only where it exists',()=>{assert.match(commandDocsBrief(root),/commands\/<command>\.md/);assert.equal(commandDocsBrief(path.join(root,'none')),'');});
+test('a search without a match is explained as an answer, real errors are not',()=>{
+  const hint=(command,result)=>commandHint({},'exec_command',{command},{status:'failed',exitCode:1,output:'',...result},'no-such-folder');
+  for(const command of ['findstr /n "allowDisclosure" F:\\a.js F:\\b.js','cd F:\\work; git grep allowDisclosure','type a.js | findstr click','rg -n click src'])assert.match(hint(command)?.exitCodeNote||'',/found no match/,command);
+  assert.equal(hint('findstr /n x a.js',{output:'FINDSTR: Cannot open a.js'}),null);assert.equal(hint('findstr /n x a.js',{exitCode:2}),null);assert.equal(hint('node build.mjs'),null);
+});
