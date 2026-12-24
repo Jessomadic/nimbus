@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { StringDecoder } from 'node:string_decoder';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -38,18 +39,20 @@ const errorText = (text) => {
 // 5 minutes, and a long prompt on a partly offloaded model legitimately takes longer.
 // No time limit by default: local work runs until it finishes or the caller's signal
 // (the owner stopping the task) cancels it. timeoutMs is only for short probes.
-function request(c, pathname, { method, body, timeoutMs, signal }) {
+// onText receives the answer piece by piece while it arrives (streamed answers).
+function request(c, pathname, { method, body, timeoutMs, signal, onText }) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     let timer = null, settled = false;
     const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); fn(value); };
     const req = http.request(origin(c) + pathname, { method, agent: false, headers: { ...c.__headers,
       ...(payload === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }) } }, res => {
-      const chunks = [];
-      res.on('data', chunk => chunks.push(chunk));
+      const chunks = [], decoder = onText && new StringDecoder('utf8');
+      const streamed = onText && res.statusCode === 200 && /text\/event-stream/i.test(res.headers['content-type'] || '');
+      res.on('data', chunk => { chunks.push(chunk); if (streamed) { try { onText(decoder.write(chunk)); } catch (error) { req.destroy(); finish(reject, error); } } });
       res.on('error', error => finish(reject, error));
       res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8');
-        finish(resolve, { status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300, text: async () => text, json: async () => JSON.parse(text), body: { cancel: async () => {} } }); });
+        finish(resolve, { status: res.statusCode, streamed: !!streamed, ok: res.statusCode >= 200 && res.statusCode < 300, text: async () => text, json: async () => JSON.parse(text), body: { cancel: async () => {} } }); });
     });
     const onAbort = () => { req.destroy(); finish(reject, signal.reason ?? new Error('Cancelled')); };
     req.on('error', error => finish(reject, error));
@@ -58,11 +61,11 @@ function request(c, pathname, { method, body, timeoutMs, signal }) {
     req.end(payload);
   });
 }
-export async function unslothFetch(c, pathname, { method = 'GET', body, timeoutMs = null, signal } = {}) {
+export async function unslothFetch(c, pathname, { method = 'GET', body, timeoutMs = null, signal, onText } = {}) {
   const token = await localToken(c.local);
   let response;
   try {
-    response = await request({ ...c, __headers: token ? { authorization: `Bearer ${token}` } : {} }, pathname, { method, body, timeoutMs, signal });
+    response = await request({ ...c, __headers: token ? { authorization: `Bearer ${token}` } : {} }, pathname, { method, body, timeoutMs, signal, onText });
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error?.name === 'TimeoutError') throw localError('local_timeout', `request timed out after ${Math.round(timeoutMs / 1000)}s`, error);

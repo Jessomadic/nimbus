@@ -898,7 +898,7 @@ function traceStats(t) {
   if(t.model) bits.push(`<span>${esc(t.model)}</span>`);
   if (t.tokens && typeof t.tokens==='object') bits.push(`<span title="Tokens read / written this run. Cached input was served from the model's prompt cache instead of being processed again.">${fmtTok(t.tokens.in)} in${t.tokens.cached?` (${fmtTok(t.tokens.cached)} cached)`:''} · ${fmtTok(t.tokens.out)} out</span>`);
   else if(typeof t.tokens==='number')bits.push(`<span>${fmtTok(t.tokens)} tokens</span>`);
-  if (t.tokens && Number.isFinite(t.tokens.tps)) bits.push(`<span title="Output tokens per second in the latest local model step">${t.tokens.tps} tok/s</span>`);
+  if (t.tokens && Number.isFinite(t.tokens.tps)) bits.push(`<span title="Speed of the latest local model step. Writing the answer and reading new input are measured separately.">${t.tokens.tps} tok/s written${Number.isFinite(t.tokens.readTps)?` · ${t.tokens.readTps} tok/s read`:''}</span>`);
   if (t.context && t.contextWindow) {
     const win = t.contextWindow, pc = Math.min(100, Math.round((t.context / win) * 100));
     bits.push(`<span class="ctx ${pc >= 80 ? 'hot' : pc >= 60 ? 'warm' : ''}" title="Context in use: ${t.context.toLocaleString()} of ${win.toLocaleString()} tokens. Near full, start a New chat (memory is kept).">ctx ${pc}%</span>`);
@@ -950,14 +950,31 @@ const stepHistory = createStepHistory({
   }
 });
 
-function assignmentStats(t) {
+// What a running task's model does at this moment, sent about once a second (see showLive in runner.js).
+const liveWork = new Map();
+const LIVE_MAX = 200;
+function liveStats(t, live) {
+  const full = String(live?.model || t.model || ''), model = full.replace(/^unsloth\//i, '').replace(/-GGUF$/i, '').replace(/-00001-of-\d+$/, '');
+  const per = value => Number.isFinite(value) ? ` · ${value} tok/s` : '';
+  let text = Number.isFinite(t.tokens?.tps) ? t.tokens.tps + ' tok/s' : '', title = 'Writing speed of the latest local model step, without the time it spent reading';
+  if (live?.phase === 'waiting') { text = 'waiting for its turn'; title = 'Another task is using this model right now'; }
+  else if (live?.phase === 'starting') { text = 'getting ready'; title = 'The model is being woken up if it was asleep'; }
+  else if (live?.phase === 'searching') { text = 'searching a file'; title = 'The small, fast model looks for the relevant passages'; }
+  else if (live?.phase === 'reading') { const share = live.total > 0 ? Math.min(100, Math.floor(live.processed / live.total * 100)) : null; text = 'reading' + (share === null ? '' : ` ${share}%`) + per(live.tps); title = live.total > 0 ? `${live.processed.toLocaleString()} of ${live.total.toLocaleString()} input tokens, ${(live.cached || 0).toLocaleString()} of them from the cache` : 'The model is reading its input'; }
+  else if (live?.phase === 'writing') { text = 'writing' + per(live.tps); title = `${(live.tokens || 0).toLocaleString()} tokens written in this step`; }
+  return `${model ? `<span class="assignment-model" title="${esc(full)}">${esc(model)}</span>` : ''}${text ? `<span class="assignment-speed" title="${esc(title)}">${esc(text)}</span>` : ''}`;
+}
+function showLiveWork(value) {
+  liveWork.delete(value.messageId); liveWork.set(value.messageId, value);
+  if (liveWork.size > LIVE_MAX) liveWork.delete(liveWork.keys().next().value);
+  const box = document.querySelector(`[data-mid="${Number(value.messageId)}"] .assignment-live`), message = box && S.messages.find(m => m.id === value.messageId);
+  if (message) { const t = JSON.parse(message.body); if (t.status === 'running') box.innerHTML = liveStats(t, value); }
+}
+function assignmentStats(t, live = null) {
   const {percent,reason} = taskCompletion(t);
-  const model = String(t.model || '').replace(/^unsloth\//i, '').replace(/-GGUF$/i, '');
-  const speed = t.tokens?.tps;
   const known = percent !== null;
   return `<div class="assignment-stats">
-    ${model ? `<span class="assignment-model" title="${esc(t.model)}">${esc(model)}</span>` : ''}
-    ${Number.isFinite(speed) ? `<span title="Output tokens per second in the latest model step">${speed} tok/s</span>` : ''}
+    <span class="assignment-live">${liveStats(t, live)}</span>
     <span class="${known ? 'assignment-percent' : 'assignment-estimate'}" title="${esc(reason)}">${known ? percent+'% done' : 'No estimate'}</span>
   </div>${known && t.status !== 'done' ? `<progress class="assignment-meter" value="${percent}" max="100" aria-label="Estimated progress on this worker’s assignment" aria-valuetext="${percent}% done. ${esc(reason)}"></progress>` : ''}`;
 }
@@ -1014,7 +1031,7 @@ function renderTrace(m, prev) {
         <strong>${esc(title)}</strong><span data-dur>${fmtDur(secs)}</span>
         ${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}
       </div>
-      ${assignmentStats(t)}
+      ${assignmentStats(t, running ? liveWork.get(m.id) : null)}
       ${milestones ? `<ul class="milestones" aria-label="Milestones">${milestones}</ul>` : ''}
       <button class="trace-toggle" data-trace-toggle aria-expanded="${open}" ${open ? `aria-controls="history-${m.id}"` : ''}>Details ${ICON.chevron}</button>
       ${open ? renderTraceDetails(m,t) : ''}
@@ -1251,6 +1268,7 @@ function connect() {
       if (nearBottom) threadScroll.bottom();
     }
   });
+  es.addEventListener('trace_live', (e) => showLiveWork(JSON.parse(e.data)));
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);

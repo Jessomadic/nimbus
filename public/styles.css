@@ -192,6 +192,8 @@ body.reordering-group .side-group-root-drop { display:block; }
 .progress-heading [data-dur] { margin-left: auto; color: var(--muted); white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
 .progress-heading .stop { min-height: 30px; font-size: 12px; }
 .assignment-stats { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 4px 0 2px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.assignment-live { display: contents; }
+.assignment-speed { flex: none; }
 .assignment-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .assignment-percent { margin-left: auto; font-weight: 600; color: var(--text); }
 .assignment-estimate { margin-left: auto; }

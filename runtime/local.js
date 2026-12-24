@@ -1,4 +1,5 @@
 import {partialAnswer} from './local-cutoff.js';
+import {createAnswerStream} from './local-stream.js';
 import { config } from './config.js';
 import {serverPool,canWakePool,catalogWhenReady} from './server-pool.js';
 import { localSlots } from './slots.js';
@@ -64,13 +65,15 @@ async function fitWindow(c,messages,tools,budget,signal,earlier=0){
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, earlier = 0 } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, earlier = 0, onProgress = null } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
   requireEnabled();
+  onProgress?.({ phase: 'waiting', model: model || c.local.model });
   return localSlots.use(signal, async () => {
     requireEnabled();
+    onProgress?.({ phase: 'starting', model: model || c.local.model });
     await guard(c.local.resourceCeiling);
     requireEnabled();
     const release = localBusy(c);
@@ -125,20 +128,25 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     requireEnabled();
     // No time limit: a long prompt on a partly offloaded model can take many minutes.
     // Stopping the task (signal) cancels it.
-    const started = Date.now();
-    const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal });
+    // With a listener the answer is streamed, so its progress and real speed can be shown.
+    const answer = onProgress ? createAnswerStream({ onProgress: value => onProgress({ model: selected, ...value }) }) : null;
+    onProgress?.({ phase: 'reading', model: selected });
+    if (answer) Object.assign(body, { stream: true, stream_options: { include_usage: true }, return_progress: true });
+    const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal, ...(answer ? { onText: text => answer.push(text) } : {}) });
     if (!response.ok) throw localError('local_http', `request failed (${response.status}): ${(await response.text()).slice(0, 600)}`);
-    let data;
-    try { data = await response.json(); } catch (error) { throw localError('local_http', 'the local response was not valid JSON', error); }
+    let data, speed;
+    if (response.streamed) {
+      const result = answer.result();
+      if (result.failure) throw localError('local_http', 'request failed: ' + String(result.failure).slice(0, 600));
+      ({ data, speed } = result);
+    } else try { data = await response.json(); } catch (error) { throw localError('local_http', 'the local response was not valid JSON', error); }
     const message = data.choices?.[0]?.message;
     if (!message) throw localError('local_empty', 'the local model returned no assistant message');
     if (data.choices[0].finish_reason === 'length') throw Object.assign(localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained'),{partial:partialAnswer(message),usage:data.usage});
     lastFailure = null;
-    // Output tokens per second for this step, timed here: Unsloth's reply has no timings.
-    // With the prompt mostly cached, almost all of the time is generation.
-    const seconds = (Date.now() - started) / 1000, output = data.usage?.completion_tokens;
-    const tokensPerSecond = Number.isFinite(output) && output > 0 && seconds > 0 ? Math.round(output / seconds * 10) / 10 : undefined;
-    return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, tokensPerSecond };
+    // Writing speed only. Time spent reading the prompt has its own number; without a stream
+    // the two cannot be told apart, so no speed is given then.
+    return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, tokensPerSecond: speed?.writeTps, readTokensPerSecond: speed?.readTps };
     }
   }, session);
 }

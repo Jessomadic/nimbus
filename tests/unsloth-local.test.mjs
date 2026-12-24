@@ -37,6 +37,7 @@ async function fake(state={}){
     if(req.url==='/v1/chat/completions'){
       s.chats++;s.lastChat=JSON.parse(raw);
       if(s.chatDelay)await new Promise(r=>setTimeout(r,s.chatDelay));
+      if(s.stream&&s.lastChat.stream){res.writeHead(200,{'content-type':'text/event-stream'});for(const [ms,text] of s.stream){await new Promise(r=>setTimeout(r,ms));res.write(text);}return res.end();}
       return json(200,{model:active,choices:[{finish_reason:'stop',message:{role:'assistant',content:'ready'}}],usage:{prompt_tokens:3,completion_tokens:1}});
     }
     json(404,{error:'not found'});
@@ -194,10 +195,36 @@ test('without a recommendation the server default sampling is used, and structur
   await localChat(user,{c:cfg(f.port),guard:noGuard,jsonSchema:{type:'object',properties:{},additionalProperties:false}});
   assert.equal(f.s.lastChat.temperature,0.2);
 });
-test('a local step reports its output tokens per second',async t=>{
-  const f=await fake({loaded:['m/one'],ctx:131072,chatDelay:200});t.after(f.close);
-  const r=await localChat(user,{c:cfg(f.port),guard:noGuard});
-  assert.ok(Number.isFinite(r.tokensPerSecond)&&r.tokensPerSecond>0&&r.tokensPerSecond<20,'1 token in about 0.2 s: '+r.tokensPerSecond);
+const sse=value=>'data: '+JSON.stringify(value)+'\n\n',piece=delta=>sse({model:'m/one',choices:[{index:0,delta,finish_reason:null}]});
+const progress=(processed,time_ms)=>sse({choices:[{index:0,delta:{role:'assistant',content:null}}],prompt_progress:{total:1000,cache:400,processed,time_ms}});
+test('writing speed never contains the time spent reading, and progress is reported while it runs',async t=>{
+  const words=Array.from({length:12},(_,i)=>[40,piece({content:'w'+i+' '})]);
+  const f=await fake({loaded:['m/one'],ctx:131072,stream:[[300,progress(700,300)],[300,progress(1000,600)],[0,': keep-alive\n\n'],...words,[0,sse({choices:[{index:0,delta:{},finish_reason:'stop'}]})],[0,sse({choices:[],usage:{prompt_tokens:1000,completion_tokens:12}})],[0,'data: [DONE]\n\n']]});t.after(f.close);
+  const seen=[],r=await localChat(user,{c:cfg(f.port),guard:noGuard,onProgress:v=>seen.push(v)});
+  assert.equal(r.message.content,words.map((_,i)=>'w'+i+' ').join(''));assert.equal(r.usage.completion_tokens,12);
+  assert.ok(r.tokensPerSecond>12&&r.tokensPerSecond<30,'about 25 per second, not 12 in 1.1 s: '+r.tokensPerSecond);assert.equal(r.readTokensPerSecond,1000,'600 new tokens in 0.6 s; cached ones do not count');
+  assert.deepEqual(seen.slice(0,3).map(v=>v.phase),['waiting','starting','reading']);assert.ok(seen.every(v=>v.model==='m/one'));
+  assert.ok(seen.some(v=>v.phase==='reading'&&v.processed===700&&v.total===1000&&v.tps===1000));assert.ok(seen.some(v=>v.phase==='writing'));
+});
+test('the speed measured by the server itself wins',async t=>{
+  const f=await fake({loaded:['m/one'],ctx:131072,stream:[[0,piece({content:'a'})],[0,piece({content:'b'})],[0,sse({choices:[{index:0,delta:{},finish_reason:'stop'}],usage:{completion_tokens:2},timings:{predicted_per_second:24.53,prompt_per_second:130.39,predicted_n:2}})]]});t.after(f.close);
+  const r=await localChat(user,{c:cfg(f.port),guard:noGuard,onProgress(){}});assert.equal(r.tokensPerSecond,24.5);assert.equal(r.readTokensPerSecond,130.4);
+});
+test('a streamed tool call arrives whole, also when it is cut inside a character',async t=>{
+  const bytes=Buffer.from(piece({tool_calls:[{index:0,function:{arguments:'"Zürich"}'}}]})),cut=bytes.indexOf(0xc3)+1;
+  const f=await fake({loaded:['m/one'],ctx:131072,stream:[[0,piece({reasoning_content:'think'})],[0,piece({tool_calls:[{index:0,id:'c1',type:'function',function:{name:'look',arguments:'{"city":'}}]})],[0,bytes.subarray(0,cut)],[30,bytes.subarray(cut)],[0,piece({tool_calls:[{index:1,id:'c2',type:'function',function:{name:'wait',arguments:'{}'}}]})],[0,sse({choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})]]});t.after(f.close);
+  const r=await localChat(user,{c:cfg(f.port),guard:noGuard,onProgress(){}});
+  assert.deepEqual(r.message.tool_calls,[{id:'c1',type:'function',function:{name:'look',arguments:'{"city":"Zürich"}'}},{id:'c2',type:'function',function:{name:'wait',arguments:'{}'}}]);assert.equal(r.message.reasoning_content,'think');
+});
+test('an answer that breaks off or reports an error is never taken as finished',async t=>{
+  for(const stream of [[[0,piece({content:'half'})]],[[0,piece({content:'half'})],[0,sse({error:{message:'engine stopped'}})]],[[0,'data: {"choices":[{"del\n\n'],[0,sse({choices:[{delta:{},finish_reason:'stop'}]})]]]){
+    const f=await fake({loaded:['m/one'],ctx:131072,stream});
+    try{await assert.rejects(localChat(user,{c:cfg(f.port),guard:noGuard,onProgress(){}}),{code:'local_http'});}finally{await f.close();}
+  }
+});
+test('a server that does not stream still answers; then no speed is claimed',async t=>{
+  const f=await fake({loaded:['m/one'],ctx:131072,chatDelay:50});t.after(f.close);
+  const r=await localChat(user,{c:cfg(f.port),guard:noGuard,onProgress(){}});assert.equal(r.message.content,'ready');assert.equal(r.tokensPerSecond,undefined);
 });
 test('availability is cached for about 15 seconds',async t=>{
   const f=await fake();const c=cfg(f.port);

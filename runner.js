@@ -855,7 +855,8 @@ async function execute(runId,prompt) {
         let reading={reason:route.reason,stats:{}};
         if(route.model==='fast'){
           state.askedFiles=[...(state.askedFiles||[]).slice(-39),questionKey(result,route.question)];
-          reading=await readPassages({c,getConfig:config,question:route.question,result,signal});
+          showLive({phase:'searching',model:c.local.fast.model});
+          try{reading=await readPassages({c,getConfig:config,question:route.question,result,signal});}finally{showLive({phase:'working',model:body.model});}
         }
         const paged=Object.hasOwn(result??{},'offset'),whole=paged?result.hasMore===false:!result?.error&&JSON.stringify(result??null).length<=c.context.maxToolChars;
         if(reading.view)state.partialFiles=[...(state.partialFiles||[]).filter(f=>!samePath(f,result.path)).slice(-39),result.path];
@@ -941,6 +942,13 @@ async function execute(runId,prompt) {
       state.messages.push({role:'user',content:'Nimbus collected worker_result for task #'+child.id+'. Inspect the returned evidence. A finished worker may still report a blocker. Continue the original request from verified results, preserve any unresolved holds and update the project checkpoint when applicable. Do not repeat the assignment.'});
       save();return true;
     };
+    // What works right now, for the page only: which model, and whether it waits, reads or writes.
+    // It changes every second and is not worth a database write each time.
+    let liveModel=null;
+    const showLive=value=>{
+      broadcast('trace_live',{messageId:trace.id,thread:run.thread,runId,...value});
+      if(value.model&&value.model!==liveModel){liveModel=value.model;setStatus(bot.id,'working',`Working with ${value.model}`);}
+    };
     let tier=route.tier,reply=null;
     for(;;) {
       signal.throwIfAborted();
@@ -949,7 +957,7 @@ async function execute(runId,prompt) {
         model=modelFor(tier);
         assertRecoveryRoute(state.providerRecovery,{model,backend:backendOf(tier),provider:providerOf(tier)});
         q("UPDATE runs SET status='running',backend=?,actual_model=? WHERE id=?").run(backendOf(tier),model,runId);
-        body.model=model;setStatus(bot.id,'working',`Working with ${model}`);updateMessage(trace.id,body);event(runId,'model.started',{tier,model});
+        body.model=model;setStatus(bot.id,'working',`Working with ${model}`);liveModel=model;updateMessage(trace.id,body);showLive({phase:'working',model});event(runId,'model.started',{tier,model});
         if(tier==='local') {
           for(;;) {
             signal.throwIfAborted();
@@ -966,12 +974,12 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),recovering:!!recovery?.notice,think:!state.localCutoffs});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,recovering:!!recovery?.notice,think:!state.localCutoffs});}
             catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep('length',error.partial||{},error);continue;}
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
-            recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
-            body.model=r.model;
+            recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;if(r.readTokensPerSecond)body.tokens.readTps=r.readTokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
+            body.model=r.model;showLive({phase:'working',model:r.model,tps:r.tokensPerSecond});
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];
             if(calls.some(call=>{try{JSON.parse(call.function.arguments||'{}');return false;}catch{return true;}})){smallerStep('arguments',partialAnswer(r.message),new Error('Local model returned invalid tool arguments'));continue;}
