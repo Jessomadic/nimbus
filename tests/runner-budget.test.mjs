@@ -247,7 +247,7 @@ test('a local answer that is cut off or has a broken tool call leads to a smalle
   const first=requests[1].messages.at(-1).content;assert.match(first,/cut off/);assert.match(first,/write_file call/);assert.match(first,/only the first one now/);assert.ok(first.length<1500);
   const thought=requests[1].messages.at(-2);assert.equal(thought.role,'assistant');assert.equal(thought.reasoning_content.length,20021,'the whole thinking goes back, not only its end');assert.match(thought.reasoning_content,/PLAN: three functions$/);
   assert.match(requests[2].messages.at(-1).content,/not valid JSON/);assert.match(requests[3].messages.at(-1).content,/only thinking/);assert.equal(requests[3].messages.at(-2).reasoning_content,'NOTES: only thinking');assert.equal(eventRows(id,'local.cut_off').length,3);
-  assert.deepEqual(requests.map(r=>r.chat_template_kwargs?.enable_thinking),[undefined,false,false,false,undefined],'it acts from its notes, and thinks again after a good step');
+  assert.deepEqual(requests.map(r=>r.chat_template_kwargs?.enable_thinking),[undefined,undefined,undefined,false,undefined],'thinking stays on, so the server can use what it has read; off is the last resort, and a good step resets it');
   mode='always';requests.length=0;const [,stuck]=start('Cut-off again and again');await waitFor(stuck,'paused');assert.equal(requests.length,5,'four smaller steps are asked for, then it pauses');
 });
 async function pausedFixture(name,mode='held'){

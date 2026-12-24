@@ -1,4 +1,4 @@
-import {partialAnswer,cutoffMessages,MAX_CUTOFFS} from './runtime/local-cutoff.js';
+import {partialAnswer,cutoffMessages,afterCutoff,MAX_CUTOFFS} from './runtime/local-cutoff.js';
 import {assertRecoveryRoute,recoverySelection,retainedRecoveryRoute} from './runtime/provider-recovery.js';
 import fs from 'node:fs';
 import {adapter} from './adapter.mjs';
@@ -1019,7 +1019,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0,thinkingCharacters:(partial.thinking||'').length});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')+(tools.some(tool=>['write_file','apply_patch'].includes(tool.function.name))?'\n'+LOCAL_PARTS:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,think:!state.localCutoffs});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')+(tools.some(tool=>['write_file','apply_patch'].includes(tool.function.name))?'\n'+LOCAL_PARTS:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
             catch(error){if(error.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep(error.kind||'length',error.partial||{},error);continue;}
             if(r.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});
             signal.throwIfAborted();

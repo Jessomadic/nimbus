@@ -7,6 +7,10 @@ export const MAX_CUTOFFS=4;
 // planned four repairs in one thought, hit the length limit after 11.7 minutes, and only the end of the
 // plan was kept.
 export const THINKING_TOKENS=8000;
+// After a cut the model acts on the plan it has. Thinking stays on but short: Qwen4's template writes
+// the thinking effort into the first line of the prompt, so switching it off made the server read
+// everything again (task 3176: 33,700 tokens, over three minutes). Off is only the last resort.
+export const afterCutoff=count=>!count?{think:true,thinkingTokens:THINKING_TOKENS}:count<3?{think:true,thinkingTokens:2000}:{think:false};
 const NOTES=12000;
 const tail=text=>{const s=String(text||'').trim();return s.length>NOTES?'…'+s.slice(-NOTES):s;};
 export function partialAnswer(message){
