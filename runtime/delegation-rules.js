@@ -72,6 +72,25 @@ export function pinnedByActiveTask(query, runId, targets) {
   return null;
 }
 
+// A folder that a running task still writes to is not finished: a review of it, or a second change to
+// it, has to wait. (Task 3162 took two repairs for done and sent QA to the folder that its Builder was
+// still working in.) Names are compared whole, so ".../v5" is not ".../v5-1".
+export function folderInWork(query, runId, text) {
+  const plain = value => String(value).replaceAll('\\\\', '/').replaceAll('\\', '/').toLowerCase(), said = plain(text);
+  for (const row of query(`SELECT b.run, b.binding, r.status, w.name FROM required_completion_bindings b JOIN runs r ON r.id=b.run JOIN bots w ON w.id=r.bot_id WHERE b.run<>?`).all(Number(runId))) {
+    if (!ACTIVE.has(row.status)) continue;
+    let folder; try { folder = JSON.parse(row.binding)?.contract?.outputRoot; } catch { continue; }
+    if (typeof folder !== 'string' || !folder) continue;
+    const root = plain(folder).replace(/\/+$/, '');
+    for (let at = said.indexOf(root); at >= 0; at = said.indexOf(root, at + 1)) if (!/^(?:[\w-]|\.\w)/.test(said.slice(at + root.length))) return { run: row.run, worker: row.name, folder };
+  }
+  return null;
+}
+
+// Tasks that this run delegated and that are still going on.
+export const activeChildren = (query, runId) => query('SELECT r.id, r.status, w.name FROM runs r JOIN bots w ON w.id=r.bot_id WHERE r.parent_run=? ORDER BY r.id').all(Number(runId))
+  .filter(row => ACTIVE.has(row.status)).map(row => ({ runId: row.id, worker: row.name, status: row.status }));
+
 // The settings as they apply to one agent: when the owner lists the agents that may use ChatGPT and
 // Claude, both count as switched off for every other agent.
 export function agentSettings(botId, c) {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {projectConflict,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
+import {projectConflict,folderInWork,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
 
 function fixture(){
   const db=new DatabaseSync(':memory:');
@@ -65,6 +65,17 @@ test('a file pinned by a running task check cannot be edited by another task',()
 });
 // The owner turned Claude and ChatGPT off to stay local; a resumed task that kept its
 // earlier cloud provider skipped the availability check and could still use it.
+test('a folder that a running task still changes cannot be reviewed or changed by another one',()=>{
+  const {db,query}=fixture(),root='F:/Nimbus/data/bots/2/artifacts/affirm-v5-1';
+  db.exec("INSERT INTO runs VALUES(3162,22,NULL,'running'),(3176,2,3162,'waiting_local'),(3170,2,3162,'error')");
+  db.prepare('INSERT INTO required_completion_bindings VALUES(?,?)').run(3176,JSON.stringify({contract:{outputRoot:'F:\\Nimbus\\data\\bots\\2\\artifacts\\affirm-v5-1'}}));
+  db.prepare('INSERT INTO required_completion_bindings VALUES(?,?)').run(3170,JSON.stringify({contract:{outputRoot:'F:/Nimbus/data/old'}}));
+  for(const text of ['Review the build in '+root+'.','BUILD (read-only): '+root+'/','see '+root+'/affirm_pay.py',JSON.stringify({inputPins:[{path:'F:\\Nimbus\\data\\bots\\2\\artifacts\\affirm-v5-1\\result.json'}]}),root.toUpperCase()+' is ready'])
+    assert.deepEqual(folderInWork(query,3162,text)?.run,3176,text);
+  for(const text of ['F:/Nimbus/data/bots/2/artifacts/affirm-v5 is the base',root+'0 is another one',root+'-copy',root+'.zip','F:/Nimbus/data/old','no folder at all'])assert.equal(folderInWork(query,3162,text),null,text);
+  assert.equal(folderInWork(query,3176,root),null,'its own folder');assert.deepEqual(activeChildren(query,3162),[{runId:3176,worker:'Builder',status:'waiting_local'}]);
+  db.exec("UPDATE runs SET status='done' WHERE id=3176");assert.equal(folderInWork(query,3162,root),null);assert.deepEqual(activeChildren(query,3162),[]);
+});
 test('a switched-off cloud provider is refused, local never is',()=>{
   const c={claude:{enabled:false},cloud:{enabled:false},local:{enabled:true}};
   assert.match(providerOff('claude-sonnet',c),/Claude is turned off/);

@@ -67,7 +67,7 @@ import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
-import {projectConflict,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
+import {projectConflict,folderInWork,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {reviews} from './runtime/citations.js';
@@ -376,7 +376,7 @@ export function taskResult(id) {
 export function resumeRun(id,options={},internal={}) {
   scopedDispatch(id);
   const invalid=message=>Object.assign(new Error(message),{statusCode:400});
-  if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(key=>!['refreshInstructions','reason','continuation'].includes(key)))throw invalid('Unsupported checkpoint resume options');
+  if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(key=>!['refreshInstructions','reason','continuation','supersede'].includes(key)))throw invalid('Unsupported checkpoint resume options');
   if(options.refreshInstructions!==undefined&&typeof options.refreshInstructions!=='boolean')throw invalid('refreshInstructions must be boolean');
   if(options.reason!==undefined&&(typeof options.reason!=='string'||!options.reason.trim()||options.reason.length>1000))throw invalid('Resume reason must contain 1 to 1000 characters');
   if(options.continuation!==undefined&&(typeof options.continuation!=='string'||!options.continuation.trim()||options.continuation.length>12000))throw invalid('Continuation must contain 1 to 12000 characters');
@@ -405,6 +405,9 @@ export function resumeRun(id,options={},internal={}) {
       const directory=path.join(DATA_DIR,'checkpoints',String(run.id));fs.mkdirSync(directory,{recursive:true});const backup=path.join(directory,'before-resume-'+randomUUID()+'.json');fs.writeFileSync(backup,run.checkpoint,{flag:'wx',mode:0o600});
       recovery={reason:redact(options.reason),backup,previousSteps,previousAttempts,completedToolReceipts:Number(counts.attempts||0),instructionsRefreshed:!!options.refreshInstructions};
       if(options.refreshInstructions){const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id));if(!bot)throw invalid('The task worker no longer exists');const cwd=writeBotBrief(bot),next=fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+'\nPrivate working memory:\n'+fs.readFileSync(path.join(cwd,'MEMORY.md'),'utf8');recovery.oldInstructionsHash=createHash('sha256').update(String(state.instructions||'')).digest('hex');recovery.newInstructionsHash=createHash('sha256').update(next).digest('hex');state.instructions=next;}
+      // A changed assignment replaces the older notes. Side by side they contradict each other, and after a
+      // restart a coordinator followed the old one ("the build is finished") while its Builder still worked.
+      if(options.continuation&&options.supersede===true)for(const message of state.messages)if(message.role==='user'&&typeof message.content==='string'&&message.content.startsWith('Nimbus host continuation ('))message.content='(An older note of the host stood here. The newest host note replaces it.)';
       if(options.continuation)state.messages.push({role:'user',content:'Nimbus host continuation ('+options.reason+'): '+options.continuation});
     }
     delete state.projectLimit;
@@ -847,7 +850,9 @@ async function execute(runId,prompt) {
           },
           projectRecovery:args=>recoverProjectRequest(runId,bot.id,args,`${runId}:${callId}`),
           projectSuccessorHandoff:args=>args.action==='status'?projectSuccessorHandoffs.status(args.reservationId,{runId,botId:bot.id,requestKey:`${runId}:${callId}`}):projectSuccessorHandoffs.command(args,{runId,botId:bot.id,requestKey:`${runId}:${callId}`}),
-          updatePlan:async plan=>{state.plan=plan;save();body.plan=plan;updateMessage(trace.id,body);event(runId,'plan.updated',plan);return{saved:true,...plan};},
+          updatePlan:async plan=>{state.plan=plan;save();body.plan=plan;updateMessage(trace.id,body);event(runId,'plan.updated',plan);
+            // Facts beside the ticks: a step is not done while the task that does it is still running.
+            const running=activeChildren(q,runId);return{saved:true,...plan,...(running.length?{stillRunning:running,note:'These delegated tasks are still running. A step that one of them works on is not completed; correct the plan if it says so.'}:{})};},
           askUser:async (questions,{destination}={})=>{
             const view=questionRouter.create({runId,callId:`${runId}:${callId}`,questions,destination});
             try{ensureQuestionAttention(view.id);}catch(error){recordQuestionAttentionError(view.id,error);}
@@ -1239,6 +1244,7 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
     const missingTools=['run_checks','read_file'].filter(name=>!enabled.has(name));
     if(missingTools.length)return{status:'setup_hold',hold:true,knownNonexecution:true,code:'completion_tool_unavailable',target:{id:target.id,name:target.name},missingTools,error:'The target worker cannot satisfy required completion: missing '+missingTools.join(', ')+'. Choose a properly configured worker or have the authenticated host correct the profile. No child was created and no tools were enabled.'};
   }
+  if(executionScope==='execution'){const busy=folderInWork(q,run.id,task+'\n'+context+'\n'+JSON.stringify(completionDescriptor||{}));if(busy)return{status:'setup_hold',hold:true,knownNonexecution:true,code:'folder_in_work',activeRun:busy.run,error:`Task #${busy.run} (${busy.worker}) is still running and changing ${busy.folder}. A review or another change of that folder now would meet an unfinished state, so nothing was started. Collect the result of #${busy.run} with worker_result first. If your plan shows that work as completed, correct the plan: it is not.`};}
   let completionContract;
   try{completionContract=compileRequiredCompletion(executionScope,completionDescriptor,completionOwnedRoot);}catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:e.code,error:e.message};}
   const ancestors=new Set([bot.id]);
