@@ -1,5 +1,6 @@
 import {correctedReadArgs} from './read-guidance.js';
 import fs from 'node:fs';
+import {hiddenLines,hiddenNote} from './hidden-text.js';
 import {createHash} from 'node:crypto';
 
 const high=n=>n>=0xd800&&n<=0xdbff,low=n=>n>=0xdc00&&n<=0xdfff;
@@ -36,6 +37,7 @@ export function readWorkerFile(file,args={}){
  const sha256=createHash('sha256').update(bytes).digest('hex');
  if(args.expectedSha256!==undefined&&args.expectedSha256.toLowerCase()!==sha256)return {path:file,bytes:bytes.length,sha256,error:'File changed since the expected hash. Reconcile the new version before combining pages.',code:'file_changed'};
  const content=bytes.toString('utf8'),metadata={path:file,bytes:bytes.length,sha256};
+ const hidden=hiddenLines(content);if(hidden.length)metadata.hidden=hiddenNote(hidden);
  if(!paged)return {...metadata,content};
  if(offset>content.length||offset>0&&low(content.charCodeAt(offset))&&high(content.charCodeAt(offset-1)))return {...metadata,totalCharacters:content.length,error:'Offset is outside the text or splits a Unicode character. Use the returned nextOffset.',code:'invalid_offset'};
  if(byLine)return linePage(content,metadata,args.startLine??1,args.endLine??(args.startLine??1)+99);

@@ -1,3 +1,4 @@
+import {restoreHidden} from './hidden-text.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -57,7 +58,10 @@ export function applyEdits(edits,cwd) {
       if(typeof edit.newText!=='string')throw new Error('add requires newText');after=Buffer.from(edit.newText);
     }else if(edit.operation==='update'){
       if(before===null||typeof edit.oldText!=='string'||!edit.oldText.length||typeof edit.newText!=='string')throw new Error('update needs an existing file, nonempty oldText and newText');
-      const original=before.toString('utf8');let {oldText,newText}=edit,at=original.indexOf(oldText);
+      const original=before.toString('utf8');let {oldText,newText}=edit;
+      if(oldText.includes('[REDACTED]')&&!original.includes(oldText))oldText=restoreHidden(oldText,original,file).text;
+      if(newText.includes('[REDACTED]'))newText=restoreHidden(newText,original,file).text;
+      let at=original.indexOf(oldText);
       // Models write \n. In a file with Windows line endings the same lines are found with \r\n,
       // and the new lines get the endings that the file has.
       if(at<0&&/\n/.test(oldText)){

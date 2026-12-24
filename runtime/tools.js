@@ -13,6 +13,7 @@ import { config, configIdentity, ROOT } from './config.js';
 import { Maintenance } from './maintenance.js';
 import { Terminals } from './terminals.js';
 import { applyEdits, inspectImage, listSkills } from './workbench.js';
+import { restoreHidden } from './hidden-text.js';
 import { capabilities } from './capabilities.js';
 import {specialistTools,hasSpecialistTool,executeSpecialist} from './toolsets/index.js';
 import {broadcast} from '../events.js';
@@ -225,8 +226,10 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
   }
   if (name === 'write_file') {
     const file = workerPath(bot.id, args.path); fs.mkdirSync(path.dirname(file), { recursive: true });
-    const bytes=Buffer.from(String(args.content),'utf8');fs.writeFileSync(file,bytes);
-    return { path: file, bytes: bytes.length, sha256:createHash('sha256').update(bytes).digest('hex') };
+    let before='';if(String(args.content).includes('[REDACTED]'))try{before=fs.readFileSync(file,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
+    const {text,restored}=restoreHidden(String(args.content),before,file);
+    const bytes=Buffer.from(text,'utf8');fs.writeFileSync(file,bytes);
+    return { path: file, bytes: bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'), ...(restored?{hiddenLinesKept:restored}:{}) };
   }
   if (name === 'list_files') {
     const dir = workerPath(bot.id, args.path || '.');
