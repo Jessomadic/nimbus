@@ -1,0 +1,108 @@
+// Several computers with a model of their own work at the same time (runtime/nodes.js).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {EventEmitter} from 'node:events';
+import {serverModelRows} from '../public/runtime.js';
+import {localService} from '../runtime/service-status.js';
+import {validateNodes} from '../runtime/node-config.js';
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-nodes-'));process.env.NIMBUS_DATA=dir;test.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+const N=await import('../runtime/nodes.js');
+const {defaults}=await import('../runtime/config.js');
+const node=(id,change={})=>({id,name:id.toUpperCase(),enabled:true,start:'there',url:'http://127.0.0.1:1',model:'big-model',contextTokens:65536,...change});
+const conf=(nodes=[],local={})=>({...structuredClone(defaults),local:{...structuredClone(defaults.local),serverName:'SERVER',model:'main-model',nodes,...local}});
+const later=()=>{let open;const gate=new Promise(r=>{open=r;});return{gate,open};};
+// A stand-in for localChat: it holds the slot of its node like the real one.
+const bench=()=>{const running=new Map(),log=[];return{log,running,chat:(messages,o)=>o.slots.use(o.signal,async()=>{const place=o.c.local.serverName;log.push(place+':'+o.session);running.set(place,(running.get(place)||0)+1);assert.equal(running.get(place),1,'one answer at a time on '+place);
+  try{await messages.wait;if(messages.fail)throw messages.fail;return{message:{content:'ok'},model:o.c.local.model};}finally{running.set(place,running.get(place)-1);}},o.session,o.priority)};};
+test.beforeEach(()=>N.forgetNodes());
+
+test('coordinator and worker work at the same time, each on its own computer, and stay there',async()=>{
+  const c=conf([node('pc')]),b=bench(),a=later(),w=later();
+  const first=N.nodeChat({wait:a.gate},{c,session:'run:1',main:true,priority:true},b),second=N.nodeChat({wait:w.gate},{c,session:'run:2'},b);
+  await new Promise(r=>setTimeout(r,20));assert.deepEqual([b.running.get('SERVER'),b.running.get('PC')],[1,1],'both at once');
+  a.open();w.open();assert.deepEqual([(await first).node,(await second).node],['SERVER','PC']);
+  for(let i=0;i<3;i++){assert.equal((await N.nodeChat({},{c,session:'run:2'},b)).node,'PC');assert.equal((await N.nodeChat({},{c,session:'run:1',main:true,priority:true},b)).node,'SERVER');}
+  for(const s of ['run:1','run:2'])N.releaseNode(s);
+});
+test('one more computer is one more entry: more tasks at once, and nobody waits while one is free',async()=>{
+  const c=conf([node('pc'),node('laptop'),node('spare',{enabled:false})]),b=bench(),g=later(),runs=['run:1','run:2','run:3'].map(session=>N.nodeChat({wait:g.gate},{c,session},b));
+  await new Promise(r=>setTimeout(r,20));assert.deepEqual([...b.running].filter(([,n])=>n).map(([p])=>p).sort(),['LAPTOP','PC','SERVER'],'a disabled computer is never used');
+  const fourth=N.nodeChat({},{c,session:'run:4'},b);await new Promise(r=>setTimeout(r,10));assert.equal(b.log.length,3,'the fourth waits for its turn');
+  g.open();await Promise.all(runs);for(const s of ['run:1','run:2','run:3'])N.releaseNode(s);await fourth;N.releaseNode('run:4');
+  assert.deepEqual(N.nodeQueues(c).map(q=>[q.id,q.active,q.queued]),[['main',0,0],['pc',0,0],['laptop',0,0]]);
+});
+test('a task moves only when its computer is taken and another one is free; a coordinator with priority stays',async()=>{
+  const c=conf([node('pc')]),b=bench(),g=later();
+  await N.nodeChat({},{c,session:'run:1'},b);N.releaseNode('run:9');
+  const other=N.nodeSlots('pc').use(null,()=>g.gate,'run:7');await new Promise(r=>setTimeout(r,5));
+  // run:1 still has PC kept for it for some seconds, so run:7 waits; end that and let run:7 in.
+  N.nodeSlots('pc').finish('run:1');await new Promise(r=>setTimeout(r,5));
+  assert.equal(N.chooseNode(c,{session:'run:1'}).id,'main');assert.equal(N.chooseNode(c,{session:'run:1',priority:true}).id,'pc');
+  g.open();await other;N.nodeSlots('pc').finish('run:7');assert.equal(N.chooseNode(c,{session:'run:1'}).id,'pc');N.releaseNode('run:1');
+});
+test('a computer that is off is skipped, rests, and is asked again later; other errors are not hidden',async()=>{
+  const c=conf([node('pc')]),asked=[];const off=Object.assign(new Error('Unsloth: not reachable'),{code:'local_unreachable'});
+  const chat=async(m,o)=>{asked.push(o.c.local.serverName);if(o.c.local.serverName==='PC'&&off.now!==false)throw off;return{message:{content:'ok'}};};
+  assert.equal((await N.nodeChat([],{c,session:'run:1'},{chat})).node,'SERVER');assert.equal((await N.nodeChat([],{c,session:'run:2'},{chat})).node,'SERVER');
+  assert.deepEqual(asked,['PC','SERVER','SERVER'],'the second task does not try it again');
+  assert.equal(N.chooseNode(c,{session:'run:3',now:Date.now()+N.NODE_REST+1}).id,'pc');
+  N.forgetNodes();for(const s of ['run:1','run:2'])N.releaseNode(s);
+  const cut=Object.assign(new Error('planned too long'),{code:'local_truncated'});let calls=0;
+  await assert.rejects(N.nodeChat([],{c,session:'run:4'},{chat:async()=>{calls++;throw cut;}}),e=>e===cut);assert.equal(calls,1);
+  // With one computer only, its own error comes back as before.
+  await assert.rejects(N.nodeChat([],{c:conf(),session:'run:5'},{chat:async()=>{throw off;}}),e=>e===off);
+  await assert.rejects(N.nodeChat([],{c,session:'run:6'},{chat:async()=>{throw off;}}),e=>e===off);
+  const stop=new AbortController();stop.abort(new Error('stopped'));let tries=0;await assert.rejects(N.nodeChat([],{c,session:'run:7',signal:stop.signal},{chat:async()=>{tries++;throw off;}}));assert.equal(tries,1,'a stopped task is not moved');
+  for(let i=1;i<8;i++)N.releaseNode('run:'+i);
+});
+test('progress names the computer',async()=>{
+  const seen=[];await N.nodeChat([],{c:conf([node('pc')]),session:'run:1',onProgress:v=>seen.push(v)},{chat:async(m,o)=>{o.onProgress({phase:'writing',tps:57});return{message:{}};}});
+  assert.deepEqual(seen,[{phase:'writing',tps:57,node:'PC'}]);N.releaseNode('run:1');
+});
+
+test('a real request to a plain llama-server: its key, token count and stream; nothing of Unsloth is asked',async t=>{
+  const urls=[];const server=http.createServer(async(req,res)=>{urls.push(req.url);let raw='';for await(const x of req)raw+=x;
+    if(req.url==='/health')return res.end('{"status":"ok"}');
+    if(req.headers.authorization!=='Bearer node-key'){res.writeHead(401);return res.end('{}');}
+    if(req.url==='/tokenize')return res.end(JSON.stringify({tokens:Array(9).fill(1)}));
+    if(req.url==='/v1/chat/completions'){const b=JSON.parse(raw);assert.equal(b.model,'Qwen4-big');assert.equal(b.temperature,0.7);res.setHeader('content-type','text/event-stream');res.write('data: '+JSON.stringify({choices:[{delta:{content:'ready'}}]})+'\n\n');res.write('data: '+JSON.stringify({choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:1}})+'\n\n');return res.end('data: [DONE]\n\n');}
+    res.writeHead(404);res.end('{}');}).listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r));t.after(()=>server.close());
+  if(process.platform!=='win32')return t.skip('keys are protected by Windows');
+  await (await import('../runtime/credentials.js')).protectToFile('node-key',path.join(dir,'credentials','node-pc.token'));
+  const c=conf([node('pc',{url:'http://127.0.0.1:'+server.address().port,model:'Qwen4-big'})],{agentTemperature:0.7,baseUrl:'http://127.0.0.1:1/v1'});
+  const answer=await N.nodeChat([{role:'user',content:'hi'}],{c,getConfig:()=>c,session:'run:1',tools:[{type:'function',function:{name:'read_file',description:'x',parameters:{type:'object',properties:{}}}}],onProgress(){}});
+  assert.deepEqual([answer.message.content,answer.node,answer.model,answer.contextTokens],['ready','PC','Qwen4-big',65536]);
+  assert.ok(urls.every(u=>['/health','/tokenize','/v1/chat/completions'].includes(u)),urls.join());N.releaseNode('run:1');
+});
+
+test('how Nimbus starts the model on this PC: cache, one guessed token, sleep, and the key is never in the command line',()=>{
+  const here={id:'pc',name:'Jesse-PC',enabled:true,start:'here',port:8891,file:'C:\\m\\big-00001-of-00002.gguf',images:'C:\\m\\mmproj.gguf',model:'Qwen4',contextTokens:65536},a=N.nodeArgs(here,{idleMinutes:5}),at=k=>a[a.indexOf(k)+1];
+  assert.deepEqual([at('--moe-cache-mib'),at('--spec-type'),at('--spec-draft-n-max'),at('--sleep-idle-seconds'),at('--host'),at('-c'),at('--mmproj')],['auto','draft-mtp','1','300','127.0.0.1','65536','C:\\m\\mmproj.gguf']);
+  for(const never of ['-ot','--n-cpu-moe','--api-key','--api-key-file'])assert.ok(!a.includes(never),never);
+  assert.ok(!N.nodeArgs({...here,images:null}).includes('--mmproj'));
+});
+test('a start that fails says why, and several tasks share one start',async t=>{
+  const file=path.join(dir,'big.gguf');fs.writeFileSync(file,'x');const port=await new Promise(r=>{const s=http.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
+  const here={id:'pc',name:'Jesse-PC',enabled:true,start:'here',port,file,model:'Qwen4',contextTokens:65536};
+  await assert.rejects(N.ensureNode(N.nodeConfig(conf(),{...here,file:file+'.missing.gguf'}),undefined),/is missing/);
+  await assert.rejects(N.ensureNode(N.nodeConfig(conf(),node('far',{url:'http://127.0.0.1:'+port})),undefined),{code:'local_unreachable'});
+  if(!fs.existsSync(N.nodeProgram()))return t.skip('no llama-server on this computer');
+  let started=0;const launch=()=>{started++;const child=new EventEmitter();setTimeout(()=>child.emit('exit',3),30);return child;};
+  const both=await Promise.allSettled([1,2].map(()=>N.ensureNode(N.nodeConfig(conf(),here),undefined,{launch})));
+  assert.equal(started,1);for(const r of both)assert.match(r.reason.message,/could not start the model \(exit code 3\)/);
+});
+test('the settings accept only complete entries',()=>{
+  const good={id:'jesse-pc',name:'Jesse-PC',enabled:true,start:'here',port:8891,file:'C:\\m\\a.gguf',model:'Q',contextTokens:65536},ok=n=>validateNodes({local:{baseUrl:'http://127.0.0.1:18888/v1',fast:{port:18890},nodes:n}});
+  ok([good,{id:'laptop',name:'Laptop',enabled:false,start:'there',url:'http://192.168.1.9:8891',model:'Q',contextTokens:32768}]);ok(undefined);
+  for(const bad of [{id:'main'},{id:'A b'},{port:18888},{port:18890},{port:80},{file:'a.gguf'},{file:'C:\\m\\a.exe'},{images:'x'},{contextTokens:10},{enabled:'yes'},{name:''},{start:'x'},{start:'there'},{start:'there',url:'file:///c'},{start:'there',url:'http://u:p@h'},{draftTokens:9}])assert.throws(()=>ok([{...good,...bad}]),/local\.nodes/,JSON.stringify(bad));
+  assert.throws(()=>ok([good,good]),/own short id/);assert.throws(()=>ok([good,{...good,id:'b'}]),/already used/);
+});
+test('the settings window lists every computer with its state',()=>{
+  const c=conf([node('pc')],{external:true,serverIdleMinutes:5,model:'Main-Q5'}),s=localService({c,key:{configured:true,valid:true},catalog:{ok:true,models:[{id:'Main-Q5',loaded:true}]},fast:true,nodes:[{id:'pc',role:'node',name:'Qwen4',place:'Jesse-PC',contextTokens:65536,state:'asleep'}]});
+  assert.equal(s.state,'connected');const html=serverModelRows(s.models);assert.match(html,/Main model · /);assert.match(html,/Works at the same time on Jesse-PC · 64K context/);assert.match(html,/Asleep/);
+  assert.match(serverModelRows([{role:'main',name:'M',state:'ready'}]),/Main model for all agents/);
+});

@@ -1,4 +1,5 @@
 import {serverPool,fastReady} from './server-pool.js';
+import {nodeStates} from './nodes.js';
 import {commandPurposes} from '../public/step-history.js';
 import {reviewAction} from './action-review.js';
 import { q, db } from '../db.js';
@@ -43,7 +44,7 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
     // The saved answers belong to one pool state, so waking or parking the models reads them again.
     const pool=serverPool.state(),place=config().local?.baseUrl+(config().local?.external?'|'+pool.asleep+pool.waking:'');
     const [cloud,local,hardware,claude,serverProbe]=await Promise.all([recentStatus('cloud',()=>cloudStatus()),recentStatus('local|'+place,()=>localCatalog()),resources(),recentStatus('claude',()=>claudeStatus()),
-      config().local.external&&config().local.enabled?recentStatus('server|'+place,async()=>{const c=config(),[availability,fast]=await Promise.all([localAvailability(c),fastReady(c)]);return {availability,fast};}):null]);
+      config().local.external&&config().local.enabled?recentStatus('server|'+place,async()=>{const c=config(),[availability,fast,nodes]=await Promise.all([localAvailability(c),fastReady(c),nodeStates(c)]);return {availability,fast,nodes};}):null]);
     const c=config();
     // Models on another computer: where they run and whether they are ready or asleep.
     const server=c.local.external?{...localService({c,catalog:local,...serverProbe,pool:serverPool.state()}),name:c.local.serverName||'the model server'}:undefined;
@@ -56,10 +57,11 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   // Connection state of every model service, for the settings window.
   route('GET','/api/services/status',async(req,res)=>{
     const c=config();
-    const [catalog,availability,key,fast,openai,claude]=await Promise.all([
+    const [nodes,catalog,availability,key,fast,openai,claude]=await Promise.all([
+      c.local?.enabled?nodeStates(c):[],
       c.local?.enabled?localCatalog(c):null,c.local?.enabled?localAvailability(c,{fresh:true}):null,c.local?.enabled?localKeyStatus().catch(error=>({configured:true,valid:false,message:error.message})):null,c.local?.enabled?fastReady(c):false,
       cloudStatus().catch(error=>({ok:false,error:error.message})),claudeStatus().catch(error=>({ok:false,enabled:true,error:error.message}))]);
-    json(res,200,{services:serviceStatuses({c,catalog,availability,key,fast,pool:serverPool.state(),openai,claude})});
+    json(res,200,{services:serviceStatuses({c,catalog,availability,key,fast,nodes,pool:serverPool.state(),openai,claude})});
   });
   route('GET','/api/runtime/config',(req,res)=>{const c=config();delete c.mcpServers;json(res,200,c);});
   route('PUT','/api/runtime/config',async(req,res)=>{

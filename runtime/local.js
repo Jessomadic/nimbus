@@ -80,13 +80,13 @@ export async function fitWindow(c,messages,tools,budget,signal,earlier=0,session
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, thinkingTokens = THINKING_TOKENS, earlier = 0, onProgress = null, priority = false } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, thinkingTokens = THINKING_TOKENS, earlier = 0, onProgress = null, priority = false, slots: queue = localSlots } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
   requireEnabled();
   onProgress?.({ phase: 'waiting', model: model || c.local.model });
-  return localSlots.use(signal, async () => {
+  return queue.use(signal, async () => {
     requireEnabled();
     onProgress?.({ phase: 'starting', model: model || c.local.model });
     await guard(c.local.resourceCeiling);
@@ -98,12 +98,13 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
       requireEnabled();
       return await dispatch();
     } catch (error) {
-      if (error?.code?.startsWith?.('local_')) lastFailure = { code: error.code, message: error.message, at: Date.now() };
+      if (error?.code?.startsWith?.('local_') && !c.local.node) lastFailure = { code: error.code, message: error.message, at: Date.now() };
       throw error;
     } finally { releasePool?.(); release(); }
     async function dispatch() {
     // Start the Unsloth API server and load the configured model on demand (single-flight).
-    await ensureServer(c);
+    if (c.local.node) await (await import('./nodes.js')).ensureNode(c, signal);
+    else await ensureServer(c);
     let catalog = await catalogWhenReady(c,readCatalog,signal);
     requireEnabled();
     const loaded = !c.local.external && catalog.models.find(m => m.loaded && (c.local.approvedModels.includes(m.id) || c.local.reuseLoaded && m.toolCapable === true));
@@ -166,7 +167,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     const message = data.choices?.[0]?.message;
     if (!message) throw localError('local_empty', 'the local model returned no assistant message');
     if (data.choices[0].finish_reason === 'length') throw Object.assign(localError('local_truncated', 'the local response exceeded its output budget; task checkpoint retained'),{partial:partialAnswer(message),usage:data.usage,shortened:!!inference.shortened});
-    lastFailure = null;
+    if (!c.local.node) lastFailure = null;
     // Writing speed only. Time spent reading the prompt has its own number; without a stream
     // the two cannot be told apart, so no speed is given then.
     return { message, usage: data.usage || {}, model: data.model || body.model, contextTokens, shortened: !!inference.shortened, tokensPerSecond: speed?.writeTps, readTokensPerSecond: speed?.readTps };

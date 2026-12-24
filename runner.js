@@ -29,7 +29,7 @@ import { providerSnapshot, refreshOpenai, runWaterfall, tierAvailability, paidAl
 import { RETRY_ONCE_CODES } from './runtime/provider-limits.js';
 import { getLumos } from './runtime/lumos-registry.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
-import { localChat, releaseLocalSession } from './runtime/local.js';
+import { nodeChat, releaseNode, yieldNode, nodeQueues, prefersMain } from './runtime/nodes.js';
 import { buildTools, executeTool,coreTools,maintenance } from './runtime/tools.js';
 import {ToolDevelopment} from './runtime/tool-development.js';
 import {developmentHost} from './runtime/tool-development-host.js';
@@ -865,7 +865,7 @@ async function execute(runId,prompt) {
             if(!how)throw new Error('Only collect tasks delegated by this run, or finished tasks delegated by an earlier, ended task of this same worker');
             // Finished work an earlier task of this worker delegated before it ended.
             if(how==='orphan')return{...taskResult(id),collectedFrom:delegator.id,note:`Delegated by this worker's earlier task #${delegator.id}, which ended before collecting it.`};
-            if(['queued','routing','running','waiting_local','waiting_cloud'].includes(owned.status))releaseLocalSession('run:'+runId);
+            if(['queued','routing','running','waiting_local','waiting_cloud'].includes(owned.status))releaseNode('run:'+runId);
             const drop=release;release=null;drop?.();markTraceWaiting(runId,'worker_result',true,'delegated');setStatus(bot.id,'waiting','Waiting for delegated work');
             try{
               // Nimbus watches every step of the task meanwhile and ends this wait at once when the
@@ -896,8 +896,8 @@ async function execute(runId,prompt) {
         let reading={reason:route.reason,stats:{}};
         if(route.model==='fast'){
           state.askedFiles=[...(state.askedFiles||[]).slice(-39),questionKey(result,route.question)];
-          showLive({phase:'searching',model:c.local.fast.model});
-          try{reading=await readPassages({c,getConfig:config,question:route.question,result,signal,round:route.round,fits});}finally{showLive({phase:'working',model:body.model});}
+          showLive({phase:'searching',model:c.local.fast.model,node:c.local.serverName});
+          try{reading=await readPassages({c,getConfig:config,question:route.question,result,signal,round:route.round,fits});}finally{showLive({phase:'working',model:body.model,node:body.node});}
         }
         const view=route.model==='ask'?askInstead(result,{name,reason:route.reason}):reading.view;
         if(['read_file','shared_note'].includes(name)){
@@ -966,7 +966,7 @@ async function execute(runId,prompt) {
       state.messages.pop();reply=null;save();
       const child=pending.find(item=>!active(item.status))||pending[0];
       if(active(child.status)){
-        releaseLocalSession('run:'+runId);
+        releaseNode('run:'+runId);
         const drop=release;release=null;drop?.();
         markTraceWaiting(runId,'worker_result',true,'delegated');
         setStatus(bot.id,'waiting','Waiting for delegated work');
@@ -994,7 +994,8 @@ async function execute(runId,prompt) {
     let liveModel=null;
     const showLive=value=>{
       broadcast('trace_live',{messageId:trace.id,thread:run.thread,runId,...value});
-      if(value.model&&value.model!==liveModel){liveModel=value.model;setStatus(bot.id,'working',`Working with ${value.model}`);}
+      const now=value.model&&value.model+(value.node?' on '+value.node:'');
+      if(now&&now!==liveModel){liveModel=now;setStatus(bot.id,'working',`Working with ${now}`);}
     };
     let tier=route.tier,reply=null;
     for(;;) {
@@ -1004,7 +1005,7 @@ async function execute(runId,prompt) {
         model=modelFor(tier);
         assertRecoveryRoute(state.providerRecovery,{model,backend:backendOf(tier),provider:providerOf(tier)});
         q("UPDATE runs SET status='running',backend=?,actual_model=? WHERE id=?").run(backendOf(tier),model,runId);
-        body.model=model;setStatus(bot.id,'working',`Working with ${model}`);liveModel=model;updateMessage(trace.id,body);showLive({phase:'working',model});event(runId,'model.started',{tier,model});
+        body.model=model;delete body.node;setStatus(bot.id,'working',`Working with ${model}`);liveModel=model;updateMessage(trace.id,body);showLive({phase:'working',model});event(runId,'model.started',{tier,model});
         if(tier==='local') {
           for(;;) {
             signal.throwIfAborted();
@@ -1024,7 +1025,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0,thinkingCharacters:(partial.thinking||'').length});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+localBrief({tools,fastReader:fastReaderOn(c),coordinator:bot.template==='orchestrator'})},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
+            try{r=await nodeChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+localBrief({tools,fastReader:fastReaderOn(c),coordinator:bot.template==='orchestrator'})},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',main:prefersMain(bot),recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
             catch(error){if(error.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep(error.kind||'length',error.partial||{},error);continue;}
             if(r.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});
             signal.throwIfAborted();
@@ -1034,7 +1035,7 @@ async function execute(runId,prompt) {
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];
             if(r.readTokensPerSecond)body.tokens.readTps=r.readTokensPerSecond;
-            showLive({phase:'working',model:r.model});
+            body.node=r.node;showLive({phase:'working',model:r.model,node:r.node});
             if(calls.some(call=>{try{JSON.parse(call.function.arguments||'{}');return false;}catch{return true;}})){smallerStep('arguments',partialAnswer(r.message),new Error('Local model returned invalid tool arguments'));continue;}
             if(!calls.length&&!String(r.message.content||'').trim()&&partialAnswer(r.message).notes){smallerStep('empty',partialAnswer(r.message),new Error('Local model returned only thinking, several times in a row'));continue;}
             delete state.localCutoffs;
@@ -1162,7 +1163,7 @@ async function execute(runId,prompt) {
     if(outcome!=='waiting_tool')addMessage(run.thread,'system',outcome==='stopped'?'note':'error',`${outcome==='needs_review'?'Action needs review. ':outcome==='paused'?'Task paused. ':''}${e.message}`,runId);
     event(runId,'task.'+outcome,{error:outcome==='waiting_tool'?undefined:e.message,requestId:e.requestId,code:e.code,budget:e.budget});
   } finally {
-    clearInterval(timer);release?.();controllers.delete(runId);traces.delete(runId);releaseLocalSession('run:'+runId);
+    clearInterval(timer);release?.();controllers.delete(runId);traces.delete(runId);releaseNode('run:'+runId);
     if(bot.template==='orchestrator'&&!shuttingDown)queueMicrotask(()=>{try{reconcileQuestionAttention();}catch(error){console.error('Question attention reconciliation failed:',redact(error.message));}});
     q("UPDATE approvals SET status='expired',decided_at=unixepoch() WHERE run_id=? AND status='pending'").run(runId);broadcast('approvals_changed',{});
     const queued=q("SELECT COUNT(*) AS n FROM runs WHERE bot_id=? AND status='queued'").get(bot.id).n;
@@ -1220,7 +1221,7 @@ function requestReview(run,state,c){
   event(run.id,'assignment.review_requested',{coordinatorRun:parent.id,...review});
   // Both use the same local model: without this the coordinator would get its turn only when
   // the worker gives the model up, up to 20 minutes later.
-  if(parent.backend==='local')localSlots.yieldTo('run:'+parent.id);
+  if(parent.backend==='local')yieldNode('run:'+parent.id);
 }
 function askFromWorker(bot,run,{to,task,context='',executionScope,completionDescriptor,maxActions}) {
   let limit;
@@ -1274,5 +1275,5 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   return{runId:id,to:target.name,status:'queued',...(limit==null?{}:{maxActions:limit}),...(pathNotes.length?{pathNotes:pathNotes.concat('The worker was told this. If your check file or other requirements rely on the wrong path, correct them and tell the worker with send_child_context.')}:{}),note:'Use worker_result to collect the result; do not claim completion before it finishes.'};
 }
 export function createPrivateSchedulerPort(owner){return adapter({db,owner,start:(args,ack)=>{schedulerAcks.set(args,ack);try{return runBot(args);}finally{schedulerAcks.delete(args);}},branch:id=>{assertBranchDispatch(db,id);branchHost?.gate(id);},bindGate:()=>{},stop:stopRun,enqueue:enqueueCommittedRun});}
-export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),...poolQueues(),cloud:cloudSlots.snapshot()};}
+export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),nodes:nodeQueues(config()),...poolQueues(),cloud:cloudSlots.snapshot()};}
 export async function drainRuntime(){shuttingDown=true;clearInterval(developmentTimer);for(const controller of controllers.values())controller.abort(Object.assign(new Error('Nimbus is shutting down; checkpoint retained'),{shutdown:true}));await botQueue.settled();await toolDevelopment.close();}

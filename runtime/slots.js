@@ -70,8 +70,11 @@ export class Slots {
     if (this.lastKey === key) { this.lastKey = null; this.streak = 0; }
   }
   async use(signal, fn, key = null, priority = false) { const release = await this.acquire(signal, key, priority); try { return await fn(); } finally { release(); } }
+  // Whether an agent other than this one works here, waits here, or has the slot kept for its next step.
+  usedByOther(key) { return this.active > 0 && this.lastKey !== key || this.queue.some(x => x.key !== key) || this.reserved !== null && this.reserved !== key; }
   snapshot() { return { active: this.active, queued: this.queue.length, limit: this.limit }; }
 }
-export const localSlots = new Slots(1, { sticky: { graceMs: 30000, maxStreak: 60, maxHoldMs: 20 * 60000 } });
+export const LOCAL_HOLD = { graceMs: 30000, maxStreak: 60, maxHoldMs: 20 * 60000 };
+export const localSlots = new Slots(1, { sticky: LOCAL_HOLD });
 export const cloudSlots = new Slots(3);
 export const workerSlots = new Slots(4);

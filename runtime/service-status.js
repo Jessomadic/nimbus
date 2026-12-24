@@ -5,7 +5,7 @@ const hostOf = url => { try { return new URL(url).host; } catch { return String(
 const modelName = id => String(id || '').replace(/-\d{5}-of-\d{5}$/, '');
 const minutes = n => `${n} idle minute${n === 1 ? '' : 's'}`;
 // Models on another computer: Nimbus reaches them through a private connection, lets them sleep and wakes them.
-function serverModels({ c, catalog, availability, pool = {}, fast }) {
+function serverModels({ c, catalog, availability, pool = {}, fast, nodes = [] }) {
   const place = c.local.serverName || 'the model server', idle = c.local.serverIdleMinutes, main = (catalog?.models || []).find(m => m.id === c.local.model);
   const other = !main?.loaded && !catalog?.loadInFlight && catalog?.models?.find(m => m.loaded), slow = catalog?.code === 'local_timeout';
   // A task checks the servers before each request, so models that already answer are ready, not waking up.
@@ -21,15 +21,16 @@ function serverModels({ c, catalog, availability, pool = {}, fast }) {
     asleep: ['off', 'Asleep', `Nimbus wakes ${models.length > 1 ? 'them' : 'it'} on ${place} when a task needs ${models.length > 1 ? 'them' : 'it'}.`],
     off: ['error', other ? 'Different model' : 'Not connected', reason],
   }[state === 'ready' && models[1]?.state === 'waking' ? 'waking' : state];
-  return { state: view[0], label: view[1], detail: view[2], server: place, models };
+  // Further computers with a model of their own (nodes.js). They work at the same time as the main one.
+  return { state: view[0], label: view[1], detail: view[2], server: place, models: [...models, ...(nodes || [])] };
 }
 
-export function localService({ c, catalog, availability, key, pool, fast }) {
+export function localService({ c, catalog, availability, key, pool, fast, nodes }) {
   const base = { id: 'local', name: 'Unsloth' };
   if (!c.local?.enabled) return { ...base, state: 'off', label: 'Off', detail: 'Local models are switched off.' };
   if (key && key.configured && key.valid === false) return { ...base, state: 'error', label: 'Key rejected', detail: key.message || 'Unsloth rejected the saved API key.' };
   if (key && !key.configured) return { ...base, state: 'error', label: 'No API key', detail: `Save an Unsloth API key ${c.local.external ? 'under Connection' : 'below'}.` };
-  if (c.local.external && catalog?.code !== 'local_auth') return { ...base, name: 'Local models', ...serverModels({ c, catalog, availability, pool, fast }) };
+  if (c.local.external && catalog?.code !== 'local_auth') return { ...base, name: 'Local models', ...serverModels({ c, catalog, availability, pool, fast, nodes }) };
   if (catalog?.ok) {
     const loaded = (catalog.models || []).filter(m => m.loaded).map(m => m.id);
     const detail = loaded.length ? `Running at ${hostOf(c.local.baseUrl)} · ${loaded.join(', ')} loaded` : `Running at ${hostOf(c.local.baseUrl)} · ${c.local.model} loads when a task needs it`;

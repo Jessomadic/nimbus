@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import {validateMcpScopes,policyHash,policyView} from './mcp-scope.js';
 import path from 'node:path';
+import {validateNodes} from './node-config.js';
 import { fileURLToPath } from 'node:url';
 // Stands alone on purpose: this file is also used without the rest of the program.
 const LUMOS_FOLDER = path.resolve(process.env.NIMBUS_DATA || './data', 'hermes');
@@ -120,6 +121,7 @@ export function validateConfig(c) {
   const fast=c.local.fast;
   if(fast!=null && (typeof fast.enabled!=='boolean'||fast.enabled&&(!Number.isInteger(fast.port)||fast.port<1024||fast.port>65535||
      typeof fast.model!=='string'||!fast.model.trim()||Number(new URL(c.local.baseUrl).port)===fast.port)))throw new Error('Invalid fast model endpoint');
+  validateNodes(c);
   validateMcpScopes(c);
   validateLumosConfig(c.lumos);
   if (!['bounded','progress'].includes(c.workers.executionMode)) throw new Error('Invalid execution mode');

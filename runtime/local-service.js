@@ -164,6 +164,8 @@ export function ensureServer(c = config()) {
 // Catalog in the shape the rest of Nimbus consumes. Unsloth's models listing carries per-model
 // context only for loaded models; the active model's tool support comes from /v1/status.
 export async function readCatalog(c, { timeoutMs = null, signal } = {}) {
+  // A further node (nodes.js) is a plain llama-server that holds exactly one model.
+  if (c.local.node) return { ok: true, loadInFlight: false, models: [{ id: c.local.model, loaded: true, toolCapable: true, contextTokens: c.local.contextTokens, instances: [{ id: c.local.model, context: c.local.contextTokens }] }] };
   const [list, status] = await Promise.all([unslothJson(c, '/v1/models', { timeoutMs, signal }), unslothJson(c, '/v1/status', { timeoutMs, signal })]);
   const active = status.active_model || status.model_identifier || null;
   const loadedIds = new Set([...(Array.isArray(status.loaded) ? status.loaded : []), ...(active ? [active] : [])]);

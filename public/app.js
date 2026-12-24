@@ -954,7 +954,7 @@ const stepHistory = createStepHistory({
 const liveWork = new Map();
 const LIVE_MAX = 200;
 function liveStats(t, live) {
-  const full = String(live?.model || t.model || ''), model = full.replace(/^unsloth\//i, '').replace(/-GGUF$/i, '').replace(/-00001-of-\d+$/, '');
+  const full = String(live?.model || t.model || ''), model = full.replace(/^unsloth\//i, '').replace(/-GGUF$/i, '').replace(/-00001-of-\d+$/, ''), place = live ? live.node : t.node;
   const per = value => Number.isFinite(value) ? ` · ${value} tok/s` : '';
   let text = Number.isFinite(t.tokens?.tps) ? t.tokens.tps + ' tok/s' : '', title = 'Writing speed of the latest local model step, without the time it spent reading';
   if (live?.phase === 'waiting') { text = 'waiting for its turn'; title = 'Another task is using this model right now'; }
@@ -962,7 +962,7 @@ function liveStats(t, live) {
   else if (live?.phase === 'searching') { text = 'searching a file'; title = 'The small, fast model looks for the relevant passages'; }
   else if (live?.phase === 'reading') { const share = live.total > 0 ? Math.min(100, Math.floor(live.processed / live.total * 100)) : null; text = 'processing input' + (share === null ? '' : ` ${share}%`) + per(live.tps); title = live.total > 0 ? `${live.processed.toLocaleString()} of ${live.total.toLocaleString()} input tokens, ${(live.cached || 0).toLocaleString()} of them from the cache` : 'The model takes in its instructions and the results so far, before it can answer'; }
   else if (live?.phase === 'writing') { text = 'writing' + per(live.tps); title = `${(live.tokens || 0).toLocaleString()} tokens written in this step`; }
-  return `${model ? `<span class="assignment-model" title="${esc(full)}">${esc(model)}</span>` : ''}${text ? `<span class="assignment-speed" title="${esc(title)}">${esc(text)}</span>` : ''}`;
+  return `${model ? `<span class="assignment-model" title="${esc(full)}${place ? ' on ' + esc(place) : ''}">${esc(model)}${place ? ' · ' + esc(place) : ''}</span>` : ''}${text ? `<span class="assignment-speed" title="${esc(title)}">${esc(text)}</span>` : ''}`;
 }
 function showLiveWork(value) {
   liveWork.delete(value.messageId); liveWork.set(value.messageId, value);
