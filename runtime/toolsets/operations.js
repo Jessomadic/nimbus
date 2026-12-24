@@ -185,7 +185,7 @@ export async function execute(name,args={},ctx={}){
       return{id:call.id,runId:call.run_id,name:call.name,state:call.state,offset,totalCharacters:text.length,text:text.slice(offset,offset+maxChars),nextOffset:offset+maxChars<text.length?offset+maxChars:null,readOnly:true,readGuidance:historyPageGuidance(args,offset+maxChars<text.length?offset+maxChars:null)};
     }
     if(args.runId!==undefined){
-      const run=ctx.query('SELECT id,bot_id,status,source,requested_model,actual_model,last_error,input_tokens,output_tokens,started_at,ended_at FROM runs WHERE id=? AND bot_id=?').get(args.runId,ctx.botId);if(!run)throw new Error('Task is not owned by this worker');
+      const run=ctx.query('SELECT id,bot_id,status,source,requested_model,actual_model,last_error,input_tokens,output_tokens,started_at,ended_at FROM runs WHERE id=? AND bot_id=?').get(args.runId,ctx.botId);if(!run)throw new Error('Task is not owned by this worker: this shows only your own tasks. For a task you delegated, call worker_result; it shows its progress, the files it changed and its recent actions.');
       if(args.view==='calls'){
         const offset=bounded(args.offset,0,0,2147483647),limit=bounded(args.limit,20,1,50);
         const total=ctx.query('SELECT count(*) AS n FROM tool_calls WHERE run_id=?').get(run.id).n;

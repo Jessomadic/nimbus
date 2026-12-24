@@ -68,7 +68,7 @@ import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
-import {reviewDue,reviewAnswered,reviewResumed,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
+import {reviewDue,reviewAnswered,reviewResumed,changedFiles,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {commandHint} from './runtime/command-docs.js';
 import {madeChange,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
@@ -420,7 +420,7 @@ export function resumeRun(id,options={},internal={}) {
 // uncertain action: the coordinator simply looks again. When the owner stops a task, that stays a review.
 function settleWaits(runId=null){
   const cut=q("SELECT id FROM tool_calls WHERE name='worker_result' AND state IN ('running','uncertain') AND (? IS NULL OR run_id=?)").all(runId,runId);
-  for(const call of cut)q("UPDATE tool_calls SET state='done',result=?,ended_at=unixepoch() WHERE id=?").run(JSON.stringify({interrupted:true,note:'The wait was cut off by a restart of Nimbus. Nothing was changed. Call worker_result again.'}),call.id);
+  for(const call of cut)q("UPDATE tool_calls SET state='done',result=?,ended_at=unixepoch() WHERE id=?").run(JSON.stringify({interrupted:true,note:'The wait was cut off by a restart of Nimbus. Nothing was changed by that. What you know about the task may be old: call worker_result again before you send it any instruction.'}),call.id);
 }
 export function stopRun(id) {
   id=Number(id);
@@ -829,7 +829,13 @@ async function execute(runId,prompt) {
         q("UPDATE runs SET status='running' WHERE id=?").run(runId);
         scopedDispatch(runId);
         return executeTool(bot,name,args,{signal,openBubblesAuthority,bindings:available.bindings,availableTools:available.tools,connectorErrors:available.errors,runId,
-          sendChildContext:args=>childContext.queue({runId,botId:bot.id},args),
+          // A coordinator that has not looked since the task changed files would instruct it from an
+          // old picture (after a restart, for example). It gets the present state first.
+          sendChildContext:args=>{
+            const id=Number(args?.childRunId),news=q('SELECT 1 FROM runs WHERE id=? AND parent_run=?').get(id,runId)&&changesSinceLook(id,state.childSeen?.[id]);
+            if(news){state.childSeen={...state.childSeen,[id]:Date.now()};return{sent:false,changedSinceYouLooked:news,progress:runProgress(id),next:'Nothing was sent: the task has gone on since you last looked at it. Compare your instruction with this state. Send it again, corrected if necessary, only if it still helps.'};}
+            return childContext.queue({runId,botId:bot.id},args);
+          },
           questionInbox:args=>questionRouter.inbox({runId,botId:bot.id,callId:`${runId}:${callId}`},args),
           answerWorkerQuestion:args=>questionRouter.answer(args,{runId,botId:bot.id,callId:`${runId}:${callId}`}),
           escalateWorkerQuestion:args=>questionRouter.escalate(args,{runId,botId:bot.id,callId:`${runId}:${callId}`}),
@@ -865,7 +871,7 @@ async function execute(runId,prompt) {
                 if(review?.childId===Number(id)){pendingReviews.delete(runId);return{...taskResult(id),progress:runProgress(id),needsYourReview:reviewAdvice(id,review)};}
                 const child=taskResult(id),inbox=questionRouter.pendingForCoordinator(runId);if(inbox.length||child.questions.length||['done','error','stopped','paused','interrupted','needs_review','waiting_tool','waiting_input'].includes(child.status))return{...child,coordinatorQuestions:inbox,...(child.status==='done'?{}:{progress:runProgress(id)})};await new Promise(r=>setTimeout(r,100));}
               return{...taskResult(id),progress:runProgress(id)};
-            }finally{markTraceWaiting(runId,'worker_result',false);release=await workerSlots.acquire(signal);if(!signal.aborted)setStatus(bot.id,'working','Collecting delegated results');}
+            }finally{markTraceWaiting(runId,'worker_result',false);release=await workerSlots.acquire(signal);if(!signal.aborted){state.childSeen={...state.childSeen,[id]:Date.now()};setStatus(bot.id,'working','Collecting delegated results');}}
           }});
       }});
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
@@ -1192,6 +1198,12 @@ function runProgress(id){
   try{state=JSON.parse(run?.checkpoint||'{}');}catch{}
   try{const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(Number(id))?.binding||'null')?.contract;outputs=contract?.outputs||[];outputRoot=contract?.outputRoot||null;}catch{}
   return progressReport(q('SELECT name,args,state FROM tool_calls WHERE run_id=? ORDER BY rowid').all(Number(id)),{state,limit:config().workers.inspectionLimit,startedAt:run?.started_at,outputs,outputRoot});
+}
+// Files that a delegated task changed after its coordinator last saw its state.
+function changesSinceLook(id,seenAt=0){
+  let root;try{root=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(id)?.binding||'null')?.contract?.outputRoot;}catch{}
+  const started=(q('SELECT started_at FROM runs WHERE id=?').get(id)?.started_at||0)*1000;if(!root||!started)return null;
+  const changed=changedFiles(root,Math.max(started,seenAt));return changed.count?changed.files:null;
 }
 function requestReview(run,state,c){
   const review=reviewDue(state,c.workers.inspectionLimit);if(!review||!run.parent_run)return;

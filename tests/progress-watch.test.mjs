@@ -67,7 +67,8 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   const coordinator=messages=>{
     const asked=last(messages,'ask_worker'),result=last(messages,'worker_result'),sent=last(messages,'send_child_context');
     if(!asked?.runId)return calls('ask_worker',{to:String(workerId),executionScope:'execution',task:'WORKER_TASK write the result',completionDescriptor:{version:2,outputRoot,inputPins:[{path:check,sha256:checkHash}],sourcePins:[{path:check,sha256:checkHash}],outputs:[outputRoot+'/result.json'],steps:[{id:'check-1',check:{args:{runner:'node_test',path:project,files:[check]},assertions:[{path:'pass',equals:true}]}}]}});
-    if(result?.needsYourReview&&!sent){log.push({review:result});return calls('send_child_context',{childRunId:asked.runId,requestId:'fix-1',text:'CORRECTION: write result.json now'});}
+    // The task goes on between the look and the correction: the first try must come back with the present state.
+    if(result?.needsYourReview&&!sent?.queued){if(!sent){log.push({review:result});fs.mkdirSync(outputRoot,{recursive:true});fs.writeFileSync(outputRoot+'/late.txt','x');}else log.push({refused:sent});return calls('send_child_context',{childRunId:asked.runId,requestId:'fix-1',text:'CORRECTION: write result.json now'});}
     if(result&&!['queued','routing','running','waiting_local'].includes(result.status))return says('Finished: worker is '+result.status);
     return calls('worker_result',{runId:asked.runId});
   };
@@ -101,6 +102,7 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   const review=log.find(x=>x.review)?.review;assert.match(review.needsYourReview,/nothing after 4 reads/);assert.equal(review.progress.requiredOutputs[0].exists,false);assert.ok(review.progress.recentActions.every(a=>a.startsWith('read_file')));
   assert.ok(log.filter(x=>x.read).length<=6,'corrected right away, long before the limit of 12: '+log.filter(x=>x.read).length);
   assert.equal(db.prepare("SELECT count(*) n FROM task_events WHERE type='assignment.review_requested'").get().n,1);
+  const refused=log.filter(x=>x.refused).map(x=>x.refused);assert.equal(refused.length,1,'asked to look once, then delivered');assert.equal(refused[0].sent,false);assert.deepEqual(refused[0].changedSinceYouLooked,['late.txt']);assert.deepEqual(refused[0].progress.changedFiles,['late.txt']);
   const thoughts=log.filter(x=>x.tool);assert.ok(thoughts.length>10);for(const x of thoughts)assert.equal(x.thought,'my reason for '+x.tool,'every step still knows why it was made');
 });
 
