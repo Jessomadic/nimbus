@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 const DEFAULT_TOOL_CHARS=12000;
 const HOST_BUDGET_NOTICE='Nimbus host budget notice: ';
 const RECENT_INDEX=40;
@@ -133,7 +134,9 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
     results.forEach((i,n)=>{copy[i]=full[n];});
     return null;
   };
-  if(notices.length>1&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
+  // Leaving out only the notices would win little room and still change the start of the prompt,
+  // so they go together with a full step, or alone when there is nothing else to leave out.
+  if(notices.length>1&&groups.length<2&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
   // Cut in large, fixed steps. A prompt cache (Unsloth/llama.cpp, Claude, OpenAI) reuses
   // only an unchanged beginning; dropping just enough each step moved the cut, and with it
   // the summary near the start, on almost every step, so the whole prompt was read again.
@@ -146,7 +149,7 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   index.push(...groups.flatMap(group=>group.calls));
   const summaryRoom=JSON.stringify(summary()).length+1;
   index.length=0;
-  const chunk=Math.max(1,Math.floor(maxChars*cut)),target=Math.ceil((estimate()+summaryRoom-maxChars)/chunk)*chunk;
+  const chunk=Math.max(1,Math.floor(maxChars*cut)),target=Math.max(1,Math.ceil((estimate()+summaryRoom-maxChars)/chunk))*chunk;
   let removed=0;
   // The newest exchange is what the model just asked for. Dropping it made the model ask for the
   // same thing again and again, so it is shortened when needed and dropped only as a last resort.
@@ -221,6 +224,16 @@ export function recentThinking(messages){
     const text=message?.reasoning_content,limit=i===newest?NEWEST_THINKING:OLDER_THINKING;
     return typeof text!=='string'||text.length<=limit?message:{...message,reasoning_content:'[earlier part left out] '+text.slice(-limit)};
   });
+}
+// What was sent before stays exactly as it was and new messages are added at its end, until there
+// is no room left; only then is a new, large cut made. Deciding again at every step what to leave
+// out moved the cut, and the local model read most of its history again: in the conversation of
+// task 3172, 19 times in 97 steps, up to four minutes each.
+const fingerprint=messages=>createHash('sha256').update(JSON.stringify(messages)).digest('hex');
+export function rememberView(messages,view){return{count:messages.length,fingerprint:fingerprint(messages),view};}
+export function continuedView(remembered,messages,settings){
+  if(!remembered||messages.length<remembered.count||fingerprint(messages.slice(0,remembered.count))!==remembered.fingerprint)return null;
+  return[...remembered.view,...boundedInferenceMessages(recentThinking(messages.slice(remembered.count)),{maxToolChars:settings.maxToolChars})];
 }
 export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut,earlier=0,thinking=false}={}){
   messages=thinking?recentThinking(messages):withoutThinking(messages);

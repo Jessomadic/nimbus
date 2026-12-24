@@ -69,7 +69,7 @@ async function server(t,{context=65536,perToken=4,counts=true}={}){
   await new Promise(r=>s.listen(0,'127.0.0.1',r));t.after(()=>{s.closeAllConnections();s.close();});
   const c=structuredClone(defaults);Object.assign(c.local,{baseUrl:`http://127.0.0.1:${s.address().port}/v1`,model:'fixture',approvedModels:['fixture'],contextTokens:context,tokenEnv:'NIMBUS_UNSET_CONTEXT_FIXTURE',tokenDpapiFile:'',managed:{...c.local.managed,autoStart:false}});
   c.context.maxToolChars=24000;
-  return {seen,chat:(messages,tools)=>localChat(messages,{c,getConfig:()=>c,tools,guard:async()=>{}})};
+  return {seen,c,chat:(messages,tools)=>localChat(messages,{c,getConfig:()=>c,tools,guard:async()=>{}})};
 }
 // The sizes of the task that paused on 2026-12-22 (run 3115): 65,536 window, 26,000 characters of
 // instructions, about 90,000 of tools, and a small instructions file followed by an 80 KB file.
@@ -102,4 +102,20 @@ test('a full window is trimmed in large steps, so the prompt start stays cached 
     assert.equal(body.messages.at(-1).tool_call_id,'r'+i);
   }
   assert.ok(cuts>=1&&steps/cuts>=7,`${cuts} cuts in ${steps} steps`);
+});
+
+test('what was sent stays as it was: a long task is cut rarely, each cut leaves half the room, and nothing new is missing',async t=>{
+  const s=await server(t,{perToken:3.5});const {fitWindow}=await import('../runtime/local.js'),c=s.c;
+  const tools=[{type:'function',function:{name:'read_file',description:'z'.repeat(30000),parameters:{type:'object',properties:{}}}}],messages=[{role:'system',content:'i'.repeat(20000)},{role:'user',content:'THE TASK'}];
+  let previous='',cuts=0,lowest=Infinity;const steps=120;
+  for(let i=0;i<steps;i++){
+    const view=await fitWindow(c,messages,tools,49152,undefined,0,'run:stable-view'),text=JSON.stringify(view);
+    assert.ok((text.length+30000)/3.5<49152,'size at '+i+': '+text.length);assert.match(text,/THE TASK/);if(i)assert.match(text,new RegExp('RESULT-'+(i-1)+'\\b'),'the newest result is there');
+    if(i&&!text.startsWith(previous.slice(0,-1))){cuts++;lowest=Math.min(lowest,49152-(text.length+30000)/3.5);}previous=text;
+    if(i%6===5)messages.push({role:'user',content:'Nimbus host budget notice: '+i});
+    messages.push({role:'assistant',content:null,reasoning_content:'thought '.repeat(i%5===0?900:60)+i,tool_calls:[{id:'c'+i,type:'function',function:{name:'read_file',arguments:'{"path":"'+i+'"}'}}]},{role:'tool',tool_call_id:'c'+i,content:JSON.stringify({text:('w'+i+' ').repeat(700)+'RESULT-'+i})});
+  }
+  assert.ok(s.seen.counted>50,'counted '+s.seen.counted);assert.ok(cuts>=2&&cuts<=12,'cuts: '+cuts);assert.ok(lowest>14000,'tokens free after a cut: '+lowest);
+  // A changed past is noticed and never sent in its old form.
+  messages[1]={role:'user',content:'ANOTHER TASK'};assert.match(JSON.stringify(await fitWindow(c,messages,tools,49152,undefined,0,'run:stable-view')),/ANOTHER TASK/);
 });

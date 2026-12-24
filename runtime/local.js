@@ -4,7 +4,7 @@ import { config } from './config.js';
 import {serverPool,canWakePool,catalogWhenReady} from './server-pool.js';
 import { localSlots } from './slots.js';
 import { imageData, retainedImages } from './workbench.js';
-import {inferenceView,compactConnectorTools,foldConnectorTools} from './inference-context.js';
+import {inferenceView,continuedView,rememberView,compactConnectorTools,foldConnectorTools} from './inference-context.js';
 import { localError, unslothFetch, readCatalog, ensureServer, ensureModel, underfitted, localBusy, probeHealth, canStartServer } from './local-service.js';
 
 const AVAILABILITY_TTL_MS = 15000;
@@ -30,7 +30,7 @@ async function recommendedSampling(c, model, signal) {
 let availability = null, lastFailure = null;
 // The server's own token count of a prompt; null when it cannot count.
 async function countTokens(c,messages,tools,signal){
-  const text=messages.map(m=>(typeof m.content==='string'?m.content:m.content?JSON.stringify(m.content):'')+
+  const text=messages.map(m=>(m.reasoning_content||'')+(typeof m.content==='string'?m.content:m.content?JSON.stringify(m.content):'')+
     (m.tool_calls||[]).map(call=>call.function?.name+(call.function?.arguments||'')).join('\n')).join('\n')+(tools?.length?JSON.stringify(tools):'');
   try{
     const response=await unslothFetch(c,'/tokenize',{method:'POST',body:{content:text},timeoutMs:15000,signal});
@@ -43,22 +43,36 @@ async function countTokens(c,messages,tools,signal){
 // Use the window that is really there. A fixed guess of 2.5 characters per token left almost no
 // room on a 65,536 window (real prompts are nearer 4), so the largest history that the server
 // counts as fitting is used. The guess remains only for servers that cannot count.
-async function fitWindow(c,messages,tools,budget,signal,earlier=0){
+const sentViews=new Map(),SENT_VIEWS=40; // the last view of each running task
+export async function fitWindow(c,messages,tools,budget,signal,earlier=0,session=null){
+  const keep=view=>{if(session){sentViews.delete(session);sentViews.set(session,rememberView(messages,view));if(sentViews.size>SENT_VIEWS)sentViews.delete(sentViews.keys().next().value);}return view;};
   const toolChars=tools?.length?JSON.stringify(tools).length:0;
   const room=ratio=>Math.floor(Math.min(c.context.maxHistoryChars,budget*ratio)-toolChars-1024);
   const view=ratio=>{
     if(room(ratio)<256)throw new Error('The selected loaded model does not have enough context capacity for instructions, tools and output; checkpoint retained.');
     return inferenceView(messages,c.context,{maxChars:room(ratio),cut:0.6,earlier,thinking:true});
   };
-  if(JSON.stringify(messages).length<=room(2.5))return view(2.5);
-  let failure;
-  for(const ratio of [4,3.5,3,2.5,2]){
+  const continued=session&&continuedView(sentViews.get(session),messages,c.context);
+  if(continued){
+    if(JSON.stringify(continued).length<=room(2.5))return keep(continued);
+    const count=await countTokens(c,continued,tools,signal);
+    if(count!==null&&count<=budget)return keep(continued);
+  }
+  if(JSON.stringify(messages).length<=room(2.5))return keep(view(2.5));
+  // A cut that leaves the window nearly full is followed by the next one a few steps later, and
+  // each costs minutes of reading: after a cut at most half of the room is taken.
+  let failure,best;
+  const fixed=toolChars+JSON.stringify(messages.filter(message=>message.role==='system')).length;
+  const roomLeft=(candidate,count)=>{const chars=JSON.stringify(candidate).length+toolChars,budgetChars=budget*chars/count;return chars-fixed<=(budgetChars-fixed)/2;};
+  for(const ratio of [4,3.5,3,2.5,2,1.6,1.3]){
     let candidate;
     try{candidate=view(ratio);}catch(error){failure??=error;break;}
     const count=await countTokens(c,candidate,tools,signal);
-    if(count===null)return view(2.5);
-    if(count<=budget)return candidate;
+    if(count===null)return keep(view(2.5));
+    if(count>budget)continue;
+    best=candidate;if(!session||!continued&&candidate.length===messages.length||roomLeft(candidate,count))break;
   }
+  if(best)return keep(best);
   throw failure||Object.assign(new Error('Retained user instructions, replies or unfinished actions exceed model context capacity. Full work is retained; a larger-context model or an explicit narrower task is required.'),{code:'inference_context_capacity'});
 }
 // Full GPU memory or RAM never refuses local work: the model spills from VRAM to RAM to
@@ -108,7 +122,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     // between 4096 and 32768. Structured routing replies stay small.
     const reserve=jsonSchema?512:Math.max(4096,Math.min(32768,Math.floor(contextTokens/4)));
     if(contextTokens<100000)tools=compactConnectorTools(foldConnectorTools(tools,messages));
-    const inference=await fitWindow(c,messages,tools,contextTokens-reserve,signal,earlier&&earlier+messages.findIndex(message=>message.role!=='system'));
+    const inference=await fitWindow(c,messages,tools,contextTokens-reserve,signal,earlier&&earlier+messages.findIndex(message=>message.role!=='system'),session);
     const visual=[];
     const retainedCallIds=new Set(inference.filter(message=>message.role==='tool').map(message=>message.tool_call_id));
     for(const result of retainedImages(messages.filter(message=>message.role==='tool'&&retainedCallIds.has(message.tool_call_id)))){
