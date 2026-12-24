@@ -1,6 +1,10 @@
 // A finished task is accepted however its worker writes the path of a file.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {readWorkerFile as readFile} from '../runtime/file-read.js';
 import {createHash} from 'node:crypto';
 import {inspectCurrentReadback} from '../runtime/completion-readback.js';
 import {sameFile,sameCheckArgs} from '../runtime/check-args.js';
@@ -22,4 +26,13 @@ test('a required check is recognised by its files, not by their spelling',window
   const required={runner:'node_test',path:'F:/work',files:['F:/work/check.test.mjs']};
   assert.equal(sameCheckArgs({runner:'node_test',path:'F:\\work',files:['F:\\work\\check.test.mjs'],timeoutSeconds:120},required),true);assert.equal(sameCheckArgs({runner:'node_test',path:'F:/work',files:['check.test.mjs']},required),true);
   for(const other of [{...required,files:['F:/work/other.test.mjs']},{...required,files:[]},{...required,path:'F:/'},{...required,runner:'npm_script'},{...required,extra:1}])assert.equal(sameCheckArgs(other,required),false,JSON.stringify(other));
+});
+test('reading back by line numbers counts for exactly the lines that were read',t=>{
+  const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lines-')));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'receipt.json'),text=JSON.stringify({files:Array.from({length:120},(_,i)=>({path:'dev/ü'+i,sha256:'a'.repeat(64)}))},null,1);fs.writeFileSync(file,text);
+  const row=(startLine,endLine)=>{const args={path:file,startLine,endLine,question:'Readback'},result=readFile(file,args);return{row:{name:'read_file',state:'done',args:JSON.stringify(args),result:JSON.stringify(result)},next:result.nextLine};};
+  const rows=[];let line=1;while(line){const part=row(line,100000);rows.push(part.row);line=part.next;assert.ok(rows.length<50);}assert.ok(rows.length>1,'several pages');
+  const check=list=>inspectCurrentReadback({rows:list,lastCheck:-1,output:file,content:text,sha256:createHash('sha256').update(text).digest('hex'),bytes:Buffer.byteLength(text)});
+  assert.equal(check(rows).complete,true);assert.equal(check(rows.slice(0,-1)).complete,false,'the last page is missing');assert.equal(check(rows.slice(1)).coveredCharacters,0,'the beginning is missing');
+  const forged=JSON.parse(rows[0].result);forged.content=forged.content.replace('dev','xxx');assert.equal(check([{...rows[0],result:JSON.stringify(forged)},...rows.slice(1)]).complete,false);
 });
