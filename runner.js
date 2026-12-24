@@ -389,6 +389,7 @@ export function resumeRun(id,options={},internal={}) {
     if(requestId&&!(internal.investigationWake&&JSON.parse(run.checkpoint).investigationWake===internal.investigationWake)&&toolDevelopment.get(requestId)?.status!=='ready')throw new Error('The missing tool is not ready; inspect its tool-development request');
   }
   settleQuestionReceipts(run.id);
+  settleWaits(run.id);
   if (q("SELECT * FROM tool_calls WHERE run_id=? AND state IN ('running','uncertain')").all(run.id).some(call=>!pendingQuestionCall(call))) throw new Error('Inspect and resolve the uncertain action before resuming this task. It will not be replayed.');
   let recovery=null;
   if((options.refreshInstructions||options.continuation)&&!run.checkpoint)throw invalid('A retained checkpoint is required for this recovery');
@@ -414,6 +415,12 @@ export function resumeRun(id,options={},internal={}) {
   q("UPDATE runs SET status='queued',ended_at=NULL,last_error=NULL WHERE id=?").run(run.id);
   if(recovery)event(run.id,'checkpoint.recovered',recovery);
   event(run.id,'task.resumed',{budgetReset:true,instructionsRefreshed:!!options.refreshInstructions}); enqueue(run.id,run.prompt); return run.id;
+}
+// Waiting for a delegated task only reads. Cut off by a restart it changed nothing, so it is never an
+// uncertain action: the coordinator simply looks again. When the owner stops a task, that stays a review.
+function settleWaits(runId=null){
+  const cut=q("SELECT id FROM tool_calls WHERE name='worker_result' AND state IN ('running','uncertain') AND (? IS NULL OR run_id=?)").all(runId,runId);
+  for(const call of cut)q("UPDATE tool_calls SET state='done',result=?,ended_at=unixepoch() WHERE id=?").run(JSON.stringify({interrupted:true,note:'The wait was cut off by a restart of Nimbus. Nothing was changed. Call worker_result again.'}),call.id);
 }
 export function stopRun(id) {
   id=Number(id);
@@ -459,6 +466,7 @@ export function recoverRuns() {
     q("UPDATE runs SET status='interrupted',last_error='Nimbus restarted. Inspect the retained checkpoint before resuming.',ended_at=unixepoch() WHERE id=?").run(run.id);
     event(run.id,'task.interrupted',{reason:'Nimbus restarted; no uncertain actions replayed'});
   }
+  settleWaits();
   q("UPDATE tool_calls SET state='uncertain' WHERE state='running'").run();
   q("UPDATE runs SET status='needs_review',last_error='OpenBubbles attempt requires review; no replay' WHERE id IN (SELECT run_id FROM ob_outbox WHERE state='uncertain')").run();
   q("UPDATE approvals SET status='expired',decided_at=unixepoch() WHERE status='pending'").run();
@@ -1094,6 +1102,7 @@ async function execute(runId,prompt) {
       for(const target of findMentions(reply,roomMembers(Number(run.thread.slice(5))),bot.id))runBot({botId:target.id,thread:run.thread,prompt:`${bot.name} said: ${reply}`,depth:run.depth+1,source:bot.name,parentRun:runId});
     }
   } catch(e) {
+    if(signal.reason?.shutdown)settleWaits(runId);
     const uncertain=q("SELECT id FROM tool_calls WHERE run_id=? AND state IN ('running','uncertain') LIMIT 1").get(runId);
     const failedAssignment=!signal.aborted && !uncertain && !e.needsReview && !(e instanceof UncertainAction) &&
       (e.code==='assignment_blocked'||e.code==='assignment_stalled'||(assignment && e.code==='no_progress' && state?.noProgress && state.steps>0)||(run.max_actions!=null && e.code==='tool_budget_exhausted'));
