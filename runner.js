@@ -42,7 +42,7 @@ import { QuestionRouter } from './runtime/question-routing.js';
 import {policyCommand as specialistPolicyCommand} from './runtime/toolsets/engineering.js';
 import {observeProgress,taskTimeExceeded} from './runtime/progress-execution.js';
 import {assignmentLimit,assignmentBudget,chargeToolAttempt,toolBudgetFeedback} from './runtime/tool-budget.js';
-import {fitInferenceMessages} from './runtime/inference-context.js';
+import {fitInferenceMessages,withoutThinking} from './runtime/inference-context.js';
 import {consumeRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
@@ -553,6 +553,7 @@ async function execute(runId,prompt) {
     if(notes.length)delete state.localProgress;
     return notes;
   };
+  let beforeCall=null; // what the local model thought and said before its next call
   const waitForQuestion=async view=>{
     let waitingAudience;
     const showAudience=audience=>{
@@ -803,7 +804,9 @@ async function execute(runId,prompt) {
       // errors in malformed tool arguments must not interrupt execution.
       try{step.label=describeTraceStep({tool:name,input}).slice(0,180);}catch{}
       body.steps.push(step);updateMessage(trace.id,body);
-      state.messages.push({role:'assistant',content:null,tool_calls:[{id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});save();
+      // What the local model thought and said before this call goes with it into the next prompt.
+      const said=beforeCall;beforeCall=null;
+      state.messages.push({role:'assistant',content:said?.content||null,...(said?.reasoning_content?{reasoning_content:said.reasoning_content}:{}),tool_calls:[{id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});save();
       let result=await journalTool({id:callId,runId,name,args,signal,execute:async()=>{
         if(conversationOnly){const scopeError=conversationToolError(name,args);if(scopeError)return scopeError;}
         {const pinned=pinnedByActiveTask(q,runId,writeTargets(name,args,targets));
@@ -1029,6 +1032,7 @@ async function execute(runId,prompt) {
             }
             // Only the checklist may change now; anything else is not part of closing.
             if(state.closing){calls.splice(0,calls.length,...calls.filter(call=>call.function.name==='update_plan').slice(0,1));state.closing.asked=true;}
+            beforeCall={content:String(r.message.content||'').trim(),reasoning_content:String(r.message.reasoning_content||r.message.reasoning||'').trim()};
             for(const call of calls){
               let args;
               try{args=JSON.parse(call.function.arguments||'{}');}catch{throw new Error('Local model returned invalid tool arguments');}
@@ -1093,7 +1097,7 @@ async function execute(runId,prompt) {
     if(!String(reply).trim())throw Object.assign(new Error('The worker returned an empty result; checkpoint retained.'),{pause:true});
     if(questionRouter.pendingForCoordinator(runId).length)throw Object.assign(new Error('A question arrived at completion; retained coordinator requires continuation'),{pause:true,code:'question_completion_race'});
     state.messages.push({role:'assistant',content:reply});save();
-    if(keepConversation)q('INSERT INTO worker_history (bot_id,thread,messages) VALUES (?,?,?) ON CONFLICT(bot_id,thread) DO UPDATE SET messages=excluded.messages,updated_at=unixepoch()').run(bot.id,run.thread,encodeRedacted(state.messages));
+    if(keepConversation)q('INSERT INTO worker_history (bot_id,thread,messages) VALUES (?,?,?) ON CONFLICT(bot_id,thread) DO UPDATE SET messages=excluded.messages,updated_at=unixepoch()').run(bot.id,run.thread,encodeRedacted(withoutThinking(state.messages)));
     finalizeCompletion(db,runId,state,signal);
     body.status='done';body.ended=Date.now();updateMessage(trace.id,body);
     const scheduledQuiet=run.source==='schedule'&&run.quiet;

@@ -48,7 +48,7 @@ async function fitWindow(c,messages,tools,budget,signal,earlier=0){
   const room=ratio=>Math.floor(Math.min(c.context.maxHistoryChars,budget*ratio)-toolChars-1024);
   const view=ratio=>{
     if(room(ratio)<256)throw new Error('The selected loaded model does not have enough context capacity for instructions, tools and output; checkpoint retained.');
-    return inferenceView(messages,c.context,{maxChars:room(ratio),cut:0.6,earlier});
+    return inferenceView(messages,c.context,{maxChars:room(ratio),cut:0.6,earlier,thinking:true});
   };
   if(JSON.stringify(messages).length<=room(2.5))return view(2.5);
   let failure;

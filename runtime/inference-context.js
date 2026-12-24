@@ -207,7 +207,23 @@ export function foldConnectorTools(tools,messages=[]){
   });
 }
 
-export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut,earlier=0}={}){
+// A thinking model works out a plan and then makes one tool call. Without that thinking in the next
+// prompt it works out the same plan again (task 3172: 5,000 tokens of planning, then only a
+// search, twice). Qwen's chat template takes it back as reasoning_content. The newest thinking
+// stays almost complete; of older thinking the end is enough, because the conclusion is there.
+const NEWEST_THINKING=24000,OLDER_THINKING=4000;
+export function withoutThinking(messages){
+  return messages.map(message=>{if(message?.reasoning_content===undefined)return message;const {reasoning_content:_,...rest}=message;return rest;});
+}
+export function recentThinking(messages){
+  const newest=messages.findLastIndex(message=>message?.reasoning_content);
+  return newest<0?messages:messages.map((message,i)=>{
+    const text=message?.reasoning_content,limit=i===newest?NEWEST_THINKING:OLDER_THINKING;
+    return typeof text!=='string'||text.length<=limit?message:{...message,reasoning_content:'[earlier part left out] '+text.slice(-limit)};
+  });
+}
+export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut,earlier=0,thinking=false}={}){
+  messages=thinking?recentThinking(messages):withoutThinking(messages);
   const options={earlier,maxChars:Math.min(maxChars,settings.maxHistoryChars),maxToolChars:settings.maxToolChars,...(cut?{cut}:{})};
   if(settings.automaticCompression)return fitInferenceMessages(messages,options);
   const copy=boundedInferenceMessages(messages,options);

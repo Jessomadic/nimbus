@@ -62,7 +62,7 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   let app,model,db;t.after(async()=>{db?.close();if(app&&app.exitCode===null){app.kill();await new Promise(r=>app.once('exit',r));}model?.closeAllConnections();model?.close();});
   const repo=fileURLToPath(new URL('..',import.meta.url)),dir=temp(t,'nimbus-watch-'),data=path.join(dir,'data'),shared=path.join(data,'shared','watch'),log=[];fs.mkdirSync(shared,{recursive:true});
   const port=()=>new Promise(r=>{const s=http.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});}),modelPort=await port(),appPort=await port();
-  const project=dir.replaceAll('\\','/');let workerId,outputRoot,check,checkHash;const says=(text)=>({content:text}),calls=(name,args)=>({tool_calls:[{index:0,id:'c'+Math.random().toString(36).slice(2,9),type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+  const project=dir.replaceAll('\\','/');let workerId,outputRoot,check,checkHash;const says=(text)=>({content:text}),calls=(name,args)=>({reasoning_content:'my reason for '+name,tool_calls:[{index:0,id:'c'+Math.random().toString(36).slice(2,9),type:'function',function:{name,arguments:JSON.stringify(args)}}]});
   const last=(messages,name)=>{const ids=new Set(messages.flatMap(m=>m.tool_calls||[]).filter(c=>c.function.name===name).map(c=>c.id));const found=messages.filter(m=>m.role==='tool'&&ids.has(m.tool_call_id)).at(-1);try{return found&&JSON.parse(found.content);}catch{return null;}};
   const coordinator=messages=>{
     const asked=last(messages,'ask_worker'),result=last(messages,'worker_result'),sent=last(messages,'send_child_context');
@@ -81,7 +81,7 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   };
   model=http.createServer(async(req,res)=>{let raw='';for await(const c of req)raw+=c;const json=v=>{res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(v));};
     if(req.url==='/v1/models')return json({data:[{id:'m',loaded:true,context_length:131072}]});if(req.url==='/v1/status')return json({active_model:'m',loaded:['m'],context_length:131072});if(req.url==='/api/health')return json({status:'ok'});
-    if(req.url==='/v1/chat/completions'){const body=JSON.parse(raw),isWorker=JSON.stringify(body.messages).includes('Task from ')&&!(body.tools||[]).some(x=>x.function.name==='send_child_context');log.push({turn:isWorker?'worker':'coordinator'});const delta=(isWorker?worker:coordinator)(body.messages);await sleep(30);
+    if(req.url==='/v1/chat/completions'){const body=JSON.parse(raw);for(const m of body.messages)if(m.tool_calls)log.push({thought:m.reasoning_content,tool:m.tool_calls[0].function.name});const isWorker=JSON.stringify(body.messages).includes('Task from ')&&!(body.tools||[]).some(x=>x.function.name==='send_child_context');log.push({turn:isWorker?'worker':'coordinator'});const delta=(isWorker?worker:coordinator)(body.messages);await sleep(30);
       if(!body.stream)return json({model:'m',choices:[{finish_reason:'stop',message:{role:'assistant',content:'',...delta}}],usage:{prompt_tokens:10,completion_tokens:5}});
       res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: '+JSON.stringify({model:'m',choices:[{index:0,delta}]})+'\n\n');res.write('data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:delta.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:5}})+'\n\n');return res.end('data: [DONE]\n\n');}
     res.writeHead(404);res.end('{}');});
@@ -101,6 +101,7 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   const review=log.find(x=>x.review)?.review;assert.match(review.needsYourReview,/nothing after 4 reads/);assert.equal(review.progress.requiredOutputs[0].exists,false);assert.ok(review.progress.recentActions.every(a=>a.startsWith('read_file')));
   assert.ok(log.filter(x=>x.read).length<=6,'corrected right away, long before the limit of 12: '+log.filter(x=>x.read).length);
   assert.equal(db.prepare("SELECT count(*) n FROM task_events WHERE type='assignment.review_requested'").get().n,1);
+  const thoughts=log.filter(x=>x.tool);assert.ok(thoughts.length>10);for(const x of thoughts)assert.equal(x.thought,'my reason for '+x.tool,'every step still knows why it was made');
 });
 
 test('end to end: a restart while the coordinator waits needs no review, and both tasks go on',{timeout:120000},async t=>{

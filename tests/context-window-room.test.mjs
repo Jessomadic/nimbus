@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {defaults} from '../runtime/config.js';
 import {localChat} from '../runtime/local.js';
-import {fitInferenceMessages,compactConnectorTools,foldConnectorTools} from '../runtime/inference-context.js';
+import {fitInferenceMessages,compactConnectorTools,foldConnectorTools,inferenceView} from '../runtime/inference-context.js';
 
 const read=(id,path,size)=>[{role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:'read_file',arguments:JSON.stringify({path})}}]},
   {role:'tool',tool_call_id:id,content:JSON.stringify({path,content:(path+' ').repeat(Math.ceil(size/(path.length+1)))})}];
@@ -42,6 +42,17 @@ test('a large connector the task does not mention keeps only names, and the list
   const later=[...task,{role:'assistant',content:null,tool_calls:[{id:'a',type:'function',function:{name:'mcp__github__tool_1',arguments:'{}'}}]},{role:'tool',tool_call_id:'a',content:'github says no'}];
   assert.equal(JSON.stringify(foldConnectorTools(all,later)),JSON.stringify(folded),'the cached start of the prompt does not change');
   assert.equal(foldConnectorTools(all,[{role:'user',content:'Open a GitHub issue.'}]),all);assert.equal(foldConnectorTools(all.slice(1),task).length,42,'without the catalog nothing is left out');assert.equal(foldConnectorTools(all.slice(1),task)[1],big[0]);
+});
+
+test('the thinking before a call comes back to the local model: the newest whole, older ones by their end, others never',()=>{
+  const step=(id,thought)=>[{role:'assistant',content:null,reasoning_content:thought,tool_calls:[{id,type:'function',function:{name:'read_file',arguments:'{}'}}]},{role:'tool',tool_call_id:id,content:'{"ok":true}'}];
+  const messages=[{role:'user',content:'Fix it.'},...step('a','x'.repeat(9000)+' OLD CONCLUSION'),...step('b','short thought'),...step('c','NEW PLAN '+'y'.repeat(18000)+' DO IT')],before=JSON.stringify(messages);
+  const settings={maxHistoryChars:240000,maxToolChars:12000,automaticCompression:true},local=inferenceView(messages,settings,{thinking:true});
+  assert.equal(JSON.stringify(messages),before);const [a,b,c]=local.filter(m=>m.role==='assistant').map(m=>m.reasoning_content);
+  assert.ok(a.length<4100&&a.endsWith('OLD CONCLUSION'));assert.equal(b,'short thought');assert.ok(c.startsWith('NEW PLAN')&&c.endsWith('DO IT'));
+  assert.doesNotMatch(JSON.stringify(inferenceView(messages,settings)),/reasoning_content|CONCLUSION/,'cloud models do not get it');
+  // It counts for the size, and it leaves together with its step.
+  const small=inferenceView(messages,{...settings,maxHistoryChars:21000},{thinking:true});assert.ok(JSON.stringify(small).length<=21000);assert.match(JSON.stringify(small),/NEW PLAN/);assert.doesNotMatch(JSON.stringify(small),/OLD CONCLUSION/);
 });
 
 async function server(t,{context=65536,perToken=4,counts=true}={}){
