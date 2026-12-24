@@ -1,4 +1,5 @@
 import {redact} from '../redact.js';
+import {sameFile} from './check-args.js';
 
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
 // Read results are host journal observations, already redacted before storage.
@@ -13,7 +14,7 @@ export function inspectCurrentReadback({rows,lastCheck,output,content,sha256,byt
  const ranges=[];
  for(let index=lastCheck+1;index<rows.length;index++){
   const row=rows[index],args=parse(row.args),result=parse(row.result);
-  if(row.name!=='read_file'||row.state!=='done'||args?.path!==output||!result||result.error||result.truncated||typeof result.content!=='string')continue;
+  if(row.name!=='read_file'||row.state!=='done'||!(args?.path===output||sameFile(args?.path,output))||!result||result.error||result.truncated||typeof result.content!=='string')continue;
   const paged=Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit');
   if(!paged){
    if(Object.hasOwn(result,'offset')||Object.hasOwn(result,'totalCharacters')||result.hasMore||result.nextOffset!=null)continue;
