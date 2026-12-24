@@ -4,7 +4,7 @@ import { config } from './config.js';
 import {serverPool,canWakePool,catalogWhenReady} from './server-pool.js';
 import { localSlots } from './slots.js';
 import { imageData, retainedImages } from './workbench.js';
-import {inferenceView,compactConnectorTools} from './inference-context.js';
+import {inferenceView,compactConnectorTools,foldConnectorTools} from './inference-context.js';
 import { localError, unslothFetch, readCatalog, ensureServer, ensureModel, underfitted, localBusy, probeHealth, canStartServer } from './local-service.js';
 
 const AVAILABILITY_TTL_MS = 15000;
@@ -107,7 +107,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     // Output budget, including the model's reasoning tokens: a quarter of the window,
     // between 4096 and 32768. Structured routing replies stay small.
     const reserve=jsonSchema?512:Math.max(4096,Math.min(32768,Math.floor(contextTokens/4)));
-    if(contextTokens<100000)tools=compactConnectorTools(tools);
+    if(contextTokens<100000)tools=compactConnectorTools(foldConnectorTools(tools,messages));
     const inference=await fitWindow(c,messages,tools,contextTokens-reserve,signal,earlier&&earlier+messages.findIndex(message=>message.role!=='system'));
     const visual=[];
     const retainedCallIds=new Set(inference.filter(message=>message.role==='tool').map(message=>message.tool_call_id));

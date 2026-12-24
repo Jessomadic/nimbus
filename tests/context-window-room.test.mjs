@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {defaults} from '../runtime/config.js';
 import {localChat} from '../runtime/local.js';
-import {fitInferenceMessages,compactConnectorTools} from '../runtime/inference-context.js';
+import {fitInferenceMessages,compactConnectorTools,foldConnectorTools} from '../runtime/inference-context.js';
 
 const read=(id,path,size)=>[{role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:'read_file',arguments:JSON.stringify({path})}}]},
   {role:'tool',tool_call_id:id,content:JSON.stringify({path,content:(path+' ').repeat(Math.ceil(size/(path.length+1)))})}];
@@ -30,6 +30,18 @@ test('connector tools are sent short; names, types, choices and required fields 
   const p=b.function.parameters;assert.deepEqual(p.required,['description']);assert.deepEqual(Object.keys(p.properties),['description','title','state']);
   assert.deepEqual(p.properties.state.enum,['open','closed']);assert.ok(p.properties.description.description.length<=80);
   assert.equal(compactConnectorTools(undefined),undefined);
+});
+
+test('a large connector the task does not mention keeps only names, and the list stays the same while the task runs',()=>{
+  const tool=(name,size=300)=>({type:'function',function:{name,description:name+' does this. '+'d'.repeat(size),parameters:{type:'object',properties:{owner:{type:'string',description:'x'.repeat(size)}},required:['owner']}}});
+  const own=[tool('tool_catalog'),tool('exec_command')],big=Array.from({length:40},(_,i)=>tool('mcp__github__tool_'+i)),small=[tool('mcp__context7__docs')],all=[...own,...big,...small],before=JSON.stringify(all);
+  const task=[{role:'user',content:'Fix content.js in the folder'}],folded=foldConnectorTools(all,task);
+  assert.equal(JSON.stringify(all),before);assert.deepEqual(folded.map(x=>x.function.name),all.map(x=>x.function.name),'every tool stays callable');
+  assert.ok(JSON.stringify(folded).length<before.length/3);assert.deepEqual(folded[2].function.parameters,{type:'object',properties:{}});assert.equal(folded[1],all[1]);assert.equal(folded.at(-1),all.at(-1),'small connectors stay complete');
+  assert.match(folded[0].function.description,/Tools of github are listed without their inputs/);
+  const later=[...task,{role:'assistant',content:null,tool_calls:[{id:'a',type:'function',function:{name:'mcp__github__tool_1',arguments:'{}'}}]},{role:'tool',tool_call_id:'a',content:'github says no'}];
+  assert.equal(JSON.stringify(foldConnectorTools(all,later)),JSON.stringify(folded),'the cached start of the prompt does not change');
+  assert.equal(foldConnectorTools(all,[{role:'user',content:'Open a GitHub issue.'}]),all);assert.equal(foldConnectorTools(all.slice(1),task).length,42,'without the catalog nothing is left out');assert.equal(foldConnectorTools(all.slice(1),task)[1],big[0]);
 });
 
 async function server(t,{context=65536,perToken=4,counts=true}={}){

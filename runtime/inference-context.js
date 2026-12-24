@@ -186,6 +186,27 @@ export function compactConnectorTools(tools){
     description:short(String(tool.function.description||'').split('\n')[0],200),parameters:walk(tool.function.parameters)}}:tool);
 }
 
+// A large connector that the task does not mention keeps its tools' names and one line each; their
+// inputs can be looked up with tool_catalog. (The Builder had 14,000 of its 49,000 tokens taken by
+// a connector it hardly ever used. Its reads then left the window early and it read the same
+// lines again and again, task 3172.) Every tool stays callable. Only user messages count, so the
+// tool list, and with it the cached start of the prompt, does not change while a task runs.
+const FOLD_FROM=4000;
+export function foldConnectorTools(tools,messages=[]){
+  if(!tools?.some(tool=>tool?.function?.name==='tool_catalog'))return tools;
+  const plain=text=>' '+String(text).toLowerCase().replace(/[^a-z0-9]+/g,' ')+' ',server=tool=>/^mcp__(.+?)__/.exec(tool?.function?.name||'')?.[1];
+  const sizes=new Map();for(const tool of tools){const name=server(tool);if(name)sizes.set(name,(sizes.get(name)||0)+JSON.stringify(tool).length);}
+  const large=[...sizes].filter(([,size])=>size>FOLD_FROM).map(([name])=>name);if(!large.length)return tools;
+  const asked=plain(messages.filter(message=>message?.role==='user').map(message=>typeof message.content==='string'?message.content:JSON.stringify(message.content||'')).join(' '));
+  const folded=new Set(large.filter(name=>!asked.includes(plain(name))));if(!folded.size)return tools;
+  return tools.map(tool=>{
+    if(tool.function?.name==='tool_catalog')return{...tool,function:{...tool.function,description:tool.function.description+' Tools of '+[...folded].join(', ')+' are listed without their inputs: read them here first with their name as query and details=true.'}};
+    if(!folded.has(server(tool)))return tool;
+    const line=String(tool.function.description||'').split('\n')[0];
+    return{...tool,function:{name:tool.function.name,description:line.length<=60?line:line.slice(0,59).trimEnd()+'…',parameters:{type:'object',properties:{}}}};
+  });
+}
+
 export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut,earlier=0}={}){
   const options={earlier,maxChars:Math.min(maxChars,settings.maxHistoryChars),maxToolChars:settings.maxToolChars,...(cut?{cut}:{})};
   if(settings.automaticCompression)return fitInferenceMessages(messages,options);
