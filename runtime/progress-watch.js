@@ -24,6 +24,26 @@ export function reviewAnswered(state,now=Date.now()){
   state.review={since:now,calls:0,asked:state.review?.asked||0,freshStarts:starts+1};
 }
 
+// A pause or restart is not time without a result, and a look asked for before it was lost with it.
+export function reviewResumed(state,now=Date.now()){
+  if(state.review)state.review={...state.review,since:now,calls:0,open:false};
+}
+// Files a task changed itself. Copies keep their old date, so a folder that was only copied
+// shows none. (Task 3172: its coordinator took a copied receipt for finished work.)
+export function changedFiles(root,sinceMs,limit=3000){
+  const found=[],queue=[root];let seen=0;
+  while(queue.length&&seen<limit){
+    const dir=queue.shift();let entries=[];try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch{continue;}
+    for(const entry of entries){
+      if(++seen>limit)break;const file=path.join(dir,entry.name);
+      if(entry.isDirectory()){if(!['node_modules','.git','__pycache__'].includes(entry.name))queue.push(file);continue;}
+      if(!entry.isFile())continue;
+      try{const at=fs.statSync(file).mtimeMs;if(at>=sinceMs)found.push({at,file:path.relative(root,file).replaceAll('\\','/')});}catch{}
+    }
+  }
+  return{files:found.sort((a,b)=>b.at-a.at).slice(0,15).map(x=>x.file),count:found.length,partial:seen>=limit};
+}
+
 const PATH=/[A-Za-z]:[\\/][^\s"'`,;()<>|*?]+/g;
 // Existing folders named in a text. A folder name may contain spaces ("C:/Users/Ann Lee/work").
 function namedFolders(text){
@@ -44,7 +64,9 @@ const brief=(name,args)=>{
   return(name+' '+String(text).replace(/\s+/g,' ')).trim().slice(0,220);
 };
 // What a running task did so far, from its action journal. Facts only; the coordinator judges.
-export function progressReport(calls,{state={},limit=60,startedAt=null,outputs=[],now=Date.now(),exists=fs.existsSync}={}){
+export function progressReport(calls,{state={},limit=60,startedAt=null,outputs=[],outputRoot=null,now=Date.now()}={}){
+  const since=(startedAt||0)*1000,changed=startedAt&&outputRoot?changedFiles(outputRoot,since):null;
+  const output=file=>{let at=null;try{at=fs.statSync(file).mtimeMs;}catch{}return{path:file,exists:at!==null,...(at!==null&&startedAt?{madeByThisTask:at>=since}:{})};};
   const reads=new Map(),recent=[];
   for(const call of calls){
     let args={};try{args=JSON.parse(call.args||'{}');}catch{}
@@ -54,11 +76,12 @@ export function progressReport(calls,{state={},limit=60,startedAt=null,outputs=[
   const inspections=(state.assignmentInspections||'').split('1').length-1;
   return{actions:calls.length,...(startedAt?{minutesRunning:Math.max(0,Math.round((now/1000-startedAt)/60))}:{}),
     readsSinceLastResult:inspections,failsAtReads:limit,minutesSinceLastResult:state.review?Math.round((now-state.review.since)/60000):null,
-    requiredOutputs:outputs.slice(0,12).map(file=>({path:file,exists:exists(file)})),
+    requiredOutputs:outputs.slice(0,12).map(output),
+    ...(changed?{filesChangedByThisTask:changed.count,changedFiles:changed.files,...(changed.partial?{changedFilesIncomplete:true}:{})}:{}),
     mostUsedPaths:[...reads].filter(([,n])=>n>=3).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([file,times])=>({path:file,times})),
     recentActions:recent.slice(-10)};
 }
-export const reviewAdvice=(runId,review)=>`Task #${runId} is still running but has produced ${review.reason==='only_reading'?`nothing after ${review.inspections} reads (it fails at ${review.limit})`:`no successful change or check for ${review.minutesWithoutResult} minutes`}. This is your turn to help it. Compare its recentActions with the assignment you gave: a wrong path or command, an impossible or contradictory requirement (also in the check file), or too much at once. If you find one, call send_child_context now with the exact correction: which file and place, which command, and the single next action. If it is on the right way, call worker_result again. Do not start a second worker for the same work.`;
+export const reviewAdvice=(runId,review)=>`Task #${runId} is still running but has produced ${review.reason==='only_reading'?`nothing after ${review.inspections} reads (it fails at ${review.limit})`:`no successful change or check for ${review.minutesWithoutResult} minutes`}. This is your turn to help it. Compare its recentActions with the assignment you gave: a wrong path or command, an impossible or contradictory requirement (also in the check file), or too much at once. Judge by changedFiles: a file that exists but was not changed by this task was only copied and proves nothing. If you find a problem, call send_child_context now with the exact correction: which file and place, which command, and the single next action. If it is on the right way, call worker_result again. Do not start a second worker for the same work.`;
 
 // Relative patterns in an assignment ("tests/*.test.mjs") that match nothing in the folders it
 // names, although files of that kind are there in another folder. Only this clear case is reported.

@@ -26,6 +26,18 @@ test('copying with robocopy counts as progress; real failures do not',()=>{
   assert.deepEqual([0,1,3,7,8,16].map(copy),[true,true,true,true,false,false]);assert.equal(madeChange('exec_command',{command:'node --test x'},{exitCode:1}).succeeded,false);
   const state={assignmentInspections:'111'};observeAssignment(state,'exec_command',{command:'robocopy a b /E'},{status:'done',exitCode:1},24);assert.equal(state.assignmentInspections,undefined);
 });
+test('a failed test run is not a success because another command came after it',()=>{
+  const run=output=>madeChange('exec_command',{command:'node --test dev/*.test.mjs; Get-Date'},{status:'done',exitCode:0,output}).succeeded;
+  assert.equal(run('ℹ tests 73\nℹ pass 70\nℹ fail 3\n'),false);assert.equal(run('# tests 73\n# fail 12\n'),false);assert.equal(run('ℹ tests 73\nℹ pass 73\nℹ fail 0\n'),true);
+});
+test('an edit quoted from memory is answered with the lines that are really there',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-near-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'content.js');fs.writeFileSync(file,['const A = 1;','  const reasons = [];','  if (req.allowDisclosure === true) {','    let clicked = 0;','  }','  annotate(root);',''].join('\r\n'));
+  const attempt=oldText=>{try{applyEdits([{operation:'update',path:file,oldText,newText:'x'}],dir);return'';}catch(error){return error.message;}};
+  const message=attempt('  if (req.allowDisclosure === true) {\n    click(everything);\n  }');
+  assert.match(message,/lines 3 to 7, which are now:/);assert.match(message,/let clicked = 0;/);assert.doesNotMatch(message,/const A = 1/);
+  assert.doesNotMatch(attempt('nothing like this is in there'),/most similar/);assert.match(fs.readFileSync(file,'utf8'),/let clicked = 0;/);
+});
 test('an edit finds its lines whatever the line endings are, and the file keeps its own',t=>{
   const dir=temp(t,'nimbus-eol-'),put=(name,text)=>{const f=path.join(dir,name);fs.writeFileSync(f,text);return f;},edit=(file,oldText,newText)=>applyEdits([{operation:'update',path:file,oldText,newText}],dir),read=f=>fs.readFileSync(f,'utf8');
   const windows=put('w.js','a\r\nb\r\nc\r\n');edit(windows,'a\nb\n','A\nB\nB2\n');assert.equal(read(windows),'A\r\nB\r\nB2\r\nc\r\n');

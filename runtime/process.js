@@ -12,6 +12,14 @@ export function launch(command,args=[],options={}){
  }
  return spawn(command,args,{windowsHide:true,...options});
 }
+// Windows PowerShell 5.1 ends with 1 whenever the last command wrote to stderr under "2>&1", even
+// if that program succeeded, and it replaces every other exit code by 1. (Task 3172: 40 passed
+// Python tests were reported as "failed", exit code 1.) The real exit code of the last program
+// counts instead; an error of PowerShell itself stays a failure.
+export function withExitCode(command){
+ const stopsEarly=/\s-(?:First|Index)\b/i.test(command);
+ return command+"\n$nimbusOk=$?;if(-not $nimbusOk){$nimbusError=if($Error.Count){[string]$Error[0].FullyQualifiedErrorId}else{''};if($null -ne $LASTEXITCODE -and ($nimbusError -eq '' -or $nimbusError -like 'NativeCommandError*')){"+(stopsEarly?'if($LASTEXITCODE -eq -1){exit 0};':'')+"exit $LASTEXITCODE};exit 1}";
+}
 // timeout: overall limit in ms; null or Infinity means none.
 // idleTimeout: stop only after this long with no stdout/stderr output, so a
 // long command that keeps making progress is never cut off.

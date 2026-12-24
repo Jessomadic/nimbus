@@ -21,7 +21,18 @@ export function completionAssignmentContext(c){
  const requirements={version:c.version,outputRoot:c.outputRoot,inputPins:pins(c.inputPins),sourcePins:pins(c.sourcePins),outputs:c.outputs,
   ...(c.artifactPins?{artifactPins:pins(c.artifactPins)}:{}),
   steps:c.checks.map((check,index)=>({id:c.stepIds[index],check:{args:check.args,assertions:check.assertions}}))};
- return '\nNimbus required completion metadata (not additional permissions):\n'+JSON.stringify(requirements)+'\nCreate the declared outputs without changing pinned inputs or checker sources. Invoke run_checks with the exact declared arguments and satisfy its assertions. After the final check, read_file every declared output using its exact path. Later mutations require fresh checks. Return only after the required evidence exists; preserve any refusal, stop or uncertain-effect hold.';
+ return '\nNimbus required completion metadata (not additional permissions):\n'+JSON.stringify(requirements)+'\nCreate the declared outputs without changing pinned inputs or checker sources. Invoke run_checks with the exact declared arguments and satisfy its assertions. After the final check, read_file every declared output using its exact path. Later mutations require fresh checks. Return only after the required evidence exists; preserve any refusal, stop or uncertain-effect hold.'+checkerSources(c);
+}
+// The checker decides what is accepted, so the worker gets its text with the assignment. (Task
+// 3172: the check wanted another version number than the assignment and the copied files had.)
+function checkerSources(c,room=9000){
+ const parts=[];
+ for(const file of new Set(c.checks.flatMap(check=>(check.args.files||[]).map(f=>path.resolve(check.args.path||'.',f))))){
+  let source;try{source=fs.readFileSync(file,'utf8');}catch{continue;}
+  if(source.length>room){parts.push(`--- ${file} --- (${source.length} characters; read it before you start)`);continue;}
+  room-=source.length;parts.push(`--- ${file} ---\n${source}`);
+ }
+ return parts.length?'\nThese check files decide whether the work is accepted. Compare them with the task before you start: a value they want that the task does not mention (a version, name or count) belongs to the work when it concerns files in the output folder. If a check contradicts the task, report that at once instead of finishing first.\n'+parts.join('\n'):'';
 }
 // A checker with a fixed artifact path that is neither under this assignment's outputRoot nor
 // one of its pins cannot see this assignment's result: it passes or fails on some other run's

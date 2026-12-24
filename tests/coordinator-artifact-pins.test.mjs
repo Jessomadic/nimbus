@@ -51,4 +51,13 @@ test('completion prompt keeps v1 evidence and excludes unrelated caller fields',
  assert.ok(!prompt.includes('not a grant'));assert.match(prompt,/not additional permissions/);assert.equal(completionAssignmentContext(undefined),'');
 });
 
+test('the worker gets the text of the check files with its assignment, and a very long one by name',()=>{
+ const dir=path.join(root,'checks');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'small.test.mjs'),"assert.equal(manifest.version,'4.0.0');\n");fs.writeFileSync(path.join(dir,'long.test.mjs'),'// long\n'.repeat(2000));
+ const step=files=>({args:{runner:'node_test',path:dir,files},assertions:[{path:'pass',equals:true}]});
+ const contract=checks=>({version:2,outputRoot:root,inputPins:[],sourcePins:[],outputs:[path.join(root,'x.json')],checks,stepIds:checks.map((_,i)=>'s'+i)});
+ const prompt=completionAssignmentContext(contract([step(['small.test.mjs','long.test.mjs']),step(['small.test.mjs'])]));
+ assert.equal(prompt.split("assert.equal(manifest.version,'4.0.0')").length,2,'once, although two steps use it');assert.match(prompt,/long\.test\.mjs --- \(16000 characters; read it before you start\)/);assert.ok(prompt.length<4000);
+ assert.doesNotMatch(completionAssignmentContext(contract([step(['missing.test.mjs'])])),/check files decide/);
+});
+
 test.after(()=>{db.close();assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^nimbus-coordinator-pins-/);fs.rmSync(root,{recursive:true,force:true});});

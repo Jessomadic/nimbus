@@ -68,7 +68,7 @@ import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
-import {reviewDue,reviewAnswered,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
+import {reviewDue,reviewAnswered,reviewResumed,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {commandHint} from './runtime/command-docs.js';
 import {madeChange,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
@@ -593,7 +593,7 @@ async function execute(runId,prompt) {
     const history=keepConversation?q('SELECT messages FROM worker_history WHERE bot_id=? AND thread=?').get(bot.id,run.thread):null;
     const memory=fs.readFileSync(path.join(cwd,'MEMORY.md'),'utf8');
     state=existing?reconcileCheckpoint(runId,existing):{messages:history?JSON.parse(history.messages):[],instructions:fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+importedCodexGuidance()+'\nPrivate working memory:\n'+memory,steps:0};
-    hydrateCompletion(db,runId,state);
+    hydrateCompletion(db,runId,state);reviewResumed(state);
     if(existing&&successorRuntime){state=successorRuntime.initialize(runId,state,fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+'\nPrivate working memory:\n'+memory);save();}
     if(!existing) {
       const scheduledQuiet=run.source==='schedule'&&run.quiet;
@@ -854,8 +854,10 @@ async function execute(runId,prompt) {
             const drop=release;release=null;drop?.();markTraceWaiting(runId,'worker_result',true,'delegated');setStatus(bot.id,'waiting','Waiting for delegated work');
             try{
               // Nimbus watches every step of the task meanwhile and ends this wait at once when the
-              // task needs a look; without that the coordinator still looks at it every 5 minutes.
-              const until=Date.now()+300000;
+              // task needs a look. Every turn in between costs the worker about 100 seconds, because
+              // the shared model has to read its conversation again, so there is no look without a
+              // reason before 15 minutes.
+              const until=Date.now()+900000;
               while(Date.now()<until){signal.throwIfAborted();const review=pendingReviews.get(runId);
                 if(review?.childId===Number(id)){pendingReviews.delete(runId);return{...taskResult(id),progress:runProgress(id),needsYourReview:reviewAdvice(id,review)};}
                 const child=taskResult(id),inbox=questionRouter.pendingForCoordinator(runId);if(inbox.length||child.questions.length||['done','error','stopped','paused','interrupted','needs_review','waiting_tool','waiting_input'].includes(child.status))return{...child,coordinatorQuestions:inbox,...(child.status==='done'?{}:{progress:runProgress(id)})};await new Promise(r=>setTimeout(r,100));}
@@ -1171,10 +1173,10 @@ export function reconcileCheckpoint(runId,state) {
 // Coordinators whose delegated task needs a look (see runtime/progress-watch.js).
 const pendingReviews=new Map();
 function runProgress(id){
-  const run=q('SELECT started_at,checkpoint FROM runs WHERE id=?').get(Number(id));let state={},outputs=[];
+  const run=q('SELECT started_at,checkpoint FROM runs WHERE id=?').get(Number(id));let state={},outputs=[],outputRoot=null;
   try{state=JSON.parse(run?.checkpoint||'{}');}catch{}
-  try{outputs=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(Number(id))?.binding||'null')?.contract?.outputs||[];}catch{}
-  return progressReport(q('SELECT name,args,state FROM tool_calls WHERE run_id=? ORDER BY rowid').all(Number(id)),{state,limit:config().workers.inspectionLimit,startedAt:run?.started_at,outputs});
+  try{const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(Number(id))?.binding||'null')?.contract;outputs=contract?.outputs||[];outputRoot=contract?.outputRoot||null;}catch{}
+  return progressReport(q('SELECT name,args,state FROM tool_calls WHERE run_id=? ORDER BY rowid').all(Number(id)),{state,limit:config().workers.inspectionLimit,startedAt:run?.started_at,outputs,outputRoot});
 }
 function requestReview(run,state,c){
   const review=reviewDue(state,c.workers.inspectionLimit);if(!review||!run.parent_run)return;

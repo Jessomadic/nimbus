@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {Slots} from '../runtime/slots.js';
 import {observeAssignment} from '../runtime/inspection-streak.js';
-import {reviewDue,reviewAnswered,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
+import {reviewDue,reviewAnswered,reviewResumed,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),temp=(t,name)=>{const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),name)));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200}));return dir;};
 
 test('a coordinator never waits for a worker that keeps the model; workers still get their turns',async()=>{
@@ -37,6 +37,20 @@ test('the report names what the worker did and which required files are missing'
   const dir=temp(t,'nimbus-report-'),made=path.join(dir,'made.txt');fs.writeFileSync(made,'x');const calls=Array.from({length:14},(_,i)=>({name:'read_file',args:JSON.stringify({path:'F:/work/a.js',offset:i}),state:i===13?'error':'done'}));
   const r=progressReport(calls,{state:{assignmentInspections:'1111',review:{since:0}},limit:24,startedAt:0,outputs:[made,path.join(dir,'result.json')],now:600000});
   assert.equal(r.readsSinceLastResult,4);assert.equal(r.minutesSinceLastResult,10);assert.deepEqual(r.requiredOutputs.map(o=>o.exists),[true,false]);assert.deepEqual(r.mostUsedPaths,[{path:'F:/work/a.js',times:14}]);assert.equal(r.recentActions.length,10);assert.match(r.recentActions.at(-1),/\(failed\)$/);
+});
+test('a copied file is not taken for a result; only what the task changed counts',t=>{
+  const root=temp(t,'nimbus-copied-'),started=Math.floor(Date.now()/1000)-600,old=started-86400,at=(name,time)=>{const file=path.join(root,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'x');fs.utimesSync(file,time,time);return file;};
+  const receipt=at('build-receipt.json',old);at('content.js',old);at('dev/edit.mjs',started+60);at('node_modules/x.js',started+60);
+  const report=()=>progressReport([],{startedAt:started,outputs:[receipt,path.join(root,'result.json')],outputRoot:root});let r=report();
+  assert.deepEqual(r.requiredOutputs.map(o=>[o.exists,o.madeByThisTask]),[[true,false],[false,undefined]]);assert.deepEqual(r.changedFiles,['dev/edit.mjs']);assert.equal(r.filesChangedByThisTask,1);
+  at('build-receipt.json',started+120);r=report();assert.equal(r.requiredOutputs[0].madeByThisTask,true);assert.deepEqual(r.changedFiles,['build-receipt.json','dev/edit.mjs']);
+  assert.equal(progressReport([],{startedAt:started}).changedFiles,undefined,'a task without a result folder gets no such list');
+});
+test('a night of pause is not time without a result, and a look lost in a restart can be asked for again',()=>{
+  const read=(state,now)=>{observeAssignment(state,'read_file',{path:'x'},{content:'y'},24);return reviewDue(state,24,now);};
+  const state={};for(let i=1;i<=8;i++)read(state,i);assert.equal(state.review.open,true);const night=9*3600000;
+  reviewResumed(state,night);assert.equal(state.review.asked,1);const due=read(state,night+1000);assert.equal(due?.reason,'only_reading');assert.equal(due.minutesWithoutResult,0);
+  const quiet={};for(let i=1;i<=5;i++)read(quiet,i);reviewResumed(quiet,night);assert.equal(read(quiet,night+1000),null);reviewResumed({});
 });
 test('a pattern that matches nothing is reported with the place where such files are; everything else is left alone',t=>{
   const dir=temp(t,'nimbus-paths-').replaceAll('\\','/');fs.mkdirSync(dir+'/dev');fs.writeFileSync(dir+'/dev/a.test.mjs','');fs.mkdirSync(dir+'/node_modules/x',{recursive:true});fs.writeFileSync(dir+'/node_modules/x/b.test.mjs','');

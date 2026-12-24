@@ -29,6 +29,17 @@ export function retainedImages(messages) {
 
 // Structured, exact-context patches keep model edits bounded and reject stale
 // source. Validate every edit before changing a single file.
+// The lines that are really in the file where a wrong oldText was probably meant: a model that
+// quoted from memory can then correct the edit without searching.
+function nearestLines(original,oldText){
+  const lines=original.split(/\r?\n/),trimmed=lines.map(line=>line.trim()),wanted=oldText.split(/\r?\n/).map(line=>line.trim());
+  let best=null;
+  wanted.forEach((line,offset)=>{if(line.length<12)return;for(let at=trimmed.indexOf(line);at>=0;at=trimmed.indexOf(line,at+1)){
+    const start=Math.max(0,at-offset),same=wanted.filter((text,i)=>text&&trimmed[start+i]===text).length;if(!best||same>best.same)best={start,same};}});
+  if(!best)return'';
+  const end=Math.min(lines.length,best.start+Math.min(wanted.length+2,40));
+  return`. The most similar place is lines ${best.start+1} to ${end}, which are now:\n${lines.slice(best.start,end).join('\n').slice(0,2500)}`;
+}
 export function applyEdits(edits,cwd) {
   if(!Array.isArray(edits)||!edits.length||edits.length>50)throw new Error('Provide 1 to 50 edits');
   // Several updates to one file apply in order, each to the text the one before it left.
@@ -53,7 +64,7 @@ export function applyEdits(edits,cwd) {
         const ending=/\r\n/.test(original)?'\r\n':'\n',fit=text=>text.replace(/\r\n|\n/g,ending);
         if(fit(oldText)!==oldText){oldText=fit(oldText);newText=fit(newText);at=original.indexOf(oldText);}
       }else if(at>=0&&!/\r/.test(newText)&&/\n/.test(newText)&&/\r\n/.test(original)&&!/(^|[^\r])\n/.test(original))newText=newText.replaceAll('\n','\r\n');
-      if(at<0||original.indexOf(oldText,at+1)>=0)throw new Error(`oldText must match exactly once: ${file} (${at<0?'it was not found; read the exact lines with startLine and endLine':'it is there more than once; include more of the lines around it'})`);
+      if(at<0||original.indexOf(oldText,at+1)>=0)throw new Error(`oldText must match exactly once: ${file} (${at<0?'it was not found; read the exact lines with startLine and endLine'+nearestLines(original,edit.oldText):'it is there more than once; include more of the lines around it'})`);
       after=Buffer.from(original.slice(0,at)+newText+original.slice(at+oldText.length));
     }else if(edit.operation==='delete'){
       if(before===null||typeof edit.oldText!=='string'||before.toString('utf8')!==edit.oldText)throw new Error('delete requires oldText matching the complete current file');after=null;

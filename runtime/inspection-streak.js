@@ -44,9 +44,11 @@ export function madeChange(name, args, result) {
   const acted = change.test(command) || ['write_file','apply_patch','run_checks'].includes(name) ||
     (name === 'shared_note' && result?.saved) || (name === 'self_update' && args?.action !== 'status') ||
     (name === 'ask_worker' && result?.runId && !result.reused);
+  // "node --test …; something else" ends with the exit code of the last command.
+  const failing = /\bnode\s+--test\b/i.test(command) && /^(?:ℹ|#) fail [1-9]/m.test(String(result?.output ?? ''));
   // robocopy reports success with 0 to 7; 1 means that files were copied.
   const good = result?.exitCode == null || result.exitCode === 0 || /\brobocopy\b/i.test(command) && result.exitCode > 0 && result.exitCode < 8;
-  return { command, acted, succeeded: !!acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted && result?.pass !== false && good };
+  return { command, acted, succeeded: !!acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted && result?.pass !== false && good && !failing };
 }
 export function observeAssignment(state, name, args, result, limit=60) {
   if (NEUTRAL.has(name) || name === 'write_stdin') return;
