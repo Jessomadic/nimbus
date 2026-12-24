@@ -87,6 +87,10 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 // ---------- helpers ----------
 const bot = (id) => S.data?.bots.find((b) => b.id === Number(id));
 const room = (id) => S.data?.rooms.find((r) => r.id === Number(id));
+// A chat with a single agent and that agent's name is the agent's own conversation (Lumos over
+// iMessage): it takes the agent's place in the list instead of standing beside it a second time.
+const ownChatAgent = (r) => { const b = r?.members.length === 1 ? bot(r.members[0]) : null; return b && b.name === r.name && !isRootOrchestrator(b) ? b : null; };
+const currentAgent = () => S.current?.type === 'bot' ? bot(S.current.id) : S.current?.type === 'room' ? ownChatAgent(room(S.current.id)) : null;
 const threadKey = () => S.current ? `${S.current.type}:${S.current.id}` : null;
 function describeTool(tool,input={}){
   tool=String(tool||'Tool');input=input&&typeof input==='object'&&!Array.isArray(input)?input:{};
@@ -309,10 +313,10 @@ function revealSidebarThread(key){
   else if(row.bottom>bounds.bottom)list.scrollTop+=row.bottom-bounds.bottom+4;
 }
 function sidebarItems(){
-  const d=S.data;
+  const d=S.data,merged=new Set(d.rooms.map(r=>ownChatAgent(r)?.id).filter(Boolean));
   const items = [
-    ...d.bots.map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
-    ...d.rooms.map((r) => ({ key:'room:'+r.id,parent:null,group:'rooms',name:r.name,av:roomAvatar(r,38),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.working?'working':'idle',last:d.last['room:'+r.id],fallback:`${r.members.length} agents`,created:r.created_at }))
+    ...d.bots.filter((b) => !merged.has(b.id)).map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
+    ...d.rooms.map((r) => { const own=ownChatAgent(r);return { key:'room:'+r.id,agent:!!own,parent:own?.parent_bot_id?'bot:'+own.parent_bot_id:null,project:own?.project_id||null,group:own?(own.project_id?'project:'+own.project_id:displayGroup(own)):'rooms',name:r.name,av:roomAvatar(r,38),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.working?'working':'idle',last:d.last['room:'+r.id],fallback:own?own.role:`${r.members.length} agents`,created:r.created_at };})
   ].sort((a,b)=>(b.last?.at||b.created||0)-(a.last?.at||a.created||0));
   // Your own order (from dragging) wins; chats not placed yet stay on top, newest first.
   if(Array.isArray(d.sideOrder)){const pos=new Map(d.sideOrder.map((key,index)=>[key,index]));items.sort((a,b)=>(pos.has(a.key)?pos.get(a.key):-1)-(pos.has(b.key)?pos.get(b.key):-1));}
@@ -325,7 +329,7 @@ function sidebarGroup(group,members,children='',allMembers=members){
   const current=allMembers.find(item=>item.key===key),working=allMembers.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=allMembers.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=allMembers.filter(item=>item.state==='queued').length,unread=allMembers.filter(item=>unreadThread(item.key)).length;
   const ids=new Set(allMembers.map(item=>item.key)),approvals=S.data.approvals.filter(approval=>ids.has(approval.thread)||ids.has('bot:'+approval.bot_id)).length;
   const badges=[current?{kind:'current',text:'Current',label:'Current chat: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread',label:unread+' unread '+(unread===1?'thread':'threads')}:null].filter(Boolean);
-  const unit=allMembers.every(item=>item.key.startsWith('room:'))&&group.id==='rooms'?'group chats':allMembers.some(item=>item.key.startsWith('room:'))?'items':'agents',label=group.label+', '+allMembers.length+' '+unit+(badges.length?', '+badges.map(badge=>badge.label||badge.text).join(', '):'');
+  const unit=allMembers.every(item=>item.key.startsWith('room:'))&&group.id==='rooms'?'group chats':allMembers.some(item=>item.key.startsWith('room:')&&!item.agent)?'items':'agents',label=group.label+', '+allMembers.length+' '+unit+(badges.length?', '+badges.map(badge=>badge.label||badge.text).join(', '):'');
   const rows=hierarchyRows(members).filter(item=>!sideQuery||visible.has(item.key));
   return `<section class="side-display-group ${expanded?'expanded':'collapsed'} ${allMembers.length?'':'empty'}" data-display-section="${esc(group.id)}">
     <button type="button" class="side-group-heading" data-display-group="${esc(group.id)}" aria-expanded="${expanded}" aria-controls="${bodyId}" aria-label="${esc(label)}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':'title="Drag to move. Drop on another heading to nest. Alt + arrow keys also move groups."'}>
@@ -349,8 +353,8 @@ function orchestratorRow(item,{ambiguous=false}={}){
   </button>`;
 }
 function sidebarOrchestrator(rootItem,items,sections){
-  const agents=items.filter(item=>!item.rootCandidate&&item.key.startsWith('bot:')),branch=items.filter(item=>!item.rootCandidate),current=branch.find(item=>item.key===threadKey()),working=agents.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=agents.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=agents.filter(item=>item.state==='queued').length,unread=branch.filter(item=>unreadThread(item.key)).length;
-  const agentKeys=new Set(agents.map(item=>item.key)),roomKeys=new Set(branch.filter(item=>item.group==='rooms').map(item=>item.key)),approvals=S.data.approvals.filter(approval=>agentKeys.has('bot:'+approval.bot_id)||roomKeys.has(approval.thread)).length;
+  const agents=items.filter(item=>!item.rootCandidate&&(item.agent||item.key.startsWith('bot:'))),branch=items.filter(item=>!item.rootCandidate),current=branch.find(item=>item.key===threadKey()),working=agents.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=agents.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=agents.filter(item=>item.state==='queued').length,unread=branch.filter(item=>unreadThread(item.key)).length;
+  const agentKeys=new Set(agents.map(item=>item.key)),roomKeys=new Set(branch.filter(item=>item.key.startsWith('room:')).map(item=>item.key)),approvals=S.data.approvals.filter(approval=>agentKeys.has('bot:'+approval.bot_id)||roomKeys.has(approval.thread)).length;
   const badges=[current?{kind:'current',text:'Current: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread threads'}:null].filter(Boolean),expanded=!!sideQuery||revealedOrchestratorBranch||!sidebarPrefs.rootCollapsed,matches=sideQuery?branch.filter(item=>item.name.toLowerCase().includes(sideQuery)).length:0;
   return `<div class="side-orchestrator" data-orchestrator-root>${orchestratorRow(rootItem)}<button type="button" class="side-orchestrator-toggle" data-orchestrator-toggle aria-expanded="${expanded}" aria-controls="side-orchestrator-team" aria-label="${expanded?'Collapse':'Expand'} subordinate team, ${agents.length} agents${badges.length?', '+badges.map(badge=>badge.text).join(', '):''}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':''}><span class="side-group-label">${ICON.chevron}<span>Team agents</span><span class="side-group-count" aria-hidden="true">${agents.length}</span>${sideQuery?`<small>${matches} ${matches===1?'match':'matches'}</small>`:''}</span>${badges.length?`<span class="side-group-badges" aria-hidden="true">${badges.map(badge=>`<span class="side-group-badge side-badge-${badge.kind}" data-orchestrator-badge="${badge.kind}">${esc(badge.text)}</span>`).join('')}</span>`:''}</button></div>
   <div class="side-orchestrator-branch" id="side-orchestrator-team" data-orchestrator-body ${expanded?'':'hidden'}>${sections||`<div class="side-empty">${sideQuery?'No team agents or group chats match':'No subordinate agents yet'}</div>`}</div>`;
@@ -510,14 +514,14 @@ function renderMain() {
   }
   const isBot = S.current.type === 'bot';
   const b = isBot ? bot(S.current.id) : null;
-  const r = !isBot ? room(S.current.id) : null;
+  const r = !isBot ? room(S.current.id) : null, own = ownChatAgent(r);
   if (!b && !r) { S.current = null; return renderMain(); }
   const nRoutines = isBot ? S.data.routines.filter((x) => x.bot_id === b.id).length : 0;
   const pending = S.data.approvals.length;
   main.innerHTML = `
     <header class="head">
       <button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-      <button class="title" data-act="${isBot ? 'edit-bot' : 'edit-room'}" title="${isBot ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name + (projectsUI.headInfo(b) ? ', ' + (projectsUI.headInfo(b).sub || 'in project ' + projectsUI.headInfo(b).crumb) : '') : r.name)}: ${isBot ? 'agent settings' : 'chat settings'}">
+      <button class="title" data-act="${isBot || own ? 'edit-bot' : 'edit-room'}" title="${isBot || own ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name + (projectsUI.headInfo(b) ? ', ' + (projectsUI.headInfo(b).sub || 'in project ' + projectsUI.headInfo(b).crumb) : '') : r.name)}: ${isBot || own ? 'agent settings' : 'chat settings'}">
         ${isBot ? avatar(b, 24) : roomAvatar(r, 24)}
         ${isBot ? projectsUI.headTitle(b, `<b>${esc(b.name)}</b>`) : `<b>${esc(r.name)}</b>`}
         ${isBot && b.status.state !== 'idle' ? `<span class="status ${b.status.state}">${esc(b.status.label)}</span>` : ''}
@@ -533,7 +537,7 @@ function renderMain() {
           <button class="icon-btn" data-act="plugins" title="Plugins" aria-label="Plugins">${ICON.plug}${b.plugins.length ? `<i class="count">${b.plugins.length}</i>` : ''}</button>
           <button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>
           <button class="icon-btn" data-act="reset" title="New chat (memory is kept)" aria-label="New chat">${ICON.compose}</button>`
-        : ''}
+        : own ? `<button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>` : ''}
         <button class="icon-btn" data-act="panel" title="Activity" aria-label="Activity">${ICON.bell}${pending ? `<i class="count hot">${pending}</i>` : ''}</button>
       </div>
     </header>
@@ -1162,7 +1166,7 @@ async function openThread(key) {
   if (prev) { sessionDraft.set(prev, $('#msg')?.value || ''); sessionModes.set(prev, $('#message-mode')?.value || 'context'); sessionFiles.set(prev, attachments); }
   attachments = sessionFiles.get(key) || [];
   S.current = { type, id: Number(id) };
-  sidebarPreferences();sideQuery='';const target=type==='bot'?bot(id):null;if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
+  sidebarPreferences();sideQuery='';const target=currentAgent();if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'&&!target?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
   history.replaceState(null, '', '#' + key);
   S.loadingThread = true; S.messages = [];
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
@@ -2028,7 +2032,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (t.closest('#modal-root')) return;
-  const cur = S.current?.type === 'bot' ? bot(S.current.id) : null;
+  const cur = currentAgent();
   if(projectsUI.click(t,e))return;
   if(t.hasAttribute('data-orchestrator-toggle')){
     if(sideQuery)return;
