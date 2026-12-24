@@ -20,7 +20,22 @@ export function projectConflict(query, runId, targetBotId) {
     SELECT DISTINCT b.project_id, p.name FROM tree JOIN runs r ON r.id=tree.id JOIN bots b ON b.id=r.bot_id
     LEFT JOIN agent_projects p ON p.id=b.project_id WHERE b.project_id IS NOT NULL ORDER BY r.id`).all(root);
   const other = projects.find(p => p.project_id !== target.project_id);
-  return other ? { project: other.name, targetProject: target.name } : null;
+  return other ? { project: other.name, projectId: other.project_id, targetProject: target.name } : null;
+}
+
+// Who can do the same work inside the rule: agents of the task's project or of no project, the
+// ones with the same role and the most of the same tools first. Without this a coordinator had
+// to guess, because it cannot see which agents have no project.
+export function alternativeWorkers(query, projectId, targetBotId, limit = 6) {
+  const tools = row => { try { return new Set(JSON.parse(row.tools || '[]')); } catch { return new Set(); } };
+  const target = query('SELECT id,template,tools FROM bots WHERE id=?').get(targetBotId); if (!target) return [];
+  const wanted = tools(target);
+  return query('SELECT b.id,b.name,b.template,b.tools,p.name AS project FROM bots b LEFT JOIN agent_projects p ON p.id=b.project_id WHERE b.id<>? AND (b.project_id IS NULL OR b.project_id=?)').all(targetBotId, projectId)
+    .filter(row => row.template && row.template !== 'orchestrator' && (row.template !== 'builder' || target.template === 'builder')) // a builder does not review
+    .map(row => { const own = tools(row); return { row, same: row.template === target.template, shared: [...wanted].filter(name => own.has(name)).length }; })
+    .filter(entry => entry.same || entry.shared >= wanted.size * 0.6)
+    .sort((a, b) => b.same - a.same || b.shared - a.shared || a.row.id - b.row.id).slice(0, limit)
+    .map(({ row }) => ({ id: row.id, name: row.name, role: row.template, project: row.project || null }));
 }
 
 // Who may collect a delegated task's result: the run that delegated it, or - once both have

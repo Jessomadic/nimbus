@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
+import {projectConflict,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
 
 function fixture(){
   const db=new DatabaseSync(':memory:');
@@ -20,16 +20,24 @@ test('once a task has work in one project it cannot delegate into another',()=>{
   const {db,query}=fixture();
   db.exec("INSERT INTO runs VALUES(100,22,NULL,'running'),(101,2,100,'done')");
   const conflict=projectConflict(query,100,5);
-  assert.deepEqual(conflict,{project:'Self Improvement',targetProject:'Backups'});
+  assert.deepEqual(conflict,{project:'Self Improvement',projectId:1,targetProject:'Backups'});
   assert.equal(projectConflict(query,100,4),null,'same project is fine');
   assert.equal(projectConflict(query,100,1),null,'an agent with no project is shared');
 });
 test('a nested task inherits its whole task tree project, and a fresh task may start in any project',()=>{
   const {db,query}=fixture();
   db.exec("INSERT INTO runs VALUES(200,22,NULL,'running'),(201,2,200,'running'),(202,1,201,'running')");
-  assert.deepEqual(projectConflict(query,202,5),{project:'Self Improvement',targetProject:'Backups'},'the researcher two levels down is still in a Self Improvement task');
+  assert.deepEqual(projectConflict(query,202,5),{project:'Self Improvement',projectId:1,targetProject:'Backups'},'the researcher two levels down is still in a Self Improvement task');
   db.exec("INSERT INTO runs VALUES(300,22,NULL,'running')");
   assert.equal(projectConflict(query,300,5),null);
+});
+test('a refusal names who can do the same work inside the rule, and never a builder as reviewer',()=>{
+  const db=new DatabaseSync(':memory:'),query=sql=>db.prepare(sql),qa=JSON.stringify(['read_file','run_checks','shell','log_read','browser']);
+  db.exec(`CREATE TABLE agent_projects(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO agent_projects VALUES(1,'Self Improvement'),(2,'Backups');CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,template TEXT,tools TEXT,project_id INTEGER);`);
+  const add=(id,name,template,tools,project)=>query('INSERT INTO bots VALUES(?,?,?,?,?)').run(id,name,template,tools,project);
+  add(5,'QA Engineer','qa-engineer',qa,2);add(6,'Other Backups QA','qa-engineer',qa,2);add(2,'Builder','builder',qa,1);add(22,'Orchestrator','orchestrator',qa,null);add(45,'Lumos',null,qa,null);
+  add(31,'Free Reviewer','reviewer',JSON.stringify(['read_file','run_checks','shell','browser']),null);add(30,'Free QA','qa-engineer',qa,null);add(1,'Researcher','researcher',JSON.stringify(['browser']),null);
+  assert.deepEqual(alternativeWorkers(query,1,5),[{id:30,name:'Free QA',role:'qa-engineer',project:null},{id:31,name:'Free Reviewer',role:'reviewer',project:null}]);
 });
 // An Orchestrator task that ended before its delegated work finished left the result
 // stranded: only the delegating run could collect it.

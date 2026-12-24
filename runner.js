@@ -67,7 +67,7 @@ import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
-import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
+import {projectConflict,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {reviewDue,reviewAnswered,reviewResumed,changedFiles,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {commandHint} from './runtime/command-docs.js';
@@ -1229,7 +1229,7 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   if(matches.length!==1)throw new Error('Choose a worker by its exact name or ID');
   const target=matches[0];const completionOwnedRoot=path.join(DATA_DIR,'bots',String(target.id),'artifacts');
   // One project per task (owner's rule): delegation stays in the project the task already works in.
-  {const conflict=projectConflict(q,run.id,target.id);if(conflict)return{status:'setup_hold',hold:true,knownNonexecution:true,code:'project_scope',target:{id:target.id,name:target.name},error:`${target.name} belongs to the ${conflict.targetProject} project, but this task's work is already in the ${conflict.project} project. Choose a worker in ${conflict.project} or one with no project. No child was created.`};}
+  {const conflict=projectConflict(q,run.id,target.id);if(conflict)return{status:'setup_hold',hold:true,knownNonexecution:true,code:'project_scope',target:{id:target.id,name:target.name},error:`${target.name} belongs to the ${conflict.targetProject} project, but this task's work is already in the ${conflict.project} project. Choose a worker in ${conflict.project} or one with no project, for example one of the available workers listed here. No child was created.`,available:alternativeWorkers(q,conflict.projectId,target.id)};}
   if(executionScope==='execution'){
     let enabled;
     try{const names=JSON.parse(target.tools||'[]');if(!Array.isArray(names)||names.some(name=>typeof name!=='string'))throw new Error('Invalid tool list');enabled=new Set(names);}
