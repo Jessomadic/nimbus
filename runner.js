@@ -407,7 +407,7 @@ export function resumeRun(id,options={},internal={}) {
       if(options.refreshInstructions){const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id));if(!bot)throw invalid('The task worker no longer exists');const cwd=writeBotBrief(bot),next=fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+'\nPrivate working memory:\n'+fs.readFileSync(path.join(cwd,'MEMORY.md'),'utf8');recovery.oldInstructionsHash=createHash('sha256').update(String(state.instructions||'')).digest('hex');recovery.newInstructionsHash=createHash('sha256').update(next).digest('hex');state.instructions=next;}
       // A changed assignment replaces the older notes. Side by side they contradict each other, and after a
       // restart a coordinator followed the old one ("the build is finished") while its Builder still worked.
-      if(options.continuation&&options.supersede===true)for(const message of state.messages)if(message.role==='user'&&typeof message.content==='string'&&message.content.startsWith('Nimbus host continuation ('))message.content='(An older note of the host stood here. The newest host note replaces it.)';
+      if(options.continuation&&options.supersede===true)for(const message of state.messages)if(message.role==='user'&&typeof message.content==='string'&&/^Nimbus (?:host continuation|coordinator task context) \(/.test(message.content))message.content='(An older note stood here. The newest note of the host replaces it.)';
       if(options.continuation)state.messages.push({role:'user',content:'Nimbus host continuation ('+options.reason+'): '+options.continuation});
     }
     delete state.projectLimit;

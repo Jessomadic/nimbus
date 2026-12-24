@@ -296,8 +296,9 @@ test('a changed assignment replaces the older notes of the host; an ordinary not
   const again=options=>{resumeRun(f.runId,{reason:'Test',...options});q("UPDATE runs SET status='interrupted' WHERE id=?").run(f.runId);};
   again({continuation:'The build is FINISHED. Do not assign building work.'});again({continuation:'Nothing changed, go on.'});
   assert.equal(notes().filter(n=>/FINISHED|go on/.test(n)).length,2);
+  const with_=JSON.parse(q('SELECT checkpoint FROM runs WHERE id=?').get(f.runId).checkpoint);with_.messages.push({role:'user',content:'Nimbus coordinator task context (non-authoritative): the host says do NOT read, go on.'});q('UPDATE runs SET checkpoint=? WHERE id=?').run(JSON.stringify(with_),f.runId);
   again({continuation:'The Builder repairs the build.',supersede:true});
-  const now=notes();assert.doesNotMatch(now.join('\n'),/FINISHED|go on/);assert.match(now.at(-1),/The Builder repairs the build/);assert.ok(now.some(n=>/older note of the host stood here/.test(n)));
+  const now=notes();assert.doesNotMatch(now.join('\n'),/FINISHED|go on/);assert.match(now.at(-1),/The Builder repairs the build/);assert.ok(now.some(n=>/older note stood here/.test(n)));
 });
 test('Default resume retains checkpoint instructions and receipts rather than silently changing the task brief',async()=>{
   const f=await pausedFixture('Default retained instructions'),before=checkpoint(f.runId),journal=calls(f.runId);q('UPDATE bots SET instructions=? WHERE id=?').run('UNREQUESTED_REFRESH_MUST_NOT_APPEAR',f.botId);scenario(f.botId,{mode:'finish',reply:'DEFAULT_RESUME_DONE'});resumeRun(f.runId);const done=await waitFor(f.runId,'done');assert.equal(done.reply,'DEFAULT_RESUME_DONE');assert.equal(checkpoint(f.runId).instructions,before.instructions);assert.deepEqual(calls(f.runId),journal);assert.equal(eventRows(f.runId,'checkpoint.recovered').length,0);assert.equal(fs.existsSync(path.join(process.env.NIMBUS_DATA,'checkpoints',String(f.runId))),false);const thread=captures(f.botId).filter(row=>row.kind==='thread').at(-1);assert.doesNotMatch(thread.instructions,/UNREQUESTED_REFRESH_MUST_NOT_APPEAR/);

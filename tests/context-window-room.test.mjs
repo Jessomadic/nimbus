@@ -158,3 +158,21 @@ test('after a cut a good part of the recent work is still there, also when instr
   for(let n=60;n<=messages.length;n+=2){const view=fitInferenceMessages(messages.slice(0,n),{maxChars:95000,maxToolChars:24000,cut:0.6}),kept=view.filter(m=>m.role==='tool');
     assert.ok(kept.length>=6,n+': '+kept.length);assert.equal(kept.at(-1).tool_call_id,messages[n-1].tool_call_id??messages[n-2].tool_call_id);assert.ok(JSON.stringify(view).length<=95000);}
 });
+test('the index of what left the window says what each step did, with the text of the newest changes',()=>{
+  let n=0;const step=(name,args,result)=>{const id='s'+n++;return[{role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name,arguments:JSON.stringify(args)}}]},{role:'tool',tool_call_id:id,content:JSON.stringify(result)}];};
+  const dir='F:/Nimbus/data/bots/2/artifacts/build/',filler=i=>step('read_file',{path:dir+'big'+i+'.js',startLine:i,endLine:i+90},{text:'x'.repeat(3000)});
+  const patch=(text,result={files:[]})=>step('apply_patch',{edits:[{operation:'update',path:dir+'dev/test_pay.py',oldText:'old',newText:text}]},result);
+  const messages=[{role:'user',content:'THE TASK'},{role:'user',content:'Nimbus coordinator task context (x): do not read any more files.'},
+    ...patch('CHANGE-0'),...patch('CHANGE-1'),...patch('CHANGE-2 '+'z'.repeat(3000)),...patch('REFUSED',{error:'oldText not found'}),...patch('CHANGE-3'),...patch('self.ledger.send(text, run=self.ledger.run - 1)'),
+    {role:'user',content:'Nimbus host continuation (update): go on with finding 2.'},
+    ...step('exec_command',{command:'cd /d F:\\Nimbus\\data\\bots\\2\\artifacts\\build && F:\\Nimbus\\venv\\python.exe -m unittest dev.test_pay'},{status:'failed',exitCode:1,output:'y'.repeat(500)+' Ran 37 tests FAILED (failures=1)'}),
+    ...step('code_search',{query:'list_was_last',path:dir+'affirm_pay.py'},{matches:[]}),...Array.from({length:12},(_,i)=>filler(i)).flat()];
+  const before=JSON.stringify(messages),view=fitInferenceMessages(messages,{maxChars:24000,maxToolChars:24000,cut:0.6});assert.equal(JSON.stringify(messages),before);
+  const text=view.find(m=>m.content?.startsWith('Partial inference history')).content,index=JSON.parse(text.slice(text.indexOf('\n')+1));
+  assert.deepEqual(index.filter(s=>s.wrote).map(s=>s.wrote.slice(0,8)),['CHANGE-1','CHANGE-2','CHANGE-3','self.led'],'the four newest changes that went through');assert.ok(index[2].wrote.length<=901);
+  assert.equal(index[0].did,'dev/test_pay.py');assert.equal(index[3].outcome,'error');assert.equal(index[3].wrote,undefined);
+  assert.match(index[6].did,/^cd \/d artifacts\/build && venv\/python\.exe -m unittest dev\.test_pay -> exit 1: ….*Ran 37 tests FAILED \(failures=1\)$/);assert.equal(index[7].did,'"list_was_last" in build/affirm_pay.py');
+  assert.match(index[8].did,/^build\/big0\.js lines 0-90$|^build\/big0\.js$/);
+  // The coordinator's order is older than the newest change, the note of the host is not.
+  const notes=view.filter(m=>m.role==='user').map(m=>m.content);assert.equal(notes[0],'THE TASK');assert.match(notes[1],/^\(Nimbus: this note is older than your latest change\..*\)\nNimbus coordinator task context \(x\)/);assert.match(notes[2],/^Nimbus host continuation/);
+});

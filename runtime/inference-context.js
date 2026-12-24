@@ -65,6 +65,31 @@ export function dropFinishedTurns(messages,{earlier=0,maxChars,maxToolChars=DEFA
   return messages.flatMap((message,i)=>i===at?[{role:'user',content:EARLIER_NOTE}]:gone.has(i)?[]:[message]);
 }
 
+// What a step did, in a few words, for the index of the steps that left the window. With only the tool's name
+// there the model did not know any more what it had changed or run: the Builder of task 3176 remembered its own test
+// wrongly and spent 4,000 tokens on that. The text of its newest changes stays for the same reason.
+const WROTE_STEPS=4,WROTE_CHARS=900;
+export function stepNote(call,resultText){
+  const read=text=>{try{return JSON.parse(text);}catch{return null;}},args=read(call?.function?.arguments),result=read(resultText),name=call?.function?.name;
+  if(!args||typeof args!=='object')return{};
+  const file=value=>String(value??'').replace(/\\/g,'/').split('/').slice(-2).join('/'),paths=text=>text.replace(/\b[A-Za-z]:[\\/][^\s"']+/g,file);
+  const line=(text,max,end)=>{const s=String(text??'').replace(/\s+/g,' ').trim();return s.length<=max?s:end?'…'+s.slice(1-max):s.slice(0,max-1)+'…';};
+  const cut=text=>text.length<=WROTE_CHARS?text:text.slice(0,WROTE_CHARS)+'…';
+  if(name==='apply_patch'&&Array.isArray(args.edits))return{did:line([...new Set(args.edits.map(edit=>file(edit?.path)))].join(', '),120),wrote:cut(args.edits.map(edit=>String(edit?.newText??edit?.content??'')).join('\n---\n'))};
+  if(name==='write_file')return{did:file(args.path),wrote:cut(String(args.content??''))};
+  if(name==='read_file')return{did:file(args.path)+(args.startLine?` lines ${args.startLine}-${args.endLine??'end'}`:'')};
+  if(name==='code_search')return{did:line(`"${line(args.query,60)}" in ${file(args.path)}`,110)};
+  if(name==='exec_command'||name==='write_stdin'){
+    const ended=result&&(result.status==='done'||result.status==='failed'||Number.isInteger(result.exitCode));
+    return{did:[args.command&&line(paths(String(args.command)),130),ended&&`exit ${result.exitCode??'?'}: ${line(paths(String(result.output??'')),90,true)}`].filter(Boolean).join(' -> ')||undefined};
+  }
+  return{};
+}
+// Notes of the coordinator and the host name the next step. They stay, but once a change went through after them,
+// that step is probably done ("Do NOT read any more files" was still obeyed three hours later, task 3176).
+const STEP_NOTE=/^Nimbus (?:coordinator task context|host continuation) \(/;
+const OLD_STEP_NOTE='(Nimbus: this note is older than your latest change. What it says about the state and the next step may be done already.)\n';
+
 // Fit the aggregate history, not just each individual tool result. Keep every
 // user instruction, ordinary reply and unfinished/uncertain exchange verbatim.
 // Older completed exchanges can leave the inference view as intact pairs; their
@@ -95,7 +120,7 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
     groups.push({start:i,end:i+calls.length,calls:calls.map(call=>{
       const result=results.find(result=>result.tool_call_id===call.id);
       let outcome;try{const parsed=JSON.parse(messages[i+1+results.indexOf(result)].content);outcome=parsed?.error||parsed?.denied?'error':'returned';}catch{outcome='returned';}
-      return{id:call.id,name:call.function?.name,outcome};
+      return{id:call.id,name:call.function?.name,outcome,...stepNote(call,messages[i+1+results.indexOf(result)]?.content)};
     })});
     i+=calls.length;
   }
@@ -116,14 +141,20 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
     dealt.add(i);if(isCutThought(copy[i-1]))dealt.add(i-1);
   }
   for(const i of dealt)omitted.add(i);
+  const lastChange=groups.findLast(changed)?.start??-1;
+  for(const [i,message] of copy.entries())if(i<lastChange&&message?.role==='user'&&typeof message.content==='string'&&STEP_NOTE.test(message.content))message.content=OLD_STEP_NOTE+message.content;
   let first;
+  const recent=()=>{
+    const list=index.slice(-RECENT_INDEX),written=list.filter(step=>step.wrote&&step.outcome==='returned').slice(-WROTE_STEPS);
+    return list.map(step=>{if(step.wrote===undefined||written.includes(step))return step;const {wrote:_,...rest}=step;return rest;});
+  };
   const indexText=()=>{
-    if(index.length<=RECENT_INDEX)return JSON.stringify(index);
+    if(index.length<=RECENT_INDEX)return JSON.stringify(recent());
     // A long task can drop hundreds of exchanges: keep the most recent ones by id and
     // count the older ones per tool, with the first and last id of each.
     const older={};
     for(const call of index.slice(0,-RECENT_INDEX)){const entry=older[call.name]??={tool:call.name,returned:0,error:0,firstId:call.id};entry[call.outcome==='error'?'error':'returned']++;entry.lastId=call.id;}
-    return JSON.stringify({earlier:Object.values(older),recent:index.slice(-RECENT_INDEX)});
+    return JSON.stringify({earlier:Object.values(older),recent:recent()});
   };
   const summary=()=>({role:'assistant',content:'Partial inference history: earlier completed tool exchanges are indexed below. Full exact arguments and results remain in Nimbus canonical checkpoints and the action journal; use task_history or a targeted evidence read when details are needed. These are retained outcomes, not actions to replay. No user instructions were removed.\n'+indexText()});
   const render=()=>copy.flatMap((message,i)=>{
