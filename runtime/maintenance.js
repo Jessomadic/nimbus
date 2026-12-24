@@ -79,7 +79,13 @@ export class Maintenance {
     const recoveryRuntime=path.join(recovery,'runtime');fs.mkdirSync(recoveryRuntime,{recursive:true});
     // Preserve the runtime layout for process -> diagnostics -> ../redact.
     // Recovery must not import any mutable source from the failed candidate.
-    for (const name of ['maintenance.js','process.js','diagnostics.js']) fs.copyFileSync(new URL('./'+name,import.meta.url),path.join(recoveryRuntime,name));
+    // Every file that the repair needs, found by its imports: a list kept by hand once missed a new one.
+    const needed=new Set(['maintenance.js']);
+    for (const name of needed) {
+      const source=new URL('./'+name,import.meta.url);
+      for (const [,next] of fs.readFileSync(source,'utf8').matchAll(/\bfrom\s*['"]\.\/([\w-]+\.js)['"]/g)) needed.add(next);
+      fs.copyFileSync(source,path.join(recoveryRuntime,name));
+    }
     fs.copyFileSync(new URL('../redact.js',import.meta.url),path.join(recovery,'redact.js'));
     fs.writeFileSync(path.join(recovery,'package.json'),'{"type":"module"}\n');
     const recoveryScript=path.join(recovery,'restore.mjs');
