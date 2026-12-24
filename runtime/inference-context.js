@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {isCutoffNotice,isCutThought} from './local-cutoff.js';
 const DEFAULT_TOOL_CHARS=12000;
 const HOST_BUDGET_NOTICE='Nimbus host budget notice: ';
 const RECENT_INDEX=40;
@@ -68,7 +69,7 @@ export function dropFinishedTurns(messages,{earlier=0,maxChars,maxToolChars=DEFA
 // user instruction, ordinary reply and unfinished/uncertain exchange verbatim.
 // Older completed exchanges can leave the inference view as intact pairs; their
 // exact arguments/results stay in the canonical checkpoint and action journal.
-export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFAULT_TOOL_CHARS,cut=0.25,earlier=0}={}){
+export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFAULT_TOOL_CHARS,cut,earlier=0}={}){
   if(!Number.isSafeInteger(maxChars)||maxChars<256)throw new RangeError('maxChars must be an integer of at least 256');
   if(earlier>0){
     let failure;
@@ -103,6 +104,18 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   // still applies. They are Nimbus's own messages, not the user's; earlier ones go first.
   const notices=copy.flatMap((message,i)=>message?.role==='user'&&typeof message.content==='string'&&message.content.startsWith(HOST_BUDGET_NOTICE)?[i]:[]);
   for(const i of notices.slice(0,-1))omitted.add(i);
+  // The same for a notice about a cut-off answer and the thought handed back with it, once the model has
+  // acted on them: a change went through, or it did something and was cut off again later. Until then
+  // they hold its plan. (Task 3176: 21,000 characters of such leftovers stayed for hours and took a third of
+  // the window, so every cut took the files it had just read instead, and it read them again.)
+  const cutNotices=copy.flatMap((message,i)=>isCutoffNotice(message)?[i]:[]),dealt=new Set();
+  const changed=group=>group.calls.some(call=>/^(apply_patch|write_file)$/.test(call.name)&&call.outcome==='returned');
+  for(const i of cutNotices){
+    const next=groups.find(group=>group.start>i);
+    if(!next||!groups.some(group=>group.start>i&&changed(group))&&cutNotices.at(-1)<next.start)continue;
+    dealt.add(i);if(isCutThought(copy[i-1]))dealt.add(i-1);
+  }
+  for(const i of dealt)omitted.add(i);
   let first;
   const indexText=()=>{
     if(index.length<=RECENT_INDEX)return JSON.stringify(index);
@@ -136,7 +149,7 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   };
   // Leaving out only the notices would win little room and still change the start of the prompt,
   // so they go together with a full step, or alone when there is nothing else to leave out.
-  if(notices.length>1&&groups.length<2&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
+  if((notices.length>1||dealt.size)&&groups.length<2&&estimate()<=maxChars){const view=render();if(JSON.stringify(view).length<=maxChars)return view;}
   // Cut in large, fixed steps. A prompt cache (Unsloth/llama.cpp, Claude, OpenAI) reuses
   // only an unchanged beginning; dropping just enough each step moved the cut, and with it
   // the summary near the start, on almost every step, so the whole prompt was read again.
@@ -149,8 +162,13 @@ export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFA
   index.push(...groups.flatMap(group=>group.calls));
   const summaryRoom=JSON.stringify(summary()).length+1;
   index.length=0;
-  const chunk=Math.max(1,Math.floor(maxChars*cut)),target=Math.max(1,Math.ceil((estimate()+summaryRoom-maxChars)/chunk))*chunk;
-  let removed=0;
+  // With `cut` given (local model) the step is a share of the room that instructions and assignment leave
+  // free. As a share of the whole window it was larger than that room: task 3176 kept only its newest result
+  // after every cut and had to read all its files again.
+  const freed=[...dealt].reduce((sum,i)=>sum+sizes[i],0); // counts towards the step, so more recent work stays
+  const fixed=estimate()-groups.reduce((sum,group)=>{for(let i=group.start;i<=group.end;i++)sum+=sizes[i]+1;return sum;},0);
+  const chunk=Math.max(1,Math.floor(cut?Math.max(0,maxChars-fixed-summaryRoom)*cut:maxChars*0.25)),target=Math.max(1,Math.ceil((estimate()+freed+summaryRoom-maxChars)/chunk))*chunk;
+  let removed=freed;
   // The newest exchange is what the model just asked for. Dropping it made the model ask for the
   // same thing again and again, so it is shortened when needed and dropped only as a last resort.
   const newest=groups.at(-1);

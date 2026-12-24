@@ -119,9 +119,11 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     const slots=entry?.parallelSlots>1?entry.parallelSlots:1;
     const capacities=[c.local.contextTokens,entry?.contextTokens,...(entry?.instances||[]).map(instance=>Number.isFinite(instance.context)?Math.floor(instance.context/slots):instance.context)].filter(value=>Number.isFinite(value)&&value>0);
     const contextTokens=Math.min(...capacities);
-    // Output budget, including the model's reasoning tokens: a quarter of the window,
-    // between 4096 and 32768. Structured routing replies stay small.
-    const reserve=jsonSchema?512:Math.max(4096,Math.min(32768,Math.floor(contextTokens/4)));
+    // Output budget, including the model's reasoning tokens: a quarter of a small window, from 40,960 tokens on
+    // 10,240 and later an eighth, at most 32768. Pure thinking ends at 4,000 tokens, and only 4 of 1,028 answers were
+    // longer than 10,900; what is reserved here is missing for the files a worker has read.
+    // Structured routing replies stay small.
+    const reserve=jsonSchema?512:Math.max(4096,Math.min(32768,Math.floor(contextTokens/4),Math.max(10240,Math.floor(contextTokens/8))));
     if(contextTokens<100000)tools=compactConnectorTools(foldConnectorTools(tools,messages));
     const inference=await fitWindow(c,messages,tools,contextTokens-reserve,signal,earlier&&earlier+messages.findIndex(message=>message.role!=='system'),session);
     const visual=[];

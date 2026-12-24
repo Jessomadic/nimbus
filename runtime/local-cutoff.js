@@ -19,17 +19,20 @@ export function partialAnswer(message){
   return {notes:tail(thinking),thinking,text:tail(message?.content),
     ...(call?.name?{tool:String(call.name).slice(0,80),argumentChars:String(call.arguments||'').length}:{})};
 }
+const CUT_THOUGHT='(This answer ended before anything was done.)',SMALLER='Take a smaller step now: one tool call, ';
+export const isCutThought=message=>message?.role==='assistant'&&message.content===CUT_THOUGHT;
+export const isCutoffNotice=message=>message?.role==='user'&&typeof message.content==='string'&&message.content.startsWith('Nimbus: ')&&message.content.includes('\n'+SMALLER);
 // The whole thinking goes back as the model's own message, so nothing of the plan is lost.
 export function cutoffMessages(partial={},kind='length'){
   if(kind==='arguments'||!partial.thinking)return[{role:'user',content:cutoffNotice(partial,kind)}];
-  return[{role:'assistant',content:'(This answer ended before anything was done.)',reasoning_content:partial.thinking},{role:'user',content:cutoffNotice({...partial,notes:''},kind)+'\nAll of your thinking so far is in your previous message.'}];
+  return[{role:'assistant',content:CUT_THOUGHT,reasoning_content:partial.thinking},{role:'user',content:cutoffNotice({...partial,notes:''},kind)+'\nAll of your thinking so far is in your previous message.'}];
 }
 export function cutoffNotice(partial={},kind='length'){
   const what=kind==='thinking'?'You have planned long enough, so this thought was ended. Nothing has been run or saved yet.':kind==='arguments'?'Your last tool call was not valid JSON, so it did not run.':
     kind==='empty'?'Your last answer held only thinking: no tool call and no text. Nothing has been done yet.':'Your last answer was cut off at the length limit. Nothing in it was run or saved.';
   const lines=['Nimbus: '+what];
   if(partial.tool)lines.push(`It was a ${partial.tool} call with ${partial.argumentChars} characters of arguments.`);
-  lines.push('Take a smaller step now: one tool call, at most about 100 lines of text in it. Write a long file in parts: create it with the first part, then add the next part with another call.');
+  lines.push(SMALLER+'at most about 100 lines of text in it. Write a long file in parts: create it with the first part, then add the next part with another call.');
   if(kind!=='arguments')lines.push('If the task has several parts, do only the first one now and finish it completely (test, change, check) before you plan the next.');
   if(kind!=='arguments')lines.push('Do not think it through again: work from your notes. If the task needs no more tool calls, write the final answer.');
   if(partial.notes)lines.push('The end of your own notes from that answer:\n'+partial.notes);

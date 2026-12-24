@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {defaults} from '../runtime/config.js';
 import {localChat} from '../runtime/local.js';
+import {partialAnswer,cutoffMessages,isCutoffNotice,isCutThought} from '../runtime/local-cutoff.js';
 import {fitInferenceMessages,compactConnectorTools,foldConnectorTools,inferenceView} from '../runtime/inference-context.js';
 
 const read=(id,path,size)=>[{role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:'read_file',arguments:JSON.stringify({path})}}]},
@@ -98,7 +99,7 @@ test('an answer says when the history before it was shortened, and only then',as
 test('small prompts are not counted, and a server that cannot count keeps the careful guess',async t=>{
   const s=await server(t);await s.chat([{role:'user',content:'hi'}]);assert.equal(s.seen.counted,0);
   const blind=await server(t,{counts:false});const long=[{role:'user',content:'Go.'},...Array.from({length:30},(_,i)=>read('r'+i,'file'+i,20000)).flat()];
-  await blind.chat(long);assert.ok(JSON.stringify(blind.seen.bodies[0].messages).length<(65536-16384)*2.5);
+  await blind.chat(long);assert.ok(JSON.stringify(blind.seen.bodies[0].messages).length<(65536-10240)*2.5);assert.equal(blind.seen.bodies[0].max_tokens,10240,'what is reserved for the answer is missing for the work');
 });
 test('a full window is trimmed in large steps, so the prompt start stays cached for many steps',async t=>{
   const s=await server(t),messages=[{role:'system',content:'S'.repeat(26000)},{role:'user',content:'Go.'}];let cuts=0,last=null,steps=0;
@@ -126,4 +127,34 @@ test('what was sent stays as it was: a long task is cut rarely, each cut leaves 
   assert.ok(s.seen.counted>50,'counted '+s.seen.counted);assert.ok(cuts>=2&&cuts<=12,'cuts: '+cuts);assert.ok(lowest>14000,'tokens free after a cut: '+lowest);
   // A changed past is noticed and never sent in its old form.
   messages[1]={role:'user',content:'ANOTHER TASK'};assert.match(JSON.stringify(await fitWindow(c,messages,tools,49152,undefined,0,'run:stable-view')),/ANOTHER TASK/);
+});
+test('a notice about a cut-off answer leaves the window once the model has acted on it, and recent work stays instead',()=>{
+  const call=(n,name='read_file',result='R'+n+'-'+'r'.repeat(3000))=>[{role:'assistant',content:null,tool_calls:[{id:'c'+n,type:'function',function:{name,arguments:'{}'}}]},{role:'tool',tool_call_id:'c'+n,content:JSON.stringify({text:result})}];
+  const cut=(plan,kind='thinking')=>cutoffMessages(partialAnswer({reasoning_content:plan+' '+'p'.repeat(6000)}),kind),options={maxChars:30000,maxToolChars:24000,cut:0.6};
+  const has=(view,text)=>JSON.stringify(view).includes(text),task={role:'user',content:'THE TASK'};
+  // Acted on, and cut off again later: only the newest plan is still needed.
+  const again=[task,...cut('PLAN-ONE'),...[1,2,3,4,5,6].flatMap(n=>call(n)),{role:'user',content:'Nimbus: a note of the host stays'},...cut('PLAN-TWO')];
+  const view=fitInferenceMessages(again,options);
+  assert.ok(!has(view,'PLAN-ONE'));assert.ok(has(view,'PLAN-TWO'));assert.ok(has(view,'THE TASK'));assert.ok(has(view,'a note of the host stays'));
+  assert.equal(view.filter(isCutoffNotice).length,1);assert.equal(view.filter(isCutThought).length,1);
+  assert.ok(has(view,'R6-')&&has(view,'R5-'),'the files it has just read are still there');
+  // Reading is not yet acting on the plan; a change that went through is, a refused one is not.
+  const more=[1,2,3,4,5,6,7,8].flatMap(n=>call(n)),start=[task,...cut('PLAN-ONE')];
+  assert.ok(has(fitInferenceMessages([...start,...more],options),'PLAN-ONE'));
+  assert.ok(!has(fitInferenceMessages([...start,...call(0,'apply_patch','ok'),...more],options),'PLAN-ONE'));
+  const refused=call(0,'apply_patch');refused[1].content=JSON.stringify({error:'oldText not found'});
+  assert.ok(has(fitInferenceMessages([...start,...refused,...more],options),'PLAN-ONE'));
+  // Two cuts in a row belong together, and nothing leaves while everything fits.
+  const both=fitInferenceMessages([task,...cut('PLAN-ONE'),...cut('PLAN-TWO'),...[1,2,3,4,5,6].flatMap(n=>call(n))],options);assert.ok(has(both,'PLAN-ONE')&&has(both,'PLAN-TWO'));
+  assert.deepEqual(fitInferenceMessages(again,{...options,maxChars:200000}),again);
+  // Every kind of notice is recognised; a message of the owner never is.
+  for(const kind of ['thinking','length','empty','arguments'])assert.ok(cut('X',kind).some(isCutoffNotice),kind);
+  assert.ok(!isCutoffNotice({role:'user',content:'Take a smaller step now: one tool call, please'}));
+});
+test('after a cut a good part of the recent work is still there, also when instructions and notes fill most of the window',()=>{
+  const messages=[{role:'system',content:'S'.repeat(26000)},{role:'user',content:'THE TASK '+'t'.repeat(16000)}];
+  for(let i=0;i<120;i++)messages.push({role:'assistant',content:null,tool_calls:[{id:'c'+i,type:'function',function:{name:'read_file',arguments:'{}'}}]},{role:'tool',tool_call_id:'c'+i,content:JSON.stringify({text:'R'+i+'-'+'r'.repeat(2400)})});
+  // 95,000 characters, of which about 47,000 are free: at least 40% of them hold the newest results.
+  for(let n=60;n<=messages.length;n+=2){const view=fitInferenceMessages(messages.slice(0,n),{maxChars:95000,maxToolChars:24000,cut:0.6}),kept=view.filter(m=>m.role==='tool');
+    assert.ok(kept.length>=6,n+': '+kept.length);assert.equal(kept.at(-1).tool_call_id,messages[n-1].tool_call_id??messages[n-2].tool_call_id);assert.ok(JSON.stringify(view).length<=95000);}
 });
