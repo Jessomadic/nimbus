@@ -6,7 +6,7 @@ import {assertSchedulerDispatch} from './scheduler-fence.mjs';
 const schedulerAcks=new WeakMap();
 import {insertQueuedRun} from './runtime/run-create.js';
 import {ensureCompletionSchema,hydrateCompletion,finalizeCompletion} from './runtime/completion-binding.js';
-import {compileRequiredCompletion,completionAssignmentContext} from './runtime/required-completion.js';
+import {compileRequiredCompletion,completedDescriptor,completionAssignmentContext} from './runtime/required-completion.js';
 import {conversationToolError,conversationAssignmentContext} from './runtime/delegation-scope.js';
 import {delegatedCompletionDecision} from './runtime/delegated-completion.js';
 import {completionStatus} from './runtime/completion-status.js';
@@ -1223,6 +1223,7 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
     if(ceiling && executionScope==='execution')limit=Math.min(limit??ceiling,ceiling);
   }
   catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:'invalid_action_limit',error:e.message};}
+  if(executionScope==='execution')completionDescriptor=completedDescriptor(completionDescriptor);
   try{compileRequiredCompletion(executionScope,completionDescriptor);}catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:e.code,error:e.message};}
   const matches=q('SELECT id,name,tools FROM bots').all().filter(b=>String(b.id)===String(to).replace(/^#/,'')||b.name.toLowerCase()===String(to).toLowerCase());
   if(matches.length!==1)throw new Error('Choose a worker by its exact name or ID');

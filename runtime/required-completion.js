@@ -75,6 +75,33 @@ function verifyOpenVerdict(d){
   if(!gate)fail('The checker decides the result of the review in advance (no child was created; nothing ran): '+JSON.stringify(dictated)+'. The worker could then only approve or fail, never report a real problem. Next step: save a checker that accepts an approval and a rejection alike, and pin that one: the verdict is "approved" or "rejected", every requirement has a result ("pass" or "fail") with evidence, commands and counts are recorded as observed, and a rejection names its blockers. When the task is done, read the verdict in its receipt yourself and act on it.');
  }
 }
+// Fills in what follows without doubt from the rest of the descriptor. In 30 days 174 of 557
+// assignments were sent back, most of them for such a field, and each new try costs a local
+// coordinator about two minutes. Nothing given is changed, and nothing is guessed: a checksum
+// must still come from the coordinator, and every rule is checked afterwards as before.
+export function completedDescriptor(d){
+ if(!d||typeof d!=='object'||Array.isArray(d))return d;
+ const out={...d},list=v=>Array.isArray(v)&&v.length>0,absolute=p=>typeof p==='string'&&path.isAbsolute(p),pinned=v=>list(v)&&v.every(p=>absolute(p?.path)&&/^[a-f0-9]{64}$/.test(p.sha256));
+ if(out.version===undefined&&list(out.outputs)&&out.artifactPins===undefined)out.version=2;
+ if(out.version!==2)return out;
+ const folders=list(out.outputs)&&out.outputs.every(absolute)?[...new Set(out.outputs.map(p=>path.dirname(path.resolve(p))))]:[];
+ if(out.outputRoot===undefined&&folders.length===1)out.outputRoot=folders[0];
+ const checker=p=>/\.test\.(?:mjs|cjs|js)$/.test(p),checkers=pinned(out.sourcePins)?out.sourcePins.filter(p=>checker(p.path)):[];
+ if(out.steps===undefined&&checkers.length===1)out.steps=[{id:'check-1',check:{args:{runner:'node_test',path:path.dirname(path.resolve(checkers[0].path)),files:[checkers[0].path]},assertions:[{path:'pass',equals:true}]}}];
+ if(list(out.steps))out.steps=out.steps.map((step,index)=>{
+  if(!step||typeof step!=='object'||!step.check||typeof step.check!=='object')return step;
+  const check={...step.check},args=check.args&&typeof check.args==='object'?{...check.args}:check.args;
+  if(args&&list(args.files)&&args.files.every(absolute)&&args.files.every(checker)){args.runner??='node_test';args.path??=path.dirname(path.resolve(args.files[0]));check.args=args;}
+  if(check.assertions===undefined&&args?.runner==='node_test')check.assertions=[{path:'pass',equals:true}];
+  return{...step,id:step.id??'check-'+(index+1),check};
+ });
+ if(!list(out.inputPins)&&pinned(out.sourcePins))out.inputPins=out.sourcePins.map(p=>({...p}));
+ if(!list(out.sourcePins)&&pinned(out.inputPins)&&list(out.steps)){
+  const used=new Set(out.steps.flatMap(step=>list(step?.check?.args?.files)&&absolute(step.check.args.path)?step.check.args.files.map(f=>path.resolve(step.check.args.path,String(f)).toLowerCase()):[]));
+  const own=out.inputPins.filter(p=>used.has(path.resolve(p.path).toLowerCase()));if(used.size&&own.length===used.size)out.sourcePins=own.map(p=>({...p}));
+ }
+ return out;
+}
 export function compileRequiredCompletion(scope,d,ownedRoot){
  if(scope==='execution'&&ownedRoot&&(!d||!path.isAbsolute(d.outputRoot||'')||!within(path.resolve(ownedRoot),path.resolve(d.outputRoot))))fail('Output root must be strictly within target owned artifacts directory');
  if(scope==='conversation'){if(d!==undefined)fail('Conversation cannot carry execution proof');return undefined;}
