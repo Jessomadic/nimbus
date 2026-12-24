@@ -37,15 +37,21 @@ function continuesFile(state, name, result) {
 // Liveness signal only. Never use command text to decide permissions.
 // Keep an execution worker's investigation across plan changes, polls and
 // shell variations. A successful write or verification ends this window.
-export function observeAssignment(state, name, args, result, limit=60) {
-  if (NEUTRAL.has(name) || name === 'write_stdin') return;
+// A successful change or check, by the worker's own tools or by a command.
+export function madeChange(name, args, result) {
   const command = ['exec_command','shell'].includes(name) ? String(args?.command || '') : '';
-  const change = /\b(?:writeFile|appendFile|copyFile|rename|unlink|mkdir|rm)(?:Sync)?\s*\(|\b(?:set-content|add-content|out-file|copy-item|move-item|remove-item|new-item)\b|\bnode\s+--test\b|\bnpm\s+(?:run|test)\b/i;
+  const change = /\b(?:writeFile|appendFile|copyFile|rename|unlink|mkdir|rm)(?:Sync)?\s*\(|\b(?:set-content|add-content|out-file|copy-item|move-item|remove-item|new-item|robocopy|xcopy)\b|\bnode\s+--test\b|\bnpm\s+(?:run|test)\b/i;
   const acted = change.test(command) || ['write_file','apply_patch','run_checks'].includes(name) ||
     (name === 'shared_note' && result?.saved) || (name === 'self_update' && args?.action !== 'status') ||
     (name === 'ask_worker' && result?.runId && !result.reused);
-  if (acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted &&
-      result?.pass !== false && (result?.exitCode == null || result.exitCode === 0)) {
+  // robocopy reports success with 0 to 7; 1 means that files were copied.
+  const good = result?.exitCode == null || result.exitCode === 0 || /\brobocopy\b/i.test(command) && result.exitCode > 0 && result.exitCode < 8;
+  return { command, acted, succeeded: !!acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted && result?.pass !== false && good };
+}
+export function observeAssignment(state, name, args, result, limit=60) {
+  if (NEUTRAL.has(name) || name === 'write_stdin') return;
+  const { command, acted, succeeded } = madeChange(name, args, result);
+  if (succeeded) {
     delete state.assignmentInspections;
     delete state.assignmentPages;
     return;

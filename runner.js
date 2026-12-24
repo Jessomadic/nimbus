@@ -69,7 +69,8 @@ import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {reviewDue,reviewAnswered,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
-import {observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
+import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
+import {madeChange,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
 export const botStatus = new Map();
@@ -885,6 +886,7 @@ async function execute(runId,prompt) {
           observeTestProgress(state,name,args,result)
         ];
         if(assignment)requestReview(run,state,c);
+        reports.push(observePlan(state,name,madeChange(name,args,result).succeeded));
         if(tier==='local'&&observeLocalStep(state,name,args,result)){
           event(runId,'local.loop_detected',{name,period:state.localProgress.period});
         }
@@ -969,7 +971,10 @@ async function execute(runId,prompt) {
         if(tier==='local') {
           for(;;) {
             signal.throwIfAborted();
-            takeContext();
+            // The answer was ready and only the checklist was still to be corrected.
+            if(state.closing?.asked){reply=state.closing.reply;state.messages.length=state.closing.at;delete state.closing;break;}
+            // New context from the owner makes the prepared answer outdated.
+            if(takeContext().length)delete state.closing;
             const recovery=state.localProgress;
             const input=recovery?.notice?[...state.messages,{role:'user',content:'Nimbus loop recovery: '+recovery.notice}]:state.messages;
             const tools=withFileQuestion(recovery?.refused?available.tools.filter(tool=>tool.function.name!==recovery.tool):available.tools,c);
@@ -1003,8 +1008,16 @@ async function execute(runId,prompt) {
               if(await continuePendingQuestions())continue;
               if(await collectDelegations()||checkDispatch()||continueRoutineWork())continue;
               if(continueIncompleteStage())continue;
-              state.messages.pop();break;
+              state.messages.pop();
+              if(state.closing){reply=state.closing.reply;state.messages.length=state.closing.at;delete state.closing;break;}
+              if(openSteps(state.plan).length&&available.tools.some(tool=>tool.function.name==='update_plan')&&!signal.aborted){
+                state.closing={at:state.messages.length,reply};
+                state.messages.push({role:'assistant',content:reply},{role:'user',content:closingNotice(state.plan)});save();reply=null;continue;
+              }
+              break;
             }
+            // Only the checklist may change now; anything else is not part of closing.
+            if(state.closing){calls.splice(0,calls.length,...calls.filter(call=>call.function.name==='update_plan').slice(0,1));state.closing.asked=true;}
             for(const call of calls){
               let args;
               try{args=JSON.parse(call.function.arguments||'{}');}catch{throw new Error('Local model returned invalid tool arguments');}

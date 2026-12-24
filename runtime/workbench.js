@@ -46,9 +46,15 @@ export function applyEdits(edits,cwd) {
       if(typeof edit.newText!=='string')throw new Error('add requires newText');after=Buffer.from(edit.newText);
     }else if(edit.operation==='update'){
       if(before===null||typeof edit.oldText!=='string'||!edit.oldText.length||typeof edit.newText!=='string')throw new Error('update needs an existing file, nonempty oldText and newText');
-      const original=before.toString('utf8'),at=original.indexOf(edit.oldText);
-      if(at<0||original.indexOf(edit.oldText,at+1)>=0)throw new Error(`oldText must match exactly once: ${file}`);
-      after=Buffer.from(original.slice(0,at)+edit.newText+original.slice(at+edit.oldText.length));
+      const original=before.toString('utf8');let {oldText,newText}=edit,at=original.indexOf(oldText);
+      // Models write \n. In a file with Windows line endings the same lines are found with \r\n,
+      // and the new lines get the endings that the file has.
+      if(at<0&&/\n/.test(oldText)){
+        const ending=/\r\n/.test(original)?'\r\n':'\n',fit=text=>text.replace(/\r\n|\n/g,ending);
+        if(fit(oldText)!==oldText){oldText=fit(oldText);newText=fit(newText);at=original.indexOf(oldText);}
+      }else if(at>=0&&!/\r/.test(newText)&&/\n/.test(newText)&&/\r\n/.test(original)&&!/(^|[^\r])\n/.test(original))newText=newText.replaceAll('\n','\r\n');
+      if(at<0||original.indexOf(oldText,at+1)>=0)throw new Error(`oldText must match exactly once: ${file} (${at<0?'it was not found; read the exact lines with startLine and endLine':'it is there more than once; include more of the lines around it'})`);
+      after=Buffer.from(original.slice(0,at)+newText+original.slice(at+oldText.length));
     }else if(edit.operation==='delete'){
       if(before===null||typeof edit.oldText!=='string'||before.toString('utf8')!==edit.oldText)throw new Error('delete requires oldText matching the complete current file');after=null;
     }else throw new Error('Choose add, update or delete');
