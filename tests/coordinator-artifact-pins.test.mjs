@@ -59,6 +59,15 @@ test('completion prompt keeps v1 evidence and excludes unrelated caller fields',
  assert.ok(!prompt.includes('not a grant'));assert.match(prompt,/not additional permissions/);assert.equal(completionAssignmentContext(undefined),'');
 });
 
+test('short written instructions go with the assignment, code and long files only as paths',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-inputs-')),file=(name,text)=>{const p=path.join(dir,name);fs.writeFileSync(p,text);return{path:p,sha256:'0'.repeat(64)};};
+ const contract=inputPins=>({version:2,outputRoot:dir,inputPins,sourcePins:[file('check.md','THE CHECK')],outputs:[],checks:[],stepIds:[]});
+ const prompt=completionAssignmentContext(contract([file('findings.md','# Findings\n1. Do you mean 1) or 2)?'),file('app.py','SOURCE CODE'),file('long.md','L'.repeat(9500)),file('huge.txt','H'.repeat(40000)),file('key.txt','api_key = sk-abcdefghijklmnopqrstuvwxyz123456'),{path:path.join(dir,'check.md'),sha256:'0'.repeat(64)},{path:path.join(dir,'missing.md'),sha256:'0'.repeat(64)}]));
+ assert.match(prompt,/look here instead of working from memory/);assert.match(prompt,/1\. Do you mean 1\) or 2\)\?/);assert.match(prompt,/app\.py/);
+ assert.doesNotMatch(prompt,/SOURCE CODE|LLLL|HHHH|THE CHECK|abcdefghijklmnopqrstuvwxyz/);assert.ok(prompt.length<4000);
+ assert.doesNotMatch(completionAssignmentContext(contract([file('app.py','x')])),/written instructions/);
+ fs.rmSync(dir,{recursive:true,force:true});
+});
 test('the worker gets the text of the check files with its assignment, and a very long one by name',()=>{
  const dir=path.join(root,'checks');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'small.test.mjs'),"assert.equal(manifest.version,'4.0.0');\n");fs.writeFileSync(path.join(dir,'long.test.mjs'),'// long\n'.repeat(2000));
  const step=files=>({args:{runner:'node_test',path:dir,files},assertions:[{path:'pass',equals:true}]});

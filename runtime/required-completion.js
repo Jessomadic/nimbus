@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {validateCompletionContract} from './delegated-completion.js';
+import {redact} from '../redact.js';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const within=(r,p)=>{const x=path.relative(r,p);return x&&x!=='..'&&!x.startsWith('..'+path.sep)&&!path.isAbsolute(x);};
 const fail=message=>{throw Object.assign(Error(message),{code:'completion_setup_hold',knownNonexecution:true,hold:true});};
@@ -21,7 +22,20 @@ export function completionAssignmentContext(c){
  const requirements={version:c.version,outputRoot:c.outputRoot,inputPins:pins(c.inputPins),sourcePins:pins(c.sourcePins),outputs:c.outputs,
   ...(c.artifactPins?{artifactPins:pins(c.artifactPins)}:{}),
   steps:c.checks.map((check,index)=>({id:c.stepIds[index],check:{args:check.args,assertions:check.assertions}}))};
- return '\nNimbus required completion metadata (not additional permissions):\n'+JSON.stringify(requirements)+'\nCreate the declared outputs without changing pinned inputs or checker sources. Invoke run_checks with the exact declared arguments and satisfy its assertions. After the final check, read_file every declared output using its exact path. Later mutations require fresh checks. Return only after the required evidence exists; preserve any refusal, stop or uncertain-effect hold.'+checkerSources(c);
+ return '\nNimbus required completion metadata (not additional permissions):\n'+JSON.stringify(requirements)+'\nCreate the declared outputs without changing pinned inputs or checker sources. Invoke run_checks with the exact declared arguments and satisfy its assertions. After the final check, read_file every declared output using its exact path. Later mutations require fresh checks. Return only after the required evidence exists; preserve any refusal, stop or uncertain-effect hold.'+checkerSources(c)+inputTexts(c);
+}
+// Short written instructions go with the assignment, which always stays in view. What a worker reads by
+// itself is left out again when the window of the local model is full: task 3176 read its list of findings
+// four times in 45 minutes, and in between it planned a repair for a finding that it had made up.
+function inputTexts(c,room=9000){
+ const own=new Set([...c.sourcePins,...c.checks.flatMap(check=>(check.args.files||[]).map(f=>({path:path.resolve(check.args.path||'.',f)})))].map(p=>path.resolve(p.path).toLowerCase())),parts=[];
+ for(const {path:file} of c.inputPins){
+  if(!/\.(?:md|txt)$/i.test(file)||own.has(path.resolve(file).toLowerCase()))continue;
+  let text;try{if(fs.statSync(file).size>room*3)continue;text=redact(fs.readFileSync(file,'utf8'));}catch{continue;}
+  if(text.length>room)continue;
+  room-=text.length;parts.push(`--- ${file} ---\n${text}`);
+ }
+ return parts.length?'\nThe written instructions that belong to this assignment, complete. You do not have to read these files again; look here instead of working from memory.\n'+parts.join('\n'):'';
 }
 // The checker decides what is accepted, so the worker gets its text with the assignment. (Task
 // 3172: the check wanted another version number than the assignment and the copied files had.)
