@@ -979,9 +979,11 @@ async function execute(runId,prompt) {
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
             recordUsage(runId,r.usage,body);if(r.tokensPerSecond)body.tokens.tps=r.tokensPerSecond;body.context=r.usage.prompt_tokens;body.contextWindow=r.contextTokens;
-            if(r.readTokensPerSecond)body.tokens.readTps=r.readTokensPerSecond;body.model=r.model;showLive({phase:'working',model:r.model});
+            body.model=r.model;
             q('UPDATE runs SET actual_model=? WHERE id=?').run(r.model,runId);
             const calls=r.message.tool_calls||[];
+            if(r.readTokensPerSecond)body.tokens.readTps=r.readTokensPerSecond;
+            showLive({phase:'working',model:r.model});
             if(calls.some(call=>{try{JSON.parse(call.function.arguments||'{}');return false;}catch{return true;}})){smallerStep('arguments',partialAnswer(r.message),new Error('Local model returned invalid tool arguments'));continue;}
             if(!calls.length&&!String(r.message.content||'').trim()&&partialAnswer(r.message).notes){smallerStep('empty',partialAnswer(r.message),new Error('Local model returned only thinking, several times in a row'));continue;}
             delete state.localCutoffs;
