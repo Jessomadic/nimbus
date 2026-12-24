@@ -16,9 +16,13 @@ export function launch(command,args=[],options={}){
 // if that program succeeded, and it replaces every other exit code by 1. (Task 3172: 40 passed
 // Python tests were reported as "failed", exit code 1.) The real exit code of the last program
 // counts instead; an error of PowerShell itself stays a failure.
-export function withExitCode(command){
+// It also reads and saves text in old encodings: "> file" wrote UTF-16 and turned "✖" into other
+// letters, so a worker found nothing in the test log it had just saved. Here text is UTF-8.
+const UTF8="try{[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false}catch{};$OutputEncoding=New-Object Text.UTF8Encoding $false;$PSDefaultParameterValues['Out-File:Encoding']='utf8';$PSDefaultParameterValues['Get-Content:Encoding']='utf8';";
+export function agentCommand(command){
+ const first=/^\s*(?:using\s|param\s*\(|#requires\b)/i.test(command)?'':UTF8;
  const stopsEarly=/\s-(?:First|Index)\b/i.test(command);
- return command+"\n$nimbusOk=$?;if(-not $nimbusOk){$nimbusError=if($Error.Count){[string]$Error[0].FullyQualifiedErrorId}else{''};if($null -ne $LASTEXITCODE -and ($nimbusError -eq '' -or $nimbusError -like 'NativeCommandError*')){"+(stopsEarly?'if($LASTEXITCODE -eq -1){exit 0};':'')+"exit $LASTEXITCODE};exit 1}";
+ return first+command+"\n$nimbusOk=$?;if(-not $nimbusOk){$nimbusError=if($Error.Count){[string]$Error[0].FullyQualifiedErrorId}else{''};if($null -ne $LASTEXITCODE -and ($nimbusError -eq '' -or $nimbusError -like 'NativeCommandError*')){"+(stopsEarly?'if($LASTEXITCODE -eq -1){exit 0};':'')+"exit $LASTEXITCODE};exit 1}";
 }
 // timeout: overall limit in ms; null or Infinity means none.
 // idleTimeout: stop only after this long with no stdout/stderr output, so a

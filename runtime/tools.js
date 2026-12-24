@@ -16,7 +16,7 @@ import { applyEdits, inspectImage, listSkills } from './workbench.js';
 import { capabilities } from './capabilities.js';
 import {specialistTools,hasSpecialistTool,executeSpecialist} from './toolsets/index.js';
 import {broadcast} from '../events.js';
-import { launch, withExitCode } from './process.js';
+import { launch, agentCommand } from './process.js';
 import { BrowserGroups } from './browser.js';
 import { invokeConnector, connectorAllowed } from './mcp.js';
 import {createConnectorHost} from './connector-host.js';
@@ -255,7 +255,7 @@ async function shell(args, botId, signal) {
   if (typeof args.command !== 'string' || !args.command.trim()) throw new Error('shell requires a command');
   const cwd = workerPath(botId, args.cwd || '.');
   const command = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
-  const argv = process.platform === 'win32' ? ['-NoProfile', '-NonInteractive', '-Command', withExitCode(args.command)] : ['-c', args.command];
+  const argv = process.platform === 'win32' ? ['-NoProfile', '-NonInteractive', '-Command', agentCommand(args.command)] : ['-c', args.command];
   const child = launch(command, argv, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '', error = '', timedOut = false;
   child.stdout.on('data', c => { output = (output + c).slice(-100000); });
