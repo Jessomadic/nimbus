@@ -54,6 +54,27 @@ function verifyCheckerTarget(d){
  }
  if(foreign.length)fail('The checker cannot see this assignment\'s result (no child was created; nothing ran): it reads '+JSON.stringify(foreign[0])+', but outputRoot is '+JSON.stringify(d.outputRoot)+'. Next step: either set outputRoot and outputs to the folder the checker reads, or save a checker that reads the declared output and pin that one.');
 }
+// A reviewer must be able to finish with a rejection. A checker that accepts only "approved" and no
+// findings decides the review before it began: the reviewer can then only approve or fail (tasks
+// 3173 and 3174 nearly got such checkers). A gate that reads the receipt of another task, for
+// example before publishing, is meant to demand an approval and stays allowed.
+export function dictatedVerdict(source){
+ const code=String(source).replace(/^\s*\/\/.*$/gm,'').replace(/\/\*[\s\S]*?\*\//g,'');
+ for(const statement of code.split(/;|\n(?=\s*(?:assert|test|const|let|if|for|})\b)/)){
+  if(!/\bassert\b/.test(statement)||/\bif\s*\(/.test(statement)||/reject|fail|block(?:ed|ing)\b|declin|changes[_ -]?request|incomplete|inconclusive/i.test(statement))continue;
+  const verdict=/\b(?:verdict|decision|recommendation)\b/i.test(statement)&&/['"`\/^(](?:approved?|accept(?:ed)?|pass(?:ed)?|clean|green)\b/i.test(statement);
+  if(verdict||/\.(?:approved|accepted)\b[^,;]*(?:,|===?)\s*true\b/.test(statement)||/\bassert(?:\.\w+)?\(\s*[\w.?[\]]*\b(?:blockers|findings|issues|vulnerabilities)(?:\s*,\s*\[\s*\]|\.length\s*(?:,|===?)\s*0\b)/i.test(statement))return statement.trim().replace(/\s+/g,' ').slice(0,160);
+ }
+ return null;
+}
+function verifyOpenVerdict(d){
+ const root=path.resolve(d.outputRoot).toLowerCase();
+ for(const s of d.steps)for(const file of s.check.args.files){
+  const source=fs.readFileSync(path.resolve(s.check.args.path,file),'utf8'),dictated=dictatedVerdict(source);if(!dictated)continue;
+  const gate=[...source.matchAll(/['"`]([a-zA-Z]:[\\/][^'"`\n]*\.json)['"`]/g)].some(([,raw])=>{const target=path.resolve(raw.replaceAll('\\\\','\\')).toLowerCase();return !within(root,target);});
+  if(!gate)fail('The checker decides the result of the review in advance (no child was created; nothing ran): '+JSON.stringify(dictated)+'. The worker could then only approve or fail, never report a real problem. Next step: save a checker that accepts an approval and a rejection alike, and pin that one: the verdict is "approved" or "rejected", every requirement has a result ("pass" or "fail") with evidence, commands and counts are recorded as observed, and a rejection names its blockers. When the task is done, read the verdict in its receipt yourself and act on it.');
+ }
+}
 export function compileRequiredCompletion(scope,d,ownedRoot){
  if(scope==='execution'&&ownedRoot&&(!d||!path.isAbsolute(d.outputRoot||'')||!within(path.resolve(ownedRoot),path.resolve(d.outputRoot))))fail('Output root must be strictly within target owned artifacts directory');
  if(scope==='conversation'){if(d!==undefined)fail('Conversation cannot carry execution proof');return undefined;}
@@ -71,6 +92,6 @@ export function compileRequiredCompletion(scope,d,ownedRoot){
  }
  }
  const c={...validateCompletionContract({outputs:d.version===2?d.outputs:d.artifactPins.map(p=>p.path),checks:d.steps.map(s=>s.check)}),version:d.version,outputRoot:d.outputRoot,inputPins:d.inputPins,sourcePins:d.sourcePins,artifactPins:d.artifactPins,stepIds:d.steps.map(s=>s.id)};
- verifyOwned(c);verifyPins([...c.inputPins,...c.sourcePins]);if(d.version===2)verifyCheckerTarget(d);return JSON.parse(JSON.stringify(c));
+ verifyOwned(c);verifyPins([...c.inputPins,...c.sourcePins]);if(d.version===2){verifyCheckerTarget(d);verifyOpenVerdict(d);}return JSON.parse(JSON.stringify(c));
  }catch(e){fail(e.message);}
 }
