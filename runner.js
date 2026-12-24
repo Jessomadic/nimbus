@@ -70,6 +70,7 @@ import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
+import {reviews} from './runtime/citations.js';
 import {commandHint} from './runtime/command-docs.js';
 import {madeChange,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
@@ -756,7 +757,7 @@ async function execute(runId,prompt) {
     const continueIncompleteStage=()=>{
       hydrateCompletion(db,runId,state);
       const lifecycle=toolDevelopment.completionForRun(runId,state);
-      const result=lifecycle.action!=='complete'?lifecycle:delegatedCompletionDecision({binding:state.delegatedCompletion,requiredCompletion:state.requiredCompletion===true,run:q('SELECT * FROM runs WHERE id=?').get(runId),signal,rows:q('SELECT * FROM tool_calls WHERE run_id=? ORDER BY rowid').all(runId)},state);
+      const result=lifecycle.action!=='complete'?lifecycle:delegatedCompletionDecision({binding:state.delegatedCompletion,requiredCompletion:state.requiredCompletion===true,checkEvidence:reviews(bot.template),run:q('SELECT * FROM runs WHERE id=?').get(runId),signal,rows:q('SELECT * FROM tool_calls WHERE run_id=? ORDER BY rowid').all(runId)},state);
       if(result.action==='complete')return false;
       if(result.action==='hold'){
         if(result.code==='no_progress')state.noProgress=true;

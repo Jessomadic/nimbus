@@ -1,6 +1,8 @@
+import {reviews} from './citations.js';
 import {compileRequiredCompletion} from './required-completion.js';
 import {inspectDelegatedCompletion} from './delegated-completion.js';
 import {ensureDelegationScopeSchema} from './delegation-scope.js';
+const roleOf=(db,botId)=>{try{return db.prepare('SELECT template FROM bots WHERE id=?').get(botId)?.template;}catch{return undefined;}};
 const fail=message=>{throw Object.assign(Error(message),{pause:true,code:'completion_setup_hold'});};
 export function ensureCompletionSchema(db){
  ensureDelegationScopeSchema(db);
@@ -45,7 +47,7 @@ export function finalizeCompletion(db,runId,state,signal){
  if(!['running','routing'].includes(run.status)||signal?.aborted)fail('Terminal completion conflict or stop');
  const denied=db.prepare("SELECT id FROM approvals WHERE run_id=? AND status IN ('denied','rejected') LIMIT 1").get(runId);
  if(denied)fail('Refusal retained; no replay');
- const result=inspectDelegatedCompletion({binding:state.delegatedCompletion,requiredCompletion:true,run,signal,rows:db.prepare('SELECT * FROM tool_calls WHERE run_id=? ORDER BY rowid').all(runId)});
+ const result=inspectDelegatedCompletion({binding:state.delegatedCompletion,requiredCompletion:true,run,signal,checkEvidence:reviews(roleOf(db,run.bot_id)),rows:db.prepare('SELECT * FROM tool_calls WHERE run_id=? ORDER BY rowid').all(runId)});
  if(!result.complete)fail(result.feedback);
  if(state.delegatedCompletion.contract.version===2)db.prepare('INSERT INTO completion_output_captures(run,evidence) VALUES (?,?)').run(runId,JSON.stringify({runId,parentRun:run.parent_run,receipts:result.receipts,files:result.files}));
  }

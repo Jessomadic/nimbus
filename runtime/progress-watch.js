@@ -61,7 +61,7 @@ export function changedFiles(root,sinceMs,limit=3000){
 
 const PATH=/[A-Za-z]:[\\/][^\s"'`,;()<>|*?]+/g;
 // Existing folders named in a text. A folder name may contain spaces ("C:/Users/Ann Lee/work").
-function namedFolders(text){
+export function namedFolders(text){
   const found=new Set(),isFolder=p=>{try{return fs.statSync(p).isDirectory();}catch{return false;}};
   for(const match of text.matchAll(PATH)){
     let candidate=match[0],rest=text.slice(match.index+candidate.length),best=null;

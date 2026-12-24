@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {completionDecision} from './lifecycle-completion.js';
 import {inspectCurrentReadback} from './completion-readback.js';
+import {citationProblems,citedFolders} from './citations.js';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const parse=x=>{try{return JSON.parse(x);}catch{return null;}};
 const at=(x,p)=>p.split('.').reduce((v,k)=>v&&Object.hasOwn(v,k)?v[k]:undefined,x);
@@ -53,7 +54,8 @@ export function validateCompletionContract(c){
   return JSON.parse(JSON.stringify(c));
 }
 // Only host journal rows count. Nothing here executes a command or changes evidence.
-export function inspectDelegatedCompletion({binding,run,rows,signal,requiredCompletion=false}){
+// checkEvidence: the report comes from a reviewing role, whose product is its evidence.
+export function inspectDelegatedCompletion({binding,run,rows,signal,requiredCompletion=false,checkEvidence=false}){
   if(!binding)return requiredCompletion?{complete:false,hold:true,code:'completion_setup_hold',knownNonexecution:true,feedback:'NEW execution binding absent; setup review, no replay.'}:{complete:true};
   const hold=feedback=>({complete:false,hold:true,feedback,code:'protected_boundary'});
   if(signal?.aborted||run.status==='stopped')return hold('Owner stop retained; no continuation.');
@@ -79,6 +81,8 @@ export function inspectDelegatedCompletion({binding,run,rows,signal,requiredComp
       const stat=fs.lstatSync(output);
       if(!stat.isFile()||stat.isSymbolicLink()||!stat.size||stat.size>256000)throw Error('regular nonempty UTF-8 artifact <=256000 bytes required; split larger reports into separately declared outputs');
       const bytes=fs.readFileSync(output),content=bytes.toString('utf8'),sha256=hash(bytes);files.push([output,sha256]);
+      const invented=checkEvidence&&/\.(?:json|md|txt)$/i.test(output)?citationProblems(content,citedFolders(run.prompt,binding.contract.outputRoot),rows.filter(r=>r.name==='read_file'&&r.state==='done').map(r=>parse(r.result)?.path).filter(Boolean)):[];
+      if(invented.length)missing.push('Evidence that does not exist in '+output+': '+invented.join('; ')+'. Do not guess places. Open the real files with read_file or code_search, look at every place that you cite, correct the report (also the result, if the evidence does not hold), then run the check and read the report back again');
       const readback=inspectCurrentReadback({rows,lastCheck,output,content,sha256,bytes:bytes.length});
       if(!readback.complete)missing.push('Read back current output after checks: '+output+
        '. Verified consecutive characters '+readback.coveredCharacters+'/'+readback.totalCharacters+
