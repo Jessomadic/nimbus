@@ -125,23 +125,45 @@ export async function readPassages({c,getConfig,question,result,signal,request=u
         }
         if(!chosen.size)return done({reason:'all_shown'});
         const sure=scored[0].yes>=FOUND;stats.best=Math.round(scored[0].yes*100)/100;
-        return done({view:passageView(result,passages.filter(p=>chosen.has(p)),passages,local.model,{sure,round,fits})});
+        return done({view:passageView(result,passages.filter(p=>chosen.has(p)),passages,local.model,{sure,round,fits,names:exactNames(content,question)})});
       }finally{release();}
     });
   }catch(error){signal?.throwIfAborted();return done({reason:'reader_down'});}
 }
 
+// Names in the question: quoted, or written like code (allowDisclosure, retry_limit, store.list).
+// Passages cannot prove that something is absent, and a reviewer often asks exactly that. Nimbus
+// therefore looks for each name in the whole text itself; no model is involved.
+export function exactNames(content,question){
+  // A name that is cut in the wrong place would be reported as absent, so quotes inside a quote
+  // are kept (\"), and with an odd number of quotes none of them is trusted.
+  const even=mark=>(question.replace(/\\./g,'').split(mark).length-1)%2===0;
+  const quoted=[...(even('"')?question.matchAll(/"((?:[^"\\\n]|\\.){2,120})"/g):[]),...(even('`')?question.matchAll(/`([^`\n]{2,120})`/g):[]),
+    ...question.replace(/"(?:[^"\\\n]|\\.)*"/g,' ').matchAll(/(?<![\p{L}\p{N}])'([^'\n]{2,120})'(?![\p{L}\p{N}])/gu)].map(m=>m[1].replace(/\\(["'`\\])/g,'$1').trim());
+  const plain=question.replace(/"(?:[^"\\\n]|\\.)*"|`[^`\n]*`/g,' ').match(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g)||[];
+  const names=[...new Set([...quoted,...plain.filter(w=>/[a-z][A-Z]|\w_\w|\w\.\w/.test(w)&&!/^(?:e\.g|i\.e)$/i.test(w))])].filter(n=>n.length>1).slice(0,12);
+  if(!names.length)return null;
+  const lines=content.toLowerCase().split('\n');
+  return names.map(name=>{
+    const want=name.toLowerCase(),at=[];let count=0;
+    lines.forEach((line,i)=>{const n=line.split(want).length-1;if(n){count+=n;at.push(i+1);}});
+    return {name,count,...(count?{lines:at.slice(0,30).join(',')+(at.length>30?',...':'')}:{})};
+  });
+}
+
 // Exact text only, in file order, with neighbouring passages joined.
-function passageView(result,chosen,passages,model,{sure,round,fits}){
+function passageView(result,chosen,passages,model,{sure,round,fits,names}){
   const {content,...rest}=result,joined=[];
   for(const p of chosen){const last=joined.at(-1);if(last?.end===p.start){last.end=p.end;last.to=p.to;}else joined.push({...p});}
   // Redaction can shift positions; then an offset would point at the wrong place in the file.
   const exact=Buffer.byteLength(content)===result.bytes;
   return {...rest,totalCharacters:content.length,totalLines:passages.at(-1).to,partial:true,
     passages:joined.map(p=>({lines:p.from+'-'+p.to,...(exact?{offset:p.start}:{}),text:content.slice(p.start,p.end)})),
+    ...(names?{exactSearch:{note:'Nimbus itself searched every line of this file for the names in your question, ignoring upper and lower case. This list is complete: count 0 means that the name is nowhere in the file.',names}}:{}),
     reader:{model,verified:false,sure,note:'Exact original lines, chosen by a fast reader that went through the whole file. '+
       (round?'You asked this before, so these are the next best passages. ':'')+
       (sure?'':'It is not sure that these answer the question: ask for one thing at a time, with exact names. ')+
-      'The choice is unverified and can miss something: this does not prove that anything is absent. Read around a passage with startLine and endLine before you edit there. '+
+      'The choice of passages is unverified and can miss something: '+(names?'only exactSearch proves that a name is absent. ':'it does not prove that anything is absent; for that, ask with the exact name in quotes. ')+
+      'Read around a passage with startLine and endLine before you edit there. '+
       (fits?'If you need every line, call again with full:true.':'This text is too long to be shown whole; read the parts you need with startLine and endLine.')}};
 }

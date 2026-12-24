@@ -38,6 +38,7 @@ The fast model reads first in every case that has a long text, and these ways ar
 - `full:true` works after a question about the same version of the file, and only when the file can be shown whole (`context.maxToolChars`); of a longer one the main model would get only the beginning.
 - Asking the same question again about a longer file gives the next best passages. Long shared notes are read by the fast model too. A range of lines (`startLine`, `endLine`) always comes back exact, as an edit needs it, in pages shorter than 8,000 characters. A long read without a question returns only the request for one.
 - When the fast model is unsure, its best passages are still shown and marked as unsure.
+- Passages cannot prove that something is absent. Nimbus therefore searches the whole file itself for every name in the question (quoted, or written like code) and adds the complete count and line numbers as `exactSearch`.
 
 The main model still reads by itself: short texts and pages, a file that it asks for whole after a question, a repeated question about a file that can be shown whole, declared output files, review tasks, and any read while the fast model is off, down, stalled or unusable. There is no cloud fallback. Rewriting a file with `write_file` is refused while the worker has seen only passages of it.
 

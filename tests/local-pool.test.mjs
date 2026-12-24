@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {splitPassages,rankByWords,readPassages,withFileQuestion,poolQueues} from '../runtime/local-pool.js';
+import {splitPassages,rankByWords,readPassages,exactNames,withFileQuestion,poolQueues} from '../runtime/local-pool.js';
 import {defaults,validateConfig} from '../runtime/config.js';
 
 const c=structuredClone(defaults);c.local.fast={enabled:true,model:'code',port:18890};
@@ -100,4 +100,17 @@ test('an unsure reader still shows its best passages and says that it is unsure'
 });
 test('a text that is too long is not offered whole',async()=>{
   assert.doesNotMatch((await run(finds,{fits:false})).view.reader.note,/full:true/);assert.match((await run(finds)).view.reader.note,/full:true/);
+});
+test('names in the question are searched in the whole file, so absence is proven and no place is missed',async()=>{
+  const text='const allowDisclosures = 1;\nx.Click();\n'+'filler\n'.repeat(3)+'allowdisclosures && x.click()\n';
+  assert.deepEqual(exactNames(text,'Is "allowDisclosures" used, or ".click(", or `Show all payments`?'),
+    [{name:'allowDisclosures',count:2,lines:'1,6'},{name:'.click(',count:2,lines:'2,6'},{name:'Show all payments',count:0}]);
+  assert.deepEqual(exactNames(text,'Where do allowDisclosures, retry_limit and store.list occur, e.g. in a test?').map(n=>n.name+' '+n.count),['allowDisclosures 2','retry_limit 0','store.list 0']);
+  assert.deepEqual(exactNames('test("clicks the \'Show all\' button")\nclicks "Show all" once','The test "clicks \\"Show all\\" once"?'),[{name:'clicks "Show all" once',count:1,lines:'2'}],'a quote inside a quote');
+  assert.equal(exactNames(text,'Is the 5" filler there?'),null,'half a quote is never called absent');
+  assert.equal(exactNames(text,"Where is the file's limit set, and what's its value?"),null,'an apostrophe is not a quote');
+  assert.match(exactNames('hit\n'.repeat(40),'"hit"')[0].lines,/^1,2,.*,30,\.\.\.$/);
+  const {view}=await run(finds,{question:'Is "nowhereAtAll" there, and where is "attempts = 7"?'});
+  assert.deepEqual(view.exactSearch.names,[{name:'nowhereAtAll',count:0},{name:'attempts = 7',count:1,lines:'300'}]);assert.match(view.reader.note,/only exactSearch proves/);
+  const plain=(await run(finds)).view;assert.equal(plain.exactSearch,undefined);assert.match(plain.reader.note,/in quotes/);
 });
