@@ -61,11 +61,25 @@ function request(c, pathname, { method, body, timeoutMs, signal, onText }) {
     req.end(payload);
   });
 }
+// Windows has no free port for a new connection. Seen on 2026-12-24, when a test opened thousands of
+// short connections: the task was then paused as if the model were down. Nothing has been sent in
+// that case, so asking again is safe, and the ports come back by themselves after some minutes.
+const NO_PORT = new Set(['EADDRINUSE', 'EADDRNOTAVAIL']);
+export const portWait = { ms: 2000 };
+async function requestWithPort(...args) {
+  const { timeoutMs, signal } = args[2];
+  for (;;) {
+    try { return await request(...args); }
+    catch (error) { if (!NO_PORT.has(error?.code) || timeoutMs != null || signal?.aborted) throw error; }
+    await new Promise(resolve => setTimeout(resolve, portWait.ms));
+    if (signal?.aborted) throw signal.reason ?? new Error('Cancelled');
+  }
+}
 export async function unslothFetch(c, pathname, { method = 'GET', body, timeoutMs = null, signal, onText } = {}) {
   const token = await localToken(c.local);
   let response;
   try {
-    response = await request({ ...c, __headers: token ? { authorization: `Bearer ${token}` } : {} }, pathname, { method, body, timeoutMs, signal, onText });
+    response = await requestWithPort({ ...c, __headers: token ? { authorization: `Bearer ${token}` } : {} }, pathname, { method, body, timeoutMs, signal, onText });
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error?.name === 'TimeoutError') throw localError('local_timeout', `request timed out after ${Math.round(timeoutMs / 1000)}s`, error);
@@ -96,6 +110,7 @@ export async function probeHealth(c, timeoutMs = 2000) {
     return response.ok ? { ok: true } : { ok: false, reason: `health check returned ${response.status}` };
   } catch (error) {
     if (error?.name === 'TimeoutError') return { ok: false, busy: true, reason: `health check did not answer within ${timeoutMs}ms` };
+    if (NO_PORT.has(error?.cause?.code)) return { ok: false, busy: true, reason: 'this computer has no free port for the check' };
     return { ok: false, reason: error?.cause?.code || error?.message || 'unreachable' };
   }
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,7 @@ process.env.NIMBUS_DATA=path.join(dir,'data');
 process.env.NIMBUS_TEST_UNSLOTH_KEY='fixture-key';
 const {defaults}=await import('../runtime/config.js');
 const {localChat,localCatalog,localAvailability,releaseLocalSession}=await import('../runtime/local.js');
-const {ensureModel,ensureServer}=await import('../runtime/local-service.js');
+const {ensureModel,ensureServer,portWait,probeHealth}=await import('../runtime/local-service.js');
 
 // A fake Unsloth Studio API: bearer auth on /v1/*, unauthenticated /api/health.
 async function fake(state={}){
@@ -87,6 +88,17 @@ test('an unreachable server reports local_unreachable, with the start failure wh
   const status=await localAvailability(cfg(port),{fresh:true});
   assert.equal(status.available,false);assert.match(status.reason,/^Unsloth: not running/);
   assert.equal((await localCatalog(cfg(port))).code,'local_unreachable');
+});
+test('a computer without a free port waits instead of giving up, and stopping the task still works',async t=>{
+  const f=await fake({loaded:['m/one']});t.after(f.close);const c=cfg(f.port),s=f.s,before=portWait.ms;portWait.ms=5;t.after(()=>{portWait.ms=before;});
+  const real=http.request;let refused=0,limit=6;
+  t.mock.method(http,'request',(...args)=>{if(refused>=limit)return real(...args);refused++;const req=new EventEmitter();req.end=()=>queueMicrotask(()=>req.emit('error',Object.assign(new Error('connect EADDRINUSE'),{code:'EADDRINUSE'})));req.destroy=()=>{};return req;});
+  const r=await localChat(user,{c,guard:noGuard});assert.equal(refused,6);assert.equal(s.chats,1);assert.ok(r);
+  limit=Infinity;const stop=new AbortController();setTimeout(()=>stop.abort(new Error('stopped by the owner')),60);
+  await assert.rejects(localChat(user,{c,guard:noGuard,signal:stop.signal}),/stopped by the owner/);
+  // Another failure is still reported at once.
+  t.mock.method(globalThis,'fetch',async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:{code:'EADDRINUSE'}});});
+  assert.deepEqual(await probeHealth(c).then(x=>[x.ok,x.busy]),[false,true]);
 });
 test('concurrent callers share one server probe and one model load',async t=>{
   const f=await fake({loadDelay:150});t.after(f.close);
