@@ -128,7 +128,9 @@ function botViews(rows) {
 
 function state(req) {
   const bots = botViews(q('SELECT * FROM bots ORDER BY id').all().map(parseBot));
-  const rooms = q('SELECT * FROM rooms ORDER BY id').all().map((r) => ({ ...r, members: roomMembers(r.id).map((m) => m.id) }));
+  // A group chat is active only while a task runs in it, not whenever one of its members works elsewhere.
+  const activeThreads = new Set(q("SELECT DISTINCT thread FROM runs WHERE thread LIKE 'room:%' AND status IN ('routing','running','waiting_local','waiting_cloud')").all().map((r) => r.thread));
+  const rooms = q('SELECT * FROM rooms ORDER BY id').all().map((r) => ({ ...r, members: roomMembers(r.id).map((m) => m.id), working: activeThreads.has('room:' + r.id) }));
   const approvals = q("SELECT * FROM approvals WHERE status='pending' ORDER BY id").all().map((a) => ({ ...a, input: JSON.parse(a.input || '{}') }));
   const routines = q('SELECT * FROM routines ORDER BY id').all();
   const upNext = routines.filter((r) => r.enabled).map((r) => ({ ...r, next: nextRun(r.cron)?.getTime() }))

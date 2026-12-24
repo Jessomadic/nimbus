@@ -42,12 +42,12 @@ async function countTokens(c,messages,tools,signal){
 // Use the window that is really there. A fixed guess of 2.5 characters per token left almost no
 // room on a 65,536 window (real prompts are nearer 4), so the largest history that the server
 // counts as fitting is used. The guess remains only for servers that cannot count.
-async function fitWindow(c,messages,tools,budget,signal){
+async function fitWindow(c,messages,tools,budget,signal,earlier=0){
   const toolChars=tools?.length?JSON.stringify(tools).length:0;
   const room=ratio=>Math.floor(Math.min(c.context.maxHistoryChars,budget*ratio)-toolChars-1024);
   const view=ratio=>{
     if(room(ratio)<256)throw new Error('The selected loaded model does not have enough context capacity for instructions, tools and output; checkpoint retained.');
-    return inferenceView(messages,c.context,{maxChars:room(ratio),cut:0.6});
+    return inferenceView(messages,c.context,{maxChars:room(ratio),cut:0.6,earlier});
   };
   if(JSON.stringify(messages).length<=room(2.5))return view(2.5);
   let failure;
@@ -64,7 +64,7 @@ async function fitWindow(c,messages,tools,budget,signal){
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, earlier = 0 } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
@@ -105,7 +105,7 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     // between 4096 and 32768. Structured routing replies stay small.
     const reserve=jsonSchema?512:Math.max(4096,Math.min(32768,Math.floor(contextTokens/4)));
     if(contextTokens<100000)tools=compactConnectorTools(tools);
-    const inference=await fitWindow(c,messages,tools,contextTokens-reserve,signal);
+    const inference=await fitWindow(c,messages,tools,contextTokens-reserve,signal,earlier&&earlier+messages.findIndex(message=>message.role!=='system'));
     const visual=[];
     const retainedCallIds=new Set(inference.filter(message=>message.role==='tool').map(message=>message.tool_call_id));
     for(const result of retainedImages(messages.filter(message=>message.role==='tool'&&retainedCallIds.has(message.tool_call_id)))){

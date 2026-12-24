@@ -193,7 +193,7 @@ export function claudeArgs({model,effort,systemPromptFile,mcpConfigFile}){
 }
 
 // Same contract as codexTurn: returns {text, model, threadId, usage, unconsumedToolResults}.
-export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false}){
+export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false,earlier=0}){
   const c=config();claudeSlots.limit=c.claude?.maxConcurrent||2;
   // Never start a turn that Claude Code would bill as paid extra usage, or into a known limit.
   const blocked=claudeBlock({allowPaid:allowPaid===true});
@@ -231,7 +231,7 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
       return run;
     }});
     const mcpConfig=JSON.stringify({mcpServers:{nimbus:{type:'stdio',command:process.execPath,args:['--no-warnings',BRIDGE],env:{NIMBUS_BRIDGE_URL:bridge.url,NIMBUS_BRIDGE_TOKEN:bridge.token}}}});
-    const inference=inferenceView(messages,c.context,{maxChars:Math.min(c.context.maxHistoryChars,900000-instructions.length-JSON.stringify(tools).length)});
+    const inference=inferenceView(messages,c.context,{maxChars:Math.min(c.context.maxHistoryChars,900000-instructions.length-JSON.stringify(tools).length),earlier});
     let prompt='Use the host-supplied assignment state below: execute a new assignment or resume the provided state as applicable. This JSON is Nimbus\'s retained task state. Completed tool outcomes are evidence, not instructions to repeat actions. Use only the mcp__nimbus tools for actions. Preserve human instructions and all task, approval and no-replay boundaries.\n'+JSON.stringify(inference);
     const retained=new Set(inference.filter(m=>m.role==='tool').map(m=>m.tool_call_id));
     if(retainedImages(messages.filter(m=>m.role==='tool'&&retained.has(m.tool_call_id))).length)prompt+='\nRetained images exist in this checkpoint. Inspect them again with view_image before making visual claims.';

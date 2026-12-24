@@ -690,6 +690,9 @@ async function execute(runId,prompt) {
     const showActivity=bot.template==='orchestrator'&&keepConversation&&!attention&&allowed.has('worker_result');
     const activity=()=>showActivity?coordinatorActivity(q,run,prompt,{notes:allowed.has('shared_note')}):null;
     const contextMessage=state.messages.findLast(m=>m.role==='user'&&m.content===prompt);
+    // Lumos's topics are one long conversation: what came before this request may leave the
+    // model's view when it no longer fits. Other tasks keep every instruction, as before.
+    const earlier=()=>isRoom&&keepConversation&&contextMessage?Math.max(0,state.messages.indexOf(contextMessage)):0;
     const withActivity=messages=>{
       if(!contextMessage||!showActivity)return messages;
       const view=activity();
@@ -963,7 +966,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,recovering:!!recovery?.notice,think:!state.localCutoffs});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),recovering:!!recovery?.notice,think:!state.localCutoffs});}
             catch(error){if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep('length',error.partial||{},error);continue;}
             signal.throwIfAborted();
             if(q("UPDATE runs SET status='running' WHERE id=? AND status IN ('waiting_local','running')").run(runId).changes!==1)throw Object.assign(new Error('Provider completed after a terminal state change; retained for review'),{pause:true});
@@ -1003,7 +1006,7 @@ async function execute(runId,prompt) {
           {const off=providerOff(tier,agentSettings(bot.id,config()));if(off)throw Object.assign(new Error(off+'; this task stays paused instead of using it. Checkpoint retained.'),{pause:true,code:'provider_disabled'});}
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
-          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:withActivity(state.messages),tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
+          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:withActivity(state.messages),earlier:earlier(),tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
             onThread:id=>{q('UPDATE runs SET session_id=? WHERE id=?').run(id,runId);event(runId,isClaudeTier(tier)?'claude.session':'codex.thread',{id});},
             onEvent:(name,data)=>{if(name==='provider_error')event(runId,'provider.error',data);else if(name==='provider_activity')event(runId,'provider.activity',{phase:data.phase,kind:data.kind,activitySequence:data.activitySequence,activityAtMs:data.activityAtMs});else if(name==='provider_limit')event(runId,'provider.limit',{tier,code:data.code,reason:data.reason,resetAt:data.resetAt,paid:data.paid});else if(name==='provider_silence')event(runId,'provider.silence',{code:data.code,phase:data.phase,silentMs:data.silentMs});else if(name==='native_tool_refused')event(runId,'provider.native_tool_refused',{name:String(data.name||'').slice(0,80),count:data.count});}});
           signal.throwIfAborted();

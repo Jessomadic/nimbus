@@ -36,12 +36,47 @@ export function boundedInferenceMessages(messages,{maxToolChars=DEFAULT_TOOL_CHA
   return copy;
 }
 
+const EARLIER_NOTE='Nimbus host note: older finished parts of this conversation are not included here because of the size of this model\'s window. Nothing was deleted; look them up with the history or session search tools when they matter. This note is not a request.';
+// A continuing conversation grows for ever, so its oldest finished turns leave the inference
+// view first. `earlier` counts the messages before the current request. A turn is finished when
+// its last message is an ordinary reply; a request that was never answered always stays, and so
+// does everything from the current request on. The two newest finished turns go only when needed.
+export function dropFinishedTurns(messages,{earlier=0,maxChars,maxToolChars=DEFAULT_TOOL_CHARS,cut=0.25,keep=2}){
+  const first=messages.findIndex(message=>message?.role!=='system'),end=Math.min(earlier,messages.length);
+  if(first<0||end<=first)return messages;
+  const sizes=boundedInferenceMessages(messages,{maxToolChars}).map(message=>JSON.stringify(message).length+1);
+  let over=sizes.reduce((a,b)=>a+b,1)-maxChars;
+  if(over<=0)return messages;
+  const turns=[];
+  for(let i=first;i<end;i++){if(messages[i].role==='user'||!turns.length)turns.push({start:i,end:i});else turns.at(-1).end=i;}
+  const finished=turns.filter(({start,end})=>{
+    const last=messages[end];
+    return messages[start].role==='user'&&last.role==='assistant'&&!last.tool_calls?.length&&typeof last.content==='string'&&last.content.trim()&&
+      !messages.slice(start,end+1).some(message=>{if(message.role!=='tool')return false;try{return JSON.parse(message.content)?.uncertain===true;}catch{return false;}});
+  });
+  // Whole steps, as below: the start of the prompt then stays the same for several turns.
+  const chunk=Math.max(1,Math.floor(maxChars*cut));over=Math.ceil((over+EARLIER_NOTE.length+40)/chunk)*chunk;
+  const gone=new Set();let removed=0;
+  for(const turn of finished.slice(0,keep?-keep:undefined)){if(removed>=over)break;for(let i=turn.start;i<=turn.end;i++){gone.add(i);removed+=sizes[i];}}
+  if(!gone.size)return messages;
+  const at=Math.min(...gone);
+  return messages.flatMap((message,i)=>i===at?[{role:'user',content:EARLIER_NOTE}]:gone.has(i)?[]:[message]);
+}
+
 // Fit the aggregate history, not just each individual tool result. Keep every
 // user instruction, ordinary reply and unfinished/uncertain exchange verbatim.
 // Older completed exchanges can leave the inference view as intact pairs; their
 // exact arguments/results stay in the canonical checkpoint and action journal.
-export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFAULT_TOOL_CHARS,cut=0.25}={}){
+export function fitInferenceMessages(messages,{maxChars=240000,maxToolChars=DEFAULT_TOOL_CHARS,cut=0.25,earlier=0}={}){
   if(!Number.isSafeInteger(maxChars)||maxChars<256)throw new RangeError('maxChars must be an integer of at least 256');
+  if(earlier>0){
+    let failure;
+    for(const keep of [2,0]){
+      try{return fitInferenceMessages(dropFinishedTurns(messages,{earlier,maxChars,maxToolChars,cut,keep}),{maxChars,maxToolChars,cut});}
+      catch(error){if(error.code!=='inference_context_capacity')throw error;failure=error;}
+    }
+    throw failure;
+  }
   const copy=boundedInferenceMessages(messages,{maxToolChars});
   if(JSON.stringify(copy).length<=maxChars)return copy;
   const groups=[];
@@ -151,8 +186,8 @@ export function compactConnectorTools(tools){
     description:short(String(tool.function.description||'').split('\n')[0],200),parameters:walk(tool.function.parameters)}}:tool);
 }
 
-export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut}={}){
-  const options={maxChars:Math.min(maxChars,settings.maxHistoryChars),maxToolChars:settings.maxToolChars,...(cut?{cut}:{})};
+export function inferenceView(messages,settings,{maxChars=settings.maxHistoryChars,cut,earlier=0}={}){
+  const options={earlier,maxChars:Math.min(maxChars,settings.maxHistoryChars),maxToolChars:settings.maxToolChars,...(cut?{cut}:{})};
   if(settings.automaticCompression)return fitInferenceMessages(messages,options);
   const copy=boundedInferenceMessages(messages,options);
   if(JSON.stringify(copy).length>options.maxChars)throw new Error('Model context capacity exceeded. Use /compact or enable automatic compression in Nimbus settings. Full work is retained.');
