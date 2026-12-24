@@ -1,3 +1,4 @@
+import {neverRan} from './shell-habits.js';
 // Read-only tools. A model that only reads, call after call, is gathering rather than
 // concluding. Waiting for delegated results (worker_result) and planning are not counted.
 const INSPECTION = new Set(['task_history', 'team_status', 'read_file', 'tool_catalog', 'capabilities', 'question_inbox', 'code_search', 'view_image', 'tool_request_status', 'skills']);
@@ -48,7 +49,7 @@ export function madeChange(name, args, result) {
   const failing = /\bnode\s+--test\b/i.test(command) && /^(?:ℹ|#) fail [1-9]/m.test(String(result?.output ?? ''));
   // robocopy reports success with 0 to 7; 1 means that files were copied.
   const good = result?.exitCode == null || result.exitCode === 0 || /\brobocopy\b/i.test(command) && result.exitCode > 0 && result.exitCode < 8;
-  return { command, acted, succeeded: !!acted && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted && result?.pass !== false && good && !failing };
+  return { command, acted, succeeded: !!acted && !neverRan(result) && result?.status !== 'running' && !result?.error && !result?.denied && !result?.notExecuted && result?.pass !== false && good && !failing };
 }
 export function observeAssignment(state, name, args, result, limit=60) {
   if (NEUTRAL.has(name) || name === 'write_stdin') return;
