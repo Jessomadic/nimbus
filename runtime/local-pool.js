@@ -23,13 +23,18 @@ export const fastReaderOn=c=>!!target(c);
 export function withFileQuestion(tools,c){
   if(!target(c))return tools;
   return tools.map(tool=>{
+    if(tool.function.name==='shared_note'){
+      const f=tool.function,p=f.parameters;
+      return {...tool,function:{...f,description:f.description+' To read a long note, say in question what you need from it: a fast reader goes through all of it and you get the exact lines.',
+        parameters:{...p,properties:{...p.properties,question:{type:'string',minLength:3,maxLength:320,description:'Only when reading: what you need from this note, in one specific sentence.'}}}}};
+    }
     if(tool.function.name!=='read_file')return tool;
     const f=tool.function,p=f.parameters;
     return {...tool,function:{...f,
-      description:'Read a UTF-8 file with its full byte count and SHA-256. Always say in question what you need from it. A short file comes back whole. For a long file a fast reader goes through all of it and you get the exact original lines that answer the question, with their line numbers and offsets. When you know the line numbers, use startLine and endLine: you get exactly those lines. For more of the file, ask another question, or read pages with offset and limit (characters, at most 4000) and follow nextOffset with expectedSha256. Use full:true only when you need every line, for example before rewriting the file. An explicit path is required on EVERY call. Relative paths use your private workspace.',
+      description:'Read a UTF-8 file with its full byte count and SHA-256. Always say in question what you need from it. A short file comes back whole. For a long file a fast reader goes through all of it and you get the exact original lines that answer the question, with their line numbers and offsets. When you know the line numbers, use startLine and endLine: you get exactly those lines. For more of the file, ask another question, or read pages with offset and limit (characters, at most 4000) and follow nextOffset with expectedSha256. Commands that print files do not show long text; read it here. When you need every line, for example before rewriting the file, ask your question first and then call again with full:true. An explicit path is required on EVERY call. Relative paths use your private workspace.',
       parameters:{...p,properties:{path:p.properties.path,
         question:{type:'string',minLength:3,maxLength:320,description:'What you need from this file, in one specific sentence, with exact names if you know them. Example: Where is the retry limit for uploads checked?'},
-        full:{type:'boolean',description:'true returns the whole file instead of the matching passages.'},...p.properties},
+        full:{type:'boolean',description:'true returns every line of a file that you already asked a question about, if it is not too long to be shown whole.'},...p.properties},
         required:[...new Set([...(p.required||[]),'question'])]}}};
   });
 }
@@ -66,7 +71,9 @@ export function rankByWords(content,passages,question){
 }
 
 // Measured on real files: the best passage scored 0.43 or more when the answer was in the
-// file (16 questions) and 0.26 or less when it was not (6 questions).
+// file (16 questions) and 0.26 or less when it was not (6 questions). Below FOUND the passages
+// are still shown, marked as unsure: all five real questions that fell below it (0.27 to 0.32)
+// asked for several things at once, and the passages held most of what they asked for.
 // Five passages by the model and two by words showed the right lines for 240 of 250 questions;
 // three and two for 224. The extra text costs the main model about 3 s per long file.
 const BY_MODEL=5,BY_WORDS=2,FOUND=0.35;
@@ -87,8 +94,9 @@ async function score({local,request,question,file,text,signal}){
 // The small model reads the whole text; the result holds exact original lines. Returns
 // {view, stats}, or {reason, stats} when the caller must use the ordinary read. It never
 // falls back to a cloud model. No total time limit: it stops only when one passage gets no
-// answer for stallMs.
-export async function readPassages({c,getConfig,question,result,signal,request=unslothFetch,stallMs=20000}){
+// answer for stallMs. round counts how often this was asked before: each time the next best
+// passages follow. fits: every line could be shown on request.
+export async function readPassages({c,getConfig,question,result,signal,request=unslothFetch,stallMs=20000,round=0,fits=true}){
   const local=target(c),started=Date.now(),stats={passages:0,read:0,tokens:0};
   const done=out=>({...out,stats:{...stats,ms:Date.now()-started}});
   if(!local)return done({reason:'off'});
@@ -109,22 +117,31 @@ export async function readPassages({c,getConfig,question,result,signal,request=u
           if(!answer)return done({reason:'reader_unusable'});
           stats.read++;stats.tokens+=answer.tokens;scored.push({passage,yes:answer.yes});
         }
-        const best=scored.sort((a,b)=>b.yes-a.yes).slice(0,BY_MODEL);
-        if(!(best[0]?.yes>=FOUND))return done({reason:'nothing_found'});
-        const chosen=new Set([...best.map(x=>x.passage),...rankByWords(content,passages,question).slice(0,BY_WORDS)]);
-        return done({view:passageView(result,passages.filter(p=>chosen.has(p)),passages,local.model)});
+        scored.sort((a,b)=>b.yes-a.yes);
+        const words=rankByWords(content,passages,question),chosen=new Set(),earlier=new Set();
+        for(let i=0;i<=round;i++){
+          for(const p of chosen)earlier.add(p);chosen.clear();
+          for(const p of [...scored.map(x=>x.passage).filter(p=>!earlier.has(p)).slice(0,BY_MODEL),...words.filter(p=>!earlier.has(p)).slice(0,BY_WORDS)])chosen.add(p);
+        }
+        if(!chosen.size)return done({reason:'all_shown'});
+        const sure=scored[0].yes>=FOUND;stats.best=Math.round(scored[0].yes*100)/100;
+        return done({view:passageView(result,passages.filter(p=>chosen.has(p)),passages,local.model,{sure,round,fits})});
       }finally{release();}
     });
   }catch(error){signal?.throwIfAborted();return done({reason:'reader_down'});}
 }
 
 // Exact text only, in file order, with neighbouring passages joined.
-function passageView(result,chosen,passages,model){
+function passageView(result,chosen,passages,model,{sure,round,fits}){
   const {content,...rest}=result,joined=[];
   for(const p of chosen){const last=joined.at(-1);if(last?.end===p.start){last.end=p.end;last.to=p.to;}else joined.push({...p});}
   // Redaction can shift positions; then an offset would point at the wrong place in the file.
   const exact=Buffer.byteLength(content)===result.bytes;
   return {...rest,totalCharacters:content.length,totalLines:passages.at(-1).to,partial:true,
     passages:joined.map(p=>({lines:p.from+'-'+p.to,...(exact?{offset:p.start}:{}),text:content.slice(p.start,p.end)})),
-    reader:{model,verified:false,note:'Exact original lines, chosen by a fast reader that went through the whole file. The choice is unverified and can miss something: this does not prove that anything is absent. Read around a passage with offset and limit before you edit there. Use full:true for every line.'}};
+    reader:{model,verified:false,sure,note:'Exact original lines, chosen by a fast reader that went through the whole file. '+
+      (round?'You asked this before, so these are the next best passages. ':'')+
+      (sure?'':'It is not sure that these answer the question: ask for one thing at a time, with exact names. ')+
+      'The choice is unverified and can miss something: this does not prove that anything is absent. Read around a passage with startLine and endLine before you edit there. '+
+      (fits?'If you need every line, call again with full:true.':'This text is too long to be shown whole; read the parts you need with startLine and endLine.')}};
 }

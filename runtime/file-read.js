@@ -59,14 +59,17 @@ function invalidPageGuidance(args){
 }
 // Whole lines, exactly as they are in the file, so that an edit can be made from them. Models think
 // in lines ("show lines 430-480"); asked for characters they got 55 letters out of a comment.
+// Always shorter than a text that the fast reader takes over, so a range that is needed for an edit
+// comes back exact and complete, and nobody pages through a whole file this way in a few steps.
+const LINE_PAGE=8000;
 function linePage(content,metadata,first,last){
  const starts=[0];for(let i=content.indexOf('\n');i>=0;i=content.indexOf('\n',i+1))if(i+1<content.length)starts.push(i+1);
  const totalLines=starts.length;
  if(first>totalLines)return {...metadata,totalLines,error:'The file has only '+totalLines+' lines.',code:'invalid_lines'};
  const page=end=>{const from=starts[first-1],to=end<totalLines?starts[end]:content.length;return {...metadata,content:content.slice(from,to),startLine:first,endLine:end,totalLines,nextLine:end<totalLines?end+1:null,hasMore:end<totalLines,offset:from,nextOffset:to<content.length?to:null,totalCharacters:content.length};};
  let lo=first,hi=Math.min(last,totalLines);
- if(JSON.stringify(page(hi)).length>10000){while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(JSON.stringify(page(mid)).length<=10000)lo=mid;else hi=mid-1;}hi=lo;}
+ if(JSON.stringify(page(hi)).length>LINE_PAGE){while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(JSON.stringify(page(mid)).length<=LINE_PAGE)lo=mid;else hi=mid-1;}hi=lo;}
  const result=page(hi);
- if(JSON.stringify(result).length>10000)return {...metadata,totalLines,error:'Line '+first+' alone is too long for one page. Read it with offset '+result.offset+' and limit 4000.',code:'line_too_long'};
+ if(JSON.stringify(result).length>LINE_PAGE)return {...metadata,totalLines,error:'Line '+first+' alone is too long for one page. Read it with offset '+result.offset+' and limit 4000.',code:'line_too_long'};
  return result;
 }

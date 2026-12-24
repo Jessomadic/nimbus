@@ -21,7 +21,7 @@ import { broadcast } from './events.js';
 import { config,ROOT } from './runtime/config.js';
 import { workerSlots, localSlots, cloudSlots } from './runtime/slots.js';
 import {poolQueues,withFileQuestion,readPassages,fastReaderOn} from './runtime/local-pool.js';
-import {routeAction,questionKey,samePath} from './runtime/action-category.js';
+import {routeAction,questionKey,samePath,printsFiles,actionCategory,askInstead,LONG_TEXT} from './runtime/action-category.js';
 import { codexTurn } from './runtime/codex.js';
 import { claudeTurn, resolveClaudeModel } from './runtime/claude.js';
 import { isClaudeTier, providerOf, backendOf, tierOfModel, tierLabel } from './runtime/provider-catalog.js';
@@ -871,21 +871,32 @@ async function execute(runId,prompt) {
       if(name==='request_user_input'&&result?.status==='answered')questionRouter.markDelivered({questionId:result.questionId,runId,callId:`${runId}:${callId}`});
       // Keep the journal and completion receipts byte-for-byte authoritative.
       // Only the inference view is shortened to the passages the fast reader pointed at.
-      if(tier==='local'&&name==='read_file'){
+      // Every long read passes here, whichever tool it came from, so none gets past the fast reader unseen.
+      if(tier==='local'&&['read','run'].includes(actionCategory(name))&&!(name==='shared_note'&&args.content!==undefined)){
         const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(runId)?.binding||'null')?.contract;
-        const route=routeAction({name,args,result,enabled:fastReaderOn(c),exact:!!(inspection||attention||run.source==='tool-development'),asked:state.askedFiles,mustReadWhole:contract?.outputs});
+        const printed=name==='write_stdin'?!!state.printing?.includes(args.sessionId):printsFiles(args.command);
+        if(printed&&name==='exec_command'&&result?.sessionId)state.printing=[...(state.printing||[]).slice(-15),result.sessionId];
+        const text=result?.content??result?.output,characters=typeof text==='string'?text.length:0;
+        const fits=JSON.stringify(result??null).length<=c.context.maxToolChars;
+        // Printed text is held back only from a worker that can ask read_file for it.
+        const route=routeAction({name,args,result,printed,fits,enabled:fastReaderOn(c)&&(actionCategory(name)==='read'||allowed.has('read_file')),
+          exact:!!(inspection||attention||run.source==='tool-development'),asked:state.askedFiles,mustReadWhole:contract?.outputs});
         let reading={reason:route.reason,stats:{}};
         if(route.model==='fast'){
           state.askedFiles=[...(state.askedFiles||[]).slice(-39),questionKey(result,route.question)];
           showLive({phase:'searching',model:c.local.fast.model});
-          try{reading=await readPassages({c,getConfig:config,question:route.question,result,signal});}finally{showLive({phase:'working',model:body.model});}
+          try{reading=await readPassages({c,getConfig:config,question:route.question,result,signal,round:route.round,fits});}finally{showLive({phase:'working',model:body.model});}
         }
-        const paged=Object.hasOwn(result??{},'offset'),whole=paged?result.hasMore===false:!result?.error&&JSON.stringify(result??null).length<=c.context.maxToolChars;
-        if(reading.view)state.partialFiles=[...(state.partialFiles||[]).filter(f=>!samePath(f,result.path)).slice(-39),result.path];
-        else if(whole)state.partialFiles=(state.partialFiles||[]).filter(f=>!samePath(f,result.path));
-        event(runId,'local.file_read',{category:route.category,reader:reading.view?'fast':'main',reason:reading.view?route.reason:reading.reason,file:result?.path,
-          characters:result?.content?.length??0,shown:reading.view?reading.view.passages.reduce((sum,p)=>sum+p.text.length,0):result?.content?.length??0,...reading.stats});
-        if(reading.view)result=reading.view;
+        const view=route.model==='ask'?askInstead(result,{name,reason:route.reason}):reading.view;
+        if(['read_file','shared_note'].includes(name)){
+          const paged=Object.hasOwn(result??{},'offset'),whole=paged?result.hasMore===false:!result?.error&&fits;
+          if(view)state.partialFiles=[...(state.partialFiles||[]).filter(f=>!samePath(f,result.path)).slice(-39),result.path];
+          else if(whole)state.partialFiles=(state.partialFiles||[]).filter(f=>!samePath(f,result.path));
+        }
+        if(name==='read_file'||route.reason!=='category'&&(characters||JSON.stringify(result??null).length)>=LONG_TEXT)
+          event(runId,'local.file_read',{tool:name,category:route.category,reader:route.model==='ask'?'none':reading.view?'fast':'main',reason:reading.view?route.reason:reading.reason,file:result?.path,
+            characters,shown:route.model==='ask'?0:reading.view?reading.view.passages.reduce((sum,p)=>sum+p.text.length,0):characters,...(result?.code?{code:result.code}:{}),...reading.stats});
+        if(view)result=view;
       }
       const hint=resultHint(name,result)||commandHint(state,name,args,result);
       if(hint)result={...result,...hint};

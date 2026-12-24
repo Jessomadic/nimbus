@@ -1,3 +1,4 @@
+import {LONG_TEXT} from '../runtime/action-category.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {readWorkerFile} from '../runtime/file-read.js';
 import {toolResultText} from '../runtime/inference-context.js';
@@ -45,4 +46,12 @@ test('lines are read as whole lines, exactly as in the file, and pages continue 
  assert.equal(readWorkerFile(p,{startLine:699,endLine:900}).endLine,700);assert.equal(readWorkerFile(p,{startLine:5}).endLine,104);assert.equal(readWorkerFile(p,{endLine:2}).startLine,1);
  for(const args of [{startLine:0},{startLine:9,endLine:3},{startLine:701},{startLine:1,offset:0},{startLine:1.5}])assert.equal(readWorkerFile(p,args).code,'invalid_lines',JSON.stringify(args));
  assert.equal(readWorkerFile(file('long.txt','a'.repeat(30000)+'\nb'),{startLine:1,endLine:1}).code,'line_too_long');assert.equal(readWorkerFile(file('last.txt','a\nb'),{startLine:2,endLine:2}).content,'b');
+});
+test('a range of lines is exact and always shorter than what the fast reader takes over',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lines-')),file=path.join(dir,'long.txt'),text=Array.from({length:900},(_,i)=>'line '+(i+1)+' "quoted" \t text').join('\n');
+  try{
+    fs.writeFileSync(file,text);let next=1,all='';
+    while(next){const page=readWorkerFile(file,{path:file,startLine:next,endLine:900});assert.ok(page.content.length<LONG_TEXT);all+=page.content;next=page.nextLine;}
+    assert.equal(all,text);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

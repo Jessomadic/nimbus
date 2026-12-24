@@ -168,18 +168,35 @@ await test('a long local read reaches the model as exact passages and every fall
    // Seeing passages never allows rewriting the file blind; reading it all does.
    const guarded=await read([{args:{question}},{name:'write_file',args:{content:'gone'}}],find);
    assert.equal(guarded.journal[1].code,'read_whole_file_first');assert.equal(fs.readFileSync(file,'utf8'),lines.join('\n'));
+   // No way around the fast reader: not with full:true, without a question, or by printing the file.
+   const first=await read([{args:{question,full:true}}],find);
+   assert.equal(first.reads[0].reader,'fast');assert.match(first.shown,/uploadRetryLimit = 7/);assert.doesNotMatch(first.shown,/filler line number 100 /);
+   const silent=await read([{args:{}}],find);
+   assert.equal(silent.reads[0].reader,'none');assert.equal(silent.calls,0);assert.match(silent.shown,/notShown/);assert.doesNotMatch(silent.shown,/filler line number 100 /);
+   q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['read_file','write_file','run_checks','tool_catalog','exec_command']),bot);
+   const print='Get-Content "'+file+'"',printed=await read([{name:'exec_command',args:{command:print,yieldMs:10000}}],find);
+   assert.equal(printed.journal[0].exitCode,0,JSON.stringify(printed.journal[0]).slice(0,300));assert.match(printed.journal[0].output,/filler line number 100 /,'the journal keeps the output');
+   assert.deepEqual([printed.reads[0].tool,printed.reads[0].reader,printed.reads[0].reason],['exec_command','none','printed_file']);
+   assert.match(printed.shown,/notShown/);assert.doesNotMatch(printed.shown,/filler line number 100 /);
+   // Last, because these put other lines in the conversation.
+   const unsure=await read([{args:{question}}],()=>answer(false));
+   assert.equal(unsure.reads[0].reader,'fast');assert.match(unsure.shown,/not sure/);
    for(const [reason,args,reply] of [
      ['reader_down',{question},()=>{throw new Error('offline');}],
-     ['reader_unusable',{question},()=>({ok:true,json:async()=>({choices:[{message:{content:'lines 999-1200'}}]})})],
-     ['nothing_found',{question},()=>answer(false)],
-     ['full',{question,full:true},find],['no_question',{},find]
+     ['reader_unusable',{question},()=>({ok:true,json:async()=>({choices:[{message:{content:'lines 999-1200'}}]})})]
    ]){
      const got=await read([{args}],reply);
      assert.equal(got.reads[0].reader,'main',reason);assert.equal(got.reads[0].reason,reason);
      assert.match(got.shown,/filler line number 100 /,reason);
    }
+   // Every line stays reachable for a file that fits, after the fast reader has been through it.
+   fs.writeFileSync(file,lines.slice(200,430).join('\n'));
+   const whole=await read([{args:{question}},{args:{question,full:true}}],find);
+   assert.deepEqual(whole.reads.map(r=>r.reader+' '+r.reason),['fast long_text','main full']);assert.match(whole.shown,/filler line number 210 /);
+   fs.writeFileSync(file,lines.join('\n'));
    return {id:hit.id};
- }finally{saveConfig({local:{fast:{enabled:false}}});delete globalThis.fixtureFast;fs.rmSync(file,{force:true});}
+ }finally{saveConfig({local:{fast:{enabled:false}}});delete globalThis.fixtureFast;fs.rmSync(file,{force:true});
+  q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['read_file','write_file','run_checks','tool_catalog']),bot);}
 });
 await test('a failed assignment gets one bounded automatic review before an offer to resume can close the task',async()=>{
  const {saveConfig}=await import('../runtime/config.js');

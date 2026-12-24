@@ -47,7 +47,6 @@ test('each failure asks for the ordinary read and frees the queue',async()=>{
   await reason('reader_unusable',async()=>({ok:false}));
   await reason('reader_unusable',async()=>({ok:true,json:async()=>({choices:[{message:{content:'yes'}}]})}));
   await reason('reader_unusable',async()=>({ok:true,json:async()=>({choices:[{logprobs:{content:[{top_logprobs:[{token:'maybe',logprob:0}]}]}}]})}));
-  await reason('nothing_found',async()=>reply(0.2));
   let calls=0;await reason('off',async()=>{calls++;return reply(0.9);},{getConfig:()=>({local:{enabled:false}})});assert.equal(calls,0);
   let asked=0;await reason('off',async()=>{asked++;return reply(0.9);},{getConfig:()=>asked<2?c:{local:{enabled:false}}});assert.equal(asked,2);
 });
@@ -65,10 +64,10 @@ test('stopping the task stops the reading',async()=>{
   await assert.rejects(run(hang,{signal:stop.signal}),/owner stopped/);assert.equal(poolQueues().fast.active,0);
 });
 test('local workers must say what they need; others keep the original tool',()=>{
-  const tools=[{function:{name:'read_file',parameters:{properties:{path:{type:'string'},offset:{type:'integer'}},required:['path']}}},{function:{name:'shell'}}];
+  const tools=[{function:{name:'read_file',parameters:{properties:{path:{type:'string'},offset:{type:'integer'}},required:['path']}}},{function:{name:'shell'}},{function:{name:'shared_note',description:'Notes.',parameters:{properties:{key:{type:'string'}},required:['key']}}}];
   const changed=withFileQuestion(tools,c);
   assert.deepEqual(changed[0].function.parameters.required,['path','question']);assert.ok(changed[0].function.parameters.properties.full);
-  assert.equal(changed[1],tools[1]);assert.deepEqual(tools[0].function.parameters.required,['path']);
+  assert.equal(changed[1],tools[1]);assert.ok(changed[2].function.parameters.properties.question);assert.deepEqual(changed[2].function.parameters.required,['key'],'writing a note needs no question');assert.deepEqual(tools[0].function.parameters.required,['path']);
   assert.equal(withFileQuestion(tools,{local:{enabled:true}}),tools);
 });
 test('word matching prefers rare words and ignores common ones',()=>{
@@ -84,4 +83,21 @@ test('the five passages the small model is surest of reach the main model',async
   const {view}=await run(async(_target,_route,{body})=>{const n=/candidate (\d)/.exec(body.messages[1].content);return reply(n?0.9-Number(n[1])/20:0.05);},
     {question:'zzz',result:{path:'C:/src/many.js',content:text,bytes:Buffer.byteLength(text),sha256:'c'.repeat(64)}});
   assert.deepEqual([...view.passages.map(p=>p.text).join('').matchAll(/candidate (\d)/g)].map(m=>m[1]),['0','1','2','3','4']);
+});
+const many=Array.from({length:1600},(_,i)=>i%100===50?'candidate '+(i-50)/100+';':'some other line '+i).join('\n');
+const byNumber=async(_target,_route,{body})=>{const n=/candidate (\d+)/.exec(body.messages[1].content);return reply(n?0.9-Number(n[1])/20:0.05);};
+const ask=(text,extra)=>run(byNumber,{question:'zzz',result:{path:'C:/src/many.js',content:text,bytes:Buffer.byteLength(text),sha256:'c'.repeat(64)},...extra});
+const found=view=>[...view.passages.map(p=>p.text).join('').matchAll(/candidate (\d+)/g)].map(m=>Number(m[1]));
+test('asking again gives the next best passages, and says when none are left',async()=>{
+  assert.deepEqual(found((await ask(many)).view),[0,1,2,3,4]);
+  const second=(await ask(many,{round:1})).view;assert.deepEqual(found(second),[5,6,7,8,9]);assert.match(second.reader.note,/next best/);
+  assert.equal((await ask(many,{round:50})).reason,'all_shown');
+});
+test('an unsure reader still shows its best passages and says that it is unsure',async()=>{
+  const {view,stats}=await run(async(_target,_route,{body})=>reply(body.messages[1].content.includes('attempts = 7')?0.3:0.1));
+  assert.match(view.passages.map(p=>p.text).join(''),/attempts = 7/);assert.equal(view.reader.sure,false);assert.match(view.reader.note,/not sure/);assert.equal(stats.best,0.3);
+  assert.equal((await run(finds)).view.reader.sure,true);
+});
+test('a text that is too long is not offered whole',async()=>{
+  assert.doesNotMatch((await run(finds,{fits:false})).view.reader.note,/full:true/);assert.match((await run(finds)).view.reader.note,/full:true/);
 });
