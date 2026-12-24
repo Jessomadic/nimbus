@@ -3,10 +3,10 @@
 // of its own notes back and is asked for a smaller step, without another round of long thinking.
 // Only several such answers in a row pause the task.
 export const MAX_CUTOFFS=4;
-// Pure thinking ends here and the model acts on it. 99 of 100 answers stay under 6,500 tokens. Task 3176
-// planned four repairs in one thought, hit the length limit after 11.7 minutes, and only the end of the
-// plan was kept.
-export const THINKING_TOKENS=8000;
+// Pure thinking ends here and the model acts on it. Of 152 thoughts 95% stay under 2,100 tokens; the six over
+// 4,000 went over the same plan again or ended in a plain read_file. Task 3176 had its fix in code after 1,400 of
+// 7,800 tokens. A lower thinking effort does not help: "low" thought 10,700 tokens about the same step.
+export const THINKING_TOKENS=4000;
 // After a cut the model acts on the plan it has. Thinking stays on but short: Qwen4's template writes
 // the thinking effort into the first line of the prompt, so switching it off made the server read
 // everything again (task 3176: 33,700 tokens, over three minutes). Off is only the last resort.
