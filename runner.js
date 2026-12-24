@@ -911,7 +911,7 @@ async function execute(runId,prompt) {
       pendingToolFeedback=toolBudgetFeedback(state,workerBudget);
       try{
         const reports=[
-          assignment ? observeAssignment(state,name,args,result,inspectionLimitFor(bot.template,c.workers.inspectionLimit)) || {} : {},
+          assignment ? observeAssignment(state,name,args,result,inspectionLimitFor(bot.template,c.workers.inspectionLimit,state,name,args)) || {} : {},
           observeInspection(state,name,args),observeRepeatedChange(state,name,args,result),
           observeSameResult(state,name,args,result),observeSameOutcome(state,name,args,result),
           observeTestProgress(state,name,args,result)
@@ -1197,7 +1197,7 @@ function runProgress(id){
   const run=q('SELECT r.started_at,r.checkpoint,b.template FROM runs r LEFT JOIN bots b ON b.id=r.bot_id WHERE r.id=?').get(Number(id));let state={},outputs=[],outputRoot=null;
   try{state=JSON.parse(run?.checkpoint||'{}');}catch{}
   try{const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(Number(id))?.binding||'null')?.contract;outputs=contract?.outputs||[];outputRoot=contract?.outputRoot||null;}catch{}
-  return progressReport(q('SELECT name,args,state FROM tool_calls WHERE run_id=? ORDER BY rowid').all(Number(id)),{state,limit:inspectionLimitFor(run?.template,config().workers.inspectionLimit),startedAt:run?.started_at,outputs,outputRoot});
+  return progressReport(q('SELECT name,args,state FROM tool_calls WHERE run_id=? ORDER BY rowid').all(Number(id)),{state,limit:inspectionLimitFor(run?.template,config().workers.inspectionLimit,state),startedAt:run?.started_at,outputs,outputRoot});
 }
 // Files that a delegated task changed after its coordinator last saw its state.
 function changesSinceLook(id,seenAt=0){
@@ -1206,7 +1206,7 @@ function changesSinceLook(id,seenAt=0){
   const changed=changedFiles(root,Math.max(started,seenAt));return changed.count?changed.files:null;
 }
 function requestReview(run,state,c){
-  const review=reviewDue(state,inspectionLimitFor(q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template,c.workers.inspectionLimit));if(!review||!run.parent_run)return;
+  const review=reviewDue(state,inspectionLimitFor(q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template,c.workers.inspectionLimit,state));if(!review||!run.parent_run)return;
   const parent=q('SELECT id,backend,status FROM runs WHERE id=?').get(run.parent_run);
   if(!parent||!controllers.has(parent.id))return;
   pendingReviews.set(parent.id,{childId:run.id,...review});

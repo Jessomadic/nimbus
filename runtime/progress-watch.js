@@ -7,10 +7,19 @@ import path from 'node:path';
 export const REVIEW_AFTER_MS=12*60000,REVIEW_MIN_CALLS=6,MAX_REVIEWS=3,MAX_FRESH_STARTS=2;
 
 // Reading is the work of these roles: a review of seven requirements with a line of evidence for
-// each needs more than the 24 reads after which a builder without a result is stopped. Repeats
-// of the same action are stopped elsewhere, for every role.
+// each needs more than the 24 reads after which a builder without a result is stopped. Each
+// further file, search or command that they look at gives them two more reads, up to three times
+// the limit; going over one file again and again gives nothing.
 const READING_ROLES=new Set(['reviewer','security-reviewer','qa-engineer','researcher','architect']);
-export const inspectionLimitFor=(template,limit)=>READING_ROLES.has(template)?limit*3:limit;
+export function inspectionLimitFor(template,limit=60,state={},name,args){
+  if(!READING_ROLES.has(template))return limit;
+  if(!state.assignmentInspections)delete state.readTargets;
+  if(name){
+    const target=(name+' '+String(args?.path||args?.key||'')+' '+String(args?.query||args?.command||'')).toLowerCase().replaceAll('\\','/').slice(0,300);
+    if(!state.readTargets?.includes(target))state.readTargets=[...(state.readTargets||[]),target].slice(-limit*3);
+  }
+  return Math.min(limit*3,limit+2*Math.max(0,(state.readTargets?.length||0)-1));
+}
 
 // Call after observeAssignment: it clears assignmentInspections when a change or a check succeeded.
 export function reviewDue(state,limit=60,now=Date.now()){

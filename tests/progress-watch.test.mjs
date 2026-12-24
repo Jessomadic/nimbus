@@ -38,9 +38,11 @@ test('the report names what the worker did and which required files are missing'
   const r=progressReport(calls,{state:{assignmentInspections:'1111',review:{since:0}},limit:24,startedAt:0,outputs:[made,path.join(dir,'result.json')],now:600000});
   assert.equal(r.readsSinceLastResult,4);assert.equal(r.minutesSinceLastResult,10);assert.deepEqual(r.requiredOutputs.map(o=>o.exists),[true,false]);assert.deepEqual(r.mostUsedPaths,[{path:'F:/work/a.js',times:14}]);assert.equal(r.recentActions.length,10);assert.match(r.recentActions.at(-1),/\(failed\)$/);
 });
-test('a reviewer may read three times as much as a builder before it is looked at or stopped',()=>{
-  const run=template=>{const limit=inspectionLimitFor(template,24),state={};let asked=null,stopped=null;for(let i=1;i<=200&&!stopped;i++){try{observeAssignment(state,'read_file',{path:'f'+i},{content:'y'},limit);}catch(error){assert.equal(error.code,'assignment_stalled');stopped=i;}if(reviewDue(state,limit,i))asked??=i;}return{asked,stopped};};
-  assert.deepEqual(run('builder'),{asked:8,stopped:24});for(const role of ['security-reviewer','reviewer','qa-engineer'])assert.deepEqual(run(role),{asked:24,stopped:72},role);assert.equal(inspectionLimitFor(undefined,24),24);
+test('a reviewer gets room for each further thing it reads, not for reading one thing again',()=>{
+  const run=(template,path)=>{const state={};let asked=null;for(let i=1;i<=200;i++){const args={path:path(i),offset:i,limit:3},limit=inspectionLimitFor(template,24,state,'read_file',args);try{observeAssignment(state,'read_file',args,{content:'y'},limit);}catch(error){assert.equal(error.code,'assignment_stalled');return{asked,stopped:i};}if(reviewDue(state,limit,i))asked??=i;}};
+  assert.deepEqual(run('builder',i=>'f'+i),{asked:8,stopped:24});for(const role of ['security-reviewer','reviewer','qa-engineer']){assert.deepEqual(run(role,i=>'f'+i),{asked:22,stopped:72},role);assert.deepEqual(run(role,()=>'same'),{asked:8,stopped:24},role);}
+  const some=run('security-reviewer',i=>'f'+(i%8));assert.ok(some.stopped>30&&some.stopped<45,JSON.stringify(some));
+  const state={assignmentInspections:'11',readTargets:['a','b','c']};assert.equal(inspectionLimitFor('reviewer',24,state),28);delete state.assignmentInspections;assert.equal(inspectionLimitFor('reviewer',24,state),24,'a result starts over');assert.equal(inspectionLimitFor(undefined,24),24);assert.equal(inspectionLimitFor('reviewer',undefined),60,'nothing set');
 });
 test('a copied file is not taken for a result; only what the task changed counts',t=>{
   const root=temp(t,'nimbus-copied-'),started=Math.floor(Date.now()/1000)-600,old=started-86400,at=(name,time)=>{const file=path.join(root,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'x');fs.utimesSync(file,time,time);return file;};
