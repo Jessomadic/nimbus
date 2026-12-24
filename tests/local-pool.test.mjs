@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {splitPassages,rankByWords,readPassages,exactNames,withFileQuestion,poolQueues} from '../runtime/local-pool.js';
 import {defaults,validateConfig} from '../runtime/config.js';
+import {redact} from '../redact.js';
 
 const c=structuredClone(defaults);c.local.fast={enabled:true,model:'code',port:18890};
 const getConfig=()=>c,question='Where is the upload retry limit?';
@@ -113,4 +114,12 @@ test('names in the question are searched in the whole file, so absence is proven
   const {view}=await run(finds,{question:'Is "nowhereAtAll" there, and where is "attempts = 7"?'});
   assert.deepEqual(view.exactSearch.names,[{name:'nowhereAtAll',count:0},{name:'attempts = 7',count:1,lines:'300'}]);assert.match(view.reader.note,/only exactSearch proves/);
   const plain=(await run(finds)).view;assert.equal(plain.exactSearch,undefined);assert.match(plain.reader.note,/in quotes/);
+});
+test('a name that redaction may have hidden is never reported as nowhere in the file',async()=>{
+  const raw=content.replace('some other line 40\r\n','const token = readOwnerToken(file);\r\n'),shown=redact(raw);
+  assert.ok(!shown.includes('readOwnerToken')&&shown.includes('[REDACTED]'),'redaction hides ordinary code');
+  const ask={question:'Is "readOwnerToken" called?'},{view}=await run(finds,{...ask,result:{...result,content:shown,bytes:Buffer.byteLength(raw)}});
+  assert.equal(view.exactSearch.names[0].count,0);assert.match(view.exactSearch.note,/on 1 line \(41\).*only that the name is not in the visible text/);
+  assert.doesNotMatch(view.exactSearch.note+view.reader.note,/nowhere in the file|only exactSearch proves/);
+  assert.match((await run(finds,ask)).view.exactSearch.note,/nowhere in the file/,'nothing hidden');
 });

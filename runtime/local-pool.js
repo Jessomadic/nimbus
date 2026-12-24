@@ -153,17 +153,21 @@ export function exactNames(content,question){
 
 // Exact text only, in file order, with neighbouring passages joined.
 function passageView(result,chosen,passages,model,{sure,round,fits,names}){
+  // Hidden text can swallow ordinary code too, such as token = readToken(...). See redact.js.
+  const hidden=names?result.content.split('\n').flatMap((line,i)=>line.includes('[REDACTED]')?[i+1]:[]):[];
   const {content,...rest}=result,joined=[];
   for(const p of chosen){const last=joined.at(-1);if(last?.end===p.start){last.end=p.end;last.to=p.to;}else joined.push({...p});}
   // Redaction can shift positions; then an offset would point at the wrong place in the file.
   const exact=Buffer.byteLength(content)===result.bytes;
   return {...rest,totalCharacters:content.length,totalLines:passages.at(-1).to,partial:true,
     passages:joined.map(p=>({lines:p.from+'-'+p.to,...(exact?{offset:p.start}:{}),text:content.slice(p.start,p.end)})),
-    ...(names?{exactSearch:{note:'Nimbus itself searched every line of this file for the names in your question, ignoring upper and lower case. This list is complete: count 0 means that the name is nowhere in the file.',names}}:{}),
+    ...(names?{exactSearch:{note:'Nimbus itself searched every line of this file for the names in your question, ignoring upper and lower case. '+
+      (hidden.length?'Text that looked like a secret was hidden before the search, on '+hidden.length+' line'+(hidden.length>1?'s':'')+' ('+hidden.slice(0,20).join(',')+(hidden.length>20?',...':'')+'). A name in there is not counted, so count 0 means only that the name is not in the visible text.':
+        'This list is complete: count 0 means that the name is nowhere in the file.'),names}}:{}),
     reader:{model,verified:false,sure,note:'Exact original lines, chosen by a fast reader that went through the whole file. '+
       (round?'You asked this before, so these are the next best passages. ':'')+
       (sure?'':'It is not sure that these answer the question: ask for one thing at a time, with exact names. ')+
-      'The choice of passages is unverified and can miss something: '+(names?'only exactSearch proves that a name is absent. ':'it does not prove that anything is absent; for that, ask with the exact name in quotes. ')+
+      'The choice of passages is unverified and can miss something: '+(names?(hidden.length?'it does not prove that anything is absent, and exactSearch does so only for the visible text. ':'only exactSearch proves that a name is absent. '):'it does not prove that anything is absent; for that, ask with the exact name in quotes. ')+
       'Read around a passage with startLine and endLine before you edit there. '+
       (fits?'If you need every line, call again with full:true.':'This text is too long to be shown whole; read the parts you need with startLine and endLine.')}};
 }
