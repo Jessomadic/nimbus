@@ -68,7 +68,7 @@ test('local workers must say what they need; others keep the original tool',()=>
   const tools=[{function:{name:'read_file',parameters:{properties:{path:{type:'string'},offset:{type:'integer'}},required:['path']}}},{function:{name:'shell'}},{function:{name:'shared_note',description:'Notes.',parameters:{properties:{key:{type:'string'}},required:['key']}}}];
   const changed=withFileQuestion(tools,c);
   assert.deepEqual(changed[0].function.parameters.required,['path','question']);assert.ok(changed[0].function.parameters.properties.full);
-  assert.equal(changed[1],tools[1]);assert.ok(changed[2].function.parameters.properties.question);assert.deepEqual(changed[2].function.parameters.required,['key'],'writing a note needs no question');assert.deepEqual(tools[0].function.parameters.required,['path']);
+  assert.equal(changed[1],tools[1]);assert.ok(changed[2].function.parameters.properties.question&&changed[2].function.parameters.properties.full);assert.deepEqual(changed[2].function.parameters.required,['key'],'writing a note needs no question');assert.deepEqual(tools[0].function.parameters.required,['path']);
   assert.equal(withFileQuestion(tools,{local:{enabled:true}}),tools);
 });
 test('word matching prefers rare words and ignores common ones',()=>{

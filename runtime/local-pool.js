@@ -25,8 +25,8 @@ export function withFileQuestion(tools,c){
   return tools.map(tool=>{
     if(tool.function.name==='shared_note'){
       const f=tool.function,p=f.parameters;
-      return {...tool,function:{...f,description:f.description+' To read a long note, say in question what you need from it: a fast reader goes through all of it and you get the exact lines.',
-        parameters:{...p,properties:{...p.properties,question:{type:'string',minLength:3,maxLength:320,description:'Only when reading: what you need from this note, in one specific sentence.'}}}}};
+      return {...tool,function:{...f,description:f.description+' To read a long note, say in question what you need from it: a fast reader goes through all of it and you get the exact lines. For line numbers that you know use startLine and endLine. When you need the whole note, ask your question first and then call again with full:true.',
+        parameters:{...p,properties:{...p.properties,full:{type:'boolean',description:'Only when reading: true returns every line of a note that you already asked a question about, if it is not too long to be shown whole.'},question:{type:'string',minLength:3,maxLength:320,description:'Only when reading: what you need from this note, in one specific sentence.'}}}}};
     }
     if(tool.function.name!=='read_file')return tool;
     const f=tool.function,p=f.parameters;

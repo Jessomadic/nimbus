@@ -40,7 +40,9 @@ test('asking for the whole file does not skip the fast model',()=>{
   assert.deepEqual(route({asked:again,fits:false}),{model:'fast',category:'read',reason:'long_text',question,round:2},'a repeated question gives the next passages');
 });
 test('a long note goes to the fast model too',()=>{
-  assert.equal(route({name:'shared_note',args:{key:'a.md',question}}).model,'fast');
+  const note=(args,extra)=>route({name:'shared_note',args:{key:'a.md',question,...args},...extra});
+  assert.equal(note().model,'fast');assert.equal(note({startLine:133,endLine:159}).reason,'page');
+  assert.equal(note({full:true}).model,'fast');assert.equal(note({full:true},{asked:[questionKey(result,'Something else?')]}).reason,'full');
 });
 test('without a question the main model gets the way to ask, not the text',()=>{
   for(const args of [{},{question:'  '},{question:7}])assert.deepEqual(route({args}),{model:'ask',category:'read',reason:'no_question'});

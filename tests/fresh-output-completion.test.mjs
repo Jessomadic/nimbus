@@ -178,6 +178,16 @@ await test('a long local read reaches the model as exact passages and every fall
    assert.equal(printed.journal[0].exitCode,0,JSON.stringify(printed.journal[0]).slice(0,300));assert.match(printed.journal[0].output,/filler line number 100 /,'the journal keeps the output');
    assert.deepEqual([printed.reads[0].tool,printed.reads[0].reader,printed.reads[0].reason],['exec_command','none','printed_file']);
    assert.match(printed.shown,/notShown/);assert.doesNotMatch(printed.shown,/filler line number 100 /);
+   // A note: passages first, then exact lines and the whole note; until then it cannot be replaced.
+   const {DATA_DIR}=await import('../runtime/data-dir.js'),note=path.join(DATA_DIR,'shared','fixture-spec.md'),spec=lines.slice(200,430).join('\n');
+   fs.mkdirSync(path.dirname(note),{recursive:true});fs.writeFileSync(note,spec);
+   q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['shared_note']),bot);
+   const ask=args=>({name:'shared_note',args:{path:undefined,key:'fixture-spec.md',...args}});
+   const noted=await read([ask({question}),ask({content:'gone'}),ask({question,startLine:20,endLine:21}),ask({question,full:true}),ask({content:'new text'})],find);
+   assert.deepEqual(noted.reads.map(r=>r.tool+' '+r.reader+' '+r.reason),['shared_note fast long_text','shared_note main full']);
+   assert.equal(noted.journal[1].code,'read_whole_file_first');assert.equal(noted.journal[2].content,lines.slice(219,221).join('\n')+'\n');
+   assert.equal(noted.journal[3].content,spec);assert.equal(noted.journal[4].saved,true);assert.equal(fs.readFileSync(note,'utf8'),'new text');
+   q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['read_file','write_file','run_checks','tool_catalog','exec_command']),bot);
    // Last, because these put other lines in the conversation.
    const unsure=await read([{args:{question}}],()=>answer(false));
    assert.equal(unsure.reads[0].reader,'fast');assert.match(unsure.shown,/not sure/);

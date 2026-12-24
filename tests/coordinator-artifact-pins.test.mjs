@@ -31,6 +31,14 @@ test('shared read hashes the complete bytes and distinguishes missing from empty
  assert.equal(read.content.length,100000);assert.equal(read.truncated,true);assert.equal(read.exists,true);
  assert.equal(read.sha256,written.sha256);assert.equal(read.sha256,sha(fs.readFileSync(read.path)));assert.equal(read.bytes,Buffer.byteLength(content));
  assert.notEqual(read.sha256,sha(Buffer.from(read.content)));
+ // A coordinator has no read_file, so a note gives exact lines itself; and a range never saves anything.
+ await executeTool(owner,'shared_note',{key:'fixture/lines.txt',content:'one\ntwo\nthree\nfour'});
+ const range=await executeTool(owner,'shared_note',{key:'fixture/lines.txt',startLine:2,endLine:3,question:'Which lines?'});
+ assert.equal(range.content,'two\nthree\n');assert.deepEqual([range.key,range.startLine,range.endLine,range.totalLines,range.hasMore],['fixture/lines.txt',2,3,4,true]);
+ assert.equal((await executeTool(owner,'shared_note',{key:'fixture/lines.txt',startLine:9})).code,'invalid_lines');
+ assert.equal((await executeTool(owner,'shared_note',{key:'fixture/lines.txt',startLine:2,endLine:2,content:'new'})).notExecuted,true);
+ assert.equal((await executeTool(owner,'shared_note',{key:'fixture/lines.txt'})).content,'one\ntwo\nthree\nfour');
+ assert.equal((await executeTool(owner,'shared_note',{key:'fixture/absent.txt',startLine:1})).exists,false);
  const missing=await executeTool(owner,'shared_note',{key:'fixture/absent.txt'});assert.equal(missing.exists,false);assert.equal(missing.sha256,null);assert.equal(missing.content,'');
  await executeTool(owner,'shared_note',{key:'fixture/empty.txt',content:''});
  const empty=await executeTool(owner,'shared_note',{key:'fixture/empty.txt'});assert.equal(empty.exists,true);assert.equal(empty.bytes,0);assert.equal(empty.sha256,sha(Buffer.alloc(0)));assert.equal(empty.truncated,false);

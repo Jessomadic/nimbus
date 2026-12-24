@@ -80,7 +80,7 @@ export const coreTools = [
   spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. For known line numbers use startLine and endLine instead. Relative paths use your private workspace.', { path: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1}, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
   spec('write_file', 'Write a UTF-8 file, creating parent folders. Relative paths use your private workspace. Returns its absolute path, byte count and SHA-256.', { path: text, content: text }, ['path', 'content']),
   spec('list_files', 'List a directory with names, types and file sizes.', { path: text }),
-  spec('shared_note', 'Read or update shared project knowledge. Keys are relative to the shared knowledge folder. Omit content to read. Returns the absolute path and full-file SHA-256; read previews may be truncated.', { key: text, content: text }, ['key']),
+  spec('shared_note', 'Read or update shared project knowledge. Keys are relative to the shared knowledge folder. Omit content to read. Returns the absolute path and full-file SHA-256; read previews may be truncated. For exact lines of a note use startLine and endLine.', { key: text, content: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1} }, ['key']),
   spec('browser', 'Control your own browser group and its tabs without using the desktop mouse. Start with open or tabs; use the returned tabId. Locate controls by role/name, exact text or selector. snapshot returns accessible page content. scroll uses up/down and optional pixels (1..2000). images enumerates bounded HTTP(S) image metadata with URL queries omitted. console reads bounded redacted messages; clear resets them. A dialog_pending result is unfinished: inspect pending_dialogs then use dialog with dialogAction and exact dialogId; never replay the initiating action. No arbitrary evaluation, CDP, personal-browser attachment or vault access.',
     { action: { type: 'string', enum: ['open','tabs','navigate','snapshot','click','fill','press','select','back','screenshot','close','scroll','images','console','dialog'] },
       tabId: text, url: text, role: text, name: text, text, selector: text, value: text, key: text, direction: {type:'string',enum:['up','down']}, pixels: {type:'integer',minimum:1,maximum:2000}, clear: {type:'boolean'}, dialogAction: {type:'string',enum:['accept','dismiss']}, dialogId: text, promptText: {type:'string',maxLength:4096} }, ['action']),
@@ -236,12 +236,15 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
     return { path: dir, files: fs.readdirSync(dir, { withFileTypes: true }).slice(0, 500).map(f => ({ name: f.name, directory: f.isDirectory(), ...(f.isFile() ? { size: fs.statSync(path.join(dir, f.name)).size } : {}) })) };
   }
   if (name === 'shared_note') {
-    const file = sharedPath(args.key);
+    const file = sharedPath(args.key), lines=['startLine','endLine'].filter(name=>args[name]!==undefined);
     if (args.content !== undefined) {
+      // Saving replaces the whole note, so a range must never look like a partial edit.
+      if(lines.length)return {key:args.key,path:file,error:'startLine and endLine only read. content replaces the whole note; nothing was saved.',code:'invalid_lines',notExecuted:true};
       const bytes=Buffer.from(String(args.content),'utf8');fs.mkdirSync(path.dirname(file), { recursive: true });fs.writeFileSync(file,bytes);
       return { key: args.key, path:file, saved: true, bytes:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex') };
     }
     if(!fs.existsSync(file))return {key:args.key,path:file,content:'',exists:false,bytes:0,sha256:null,truncated:false};
+    if(lines.length)return {key:args.key,...readWorkerFile(file,Object.fromEntries(lines.map(name=>[name,args[name]])))};
     const bytes=fs.readFileSync(file),content=bytes.toString('utf8');
     return { key: args.key, path:file, content:content.slice(0,100000), exists:true, bytes:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'),truncated:content.length>100000 };
   }

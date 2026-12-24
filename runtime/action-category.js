@@ -88,6 +88,6 @@ export function askInstead(result,{name,reason}){
   return {...rest,notShown:{characters,reason:reason==='printed_file'?
     'This command only printed files, and that is '+characters+' characters. It ran; nothing went wrong and nothing has to be repeated.':
     'This text has '+characters+' characters and you did not say what you need from it.',
-    next:name==='shared_note'?'Call shared_note again with the same key and a question: a fast reader goes through all of it and you get the exact lines.':
+    next:name==='shared_note'?'Call shared_note again with the same key and a question: a fast reader goes through all of it and you get the exact lines. For lines that you know, use startLine and endLine.':
     'Call read_file with the path and a question: a fast reader goes through the whole file and you get the exact lines with their numbers. For lines that you know, for example before an edit, use read_file with startLine and endLine. Anything else that this command showed: run that part again without printing the file.'}};
 }
