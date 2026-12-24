@@ -1,4 +1,4 @@
-import {partialAnswer} from './local-cutoff.js';
+import {partialAnswer,THINKING_TOKENS} from './local-cutoff.js';
 import {createAnswerStream} from './local-stream.js';
 import { config } from './config.js';
 import {serverPool,canWakePool,catalogWhenReady} from './server-pool.js';
@@ -146,7 +146,13 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     const answer = onProgress ? createAnswerStream({ onProgress: value => onProgress({ model: selected, ...value }) }) : null;
     onProgress?.({ phase: 'reading', model: selected });
     if (answer) Object.assign(body, { stream: true, stream_options: { include_usage: true }, return_progress: true });
-    const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal, ...(answer ? { onText: text => answer.push(text) } : {}) });
+    const enough = new AbortController();
+    const listen = text => { answer.push(text); if (think && !jsonSchema && answer.thought().tokens > THINKING_TOKENS) enough.abort(); };
+    const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal: signal ? AbortSignal.any([signal, enough.signal]) : enough.signal, ...(answer ? { onText: listen } : {}) }).catch(error => {
+      if (!enough.signal.aborted || signal?.aborted) throw error;
+      const { tokens, message, prompt } = answer.thought();
+      throw Object.assign(localError('local_truncated', 'the local model only planned for a long time; its thinking is kept'), { kind: 'thinking', partial: partialAnswer(message), usage: { prompt_tokens: prompt || 0, completion_tokens: tokens } });
+    });
     if (!response.ok) throw localError('local_http', `request failed (${response.status}): ${(await response.text()).slice(0, 600)}`);
     let data, speed;
     if (response.streamed) {

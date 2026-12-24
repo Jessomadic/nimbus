@@ -214,7 +214,7 @@ export function foldConnectorTools(tools,messages=[]){
 // prompt it works out the same plan again (task 3172: 5,000 tokens of planning, then only a
 // search, twice). Qwen's chat template takes it back as reasoning_content. The newest thinking
 // stays almost complete; of older thinking the end is enough, because the conclusion is there.
-const NEWEST_THINKING=24000,OLDER_THINKING=4000;
+const NEWEST_THINKING=40000,OLDER_THINKING=4000;
 export function withoutThinking(messages){
   return messages.map(message=>{if(message?.reasoning_content===undefined)return message;const {reasoning_content:_,...rest}=message;return rest;});
 }

@@ -100,6 +100,18 @@ test('a computer without a free port waits instead of giving up, and stopping th
   t.mock.method(globalThis,'fetch',async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:{code:'EADDRINUSE'}});});
   assert.deepEqual(await probeHealth(c).then(x=>[x.ok,x.busy]),[false,true]);
 });
+test('pure thinking is ended after a while and handed back whole; an answer that acts is not',async t=>{
+  const piece=delta=>'data: '+JSON.stringify({model:'m/one',choices:[{delta}]})+'\n\n',many=(n,delta)=>Array.from({length:n},(_,i)=>piece(delta(i))).join('');
+  const f=await fake({loaded:['m/one'],ctx:65536,stream:[[0,many(8100,i=>({reasoning_content:'t'+i+' '}))],[60000,piece({content:'too late'})]]});t.after(f.close);const c=cfg(f.port);
+  const started=Date.now(),error=await localChat(user,{c,guard:noGuard,onProgress(){}}).then(()=>null,e=>e);
+  assert.equal(error.code,'local_truncated');assert.equal(error.kind,'thinking');assert.match(error.partial.thinking,/^t0 t1 /);assert.match(error.partial.thinking,/ t8000$|t80\d\d$/);assert.ok(error.usage.completion_tokens>8000);assert.ok(Date.now()-started<20000,'it did not wait for the end');
+  // The same length with a tool call or a text in it is work, not a thought without end.
+  f.s.stream=[[0,many(3000,()=>({reasoning_content:'t '}))+many(8100,()=>({content:'w '}))+'data: '+JSON.stringify({choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:3,completion_tokens:11100}})+'\n\n'+'data: [DONE]\n\n']];
+  assert.equal((await localChat(user,{c,guard:noGuard,onProgress(){}})).message.content.length,16200);
+  // The owner stopping the task stays a stop.
+  f.s.stream=[[0,many(100,()=>({reasoning_content:'t '}))],[60000,'']];const stop=new AbortController();setTimeout(()=>stop.abort(new Error('stopped by the owner')),200);
+  await assert.rejects(localChat(user,{c,guard:noGuard,onProgress(){},signal:stop.signal}),e=>e.kind!=='thinking');
+});
 test('concurrent callers share one server probe and one model load',async t=>{
   const f=await fake({loadDelay:150});t.after(f.close);
   const c=cfg(f.port);
