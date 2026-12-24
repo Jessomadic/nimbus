@@ -27,7 +27,9 @@ export function reviewDue(state,limit=60,now=Date.now()){
   if(!state.assignmentInspections){state.review={since:now,calls:0,asked:previous?.asked||0};return null;}
   const review=state.review??={since:now,calls:0,asked:0};review.calls++;
   const inspections=state.assignmentInspections.split('1').length-1,quietMs=now-review.since;
-  const reading=inspections>=Math.ceil(limit/3),long=quietMs>=REVIEW_AFTER_MS&&review.calls>=REVIEW_MIN_CALLS;
+  // Half of the reads, not a third: on one local model each look costs the worker about two minutes, because
+  // its conversation has to be read again afterwards, and three of the five earliest looks led to nothing.
+  const reading=inspections>=Math.ceil(limit/2),long=quietMs>=REVIEW_AFTER_MS&&review.calls>=REVIEW_MIN_CALLS;
   if(review.open||review.asked>=MAX_REVIEWS||!reading&&!long)return null;
   review.open=true;review.asked++;
   return{reason:reading?'only_reading':'no_result_for_long',inspections,limit,minutesWithoutResult:Math.round(quietMs/60000)};

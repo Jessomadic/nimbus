@@ -26,10 +26,10 @@ test('a turn can be handed to the coordinator before it asks for it',async()=>{
   const order=[],slots=new Slots(1,{sticky:{graceMs:300,maxStreak:50}}),step=(key,tag)=>slots.use(null,async()=>{order.push(tag);},key);
   await step('W','W1');slots.yieldTo('C',500);const w2=step('W','W2');await sleep(20);await step('C','C1');slots.finish('C');await w2;assert.deepEqual(order,['W1','C1','W2']);
 });
-test('the look comes at a third of the reads or after 12 quiet minutes, once per silence, and a success starts over',()=>{
+test('the look comes at half of the reads or after 12 quiet minutes, once per silence, and a success starts over',()=>{
   const read=(state,now)=>{observeAssignment(state,'read_file',{path:'x'},{content:'y'},24);return reviewDue(state,24,now);};
-  let state={},now=0;const seen=[];for(let i=1;i<=12;i++)if(read(state,now+=1000))seen.push(i);assert.deepEqual(seen,[8]);
-  reviewAnswered(state,now);assert.equal(state.assignmentInspections,undefined,'a corrected worker gets a fair try');seen.length=0;for(let i=1;i<=9;i++)if(read(state,now+=1000))seen.push(i);assert.deepEqual(seen,[8]);
+  let state={},now=0;const seen=[];for(let i=1;i<=14;i++)if(read(state,now+=1000))seen.push(i);assert.deepEqual(seen,[12]);
+  reviewAnswered(state,now);assert.equal(state.assignmentInspections,undefined,'a corrected worker gets a fair try');seen.length=0;for(let i=1;i<=13;i++)if(read(state,now+=1000))seen.push(i);assert.deepEqual(seen,[12]);
   state={};for(let i=0;i<3;i++)read(state,now);observeAssignment(state,'write_file',{path:'x'},{ok:true},24);assert.equal(reviewDue(state,24,now),null);assert.equal(state.review.calls,0);
   state={};now=0;let due=null;for(let i=1;i<=7&&!due;i++){observeAssignment(state,'exec_command',{command:'node broken.mjs'},{exitCode:1},60);due=reviewDue(state,60,now+=130000);}assert.equal(due?.reason,'no_result_for_long');
 });
@@ -40,7 +40,7 @@ test('the report names what the worker did and which required files are missing'
 });
 test('a reviewer gets room for each further thing it reads, not for reading one thing again',()=>{
   const run=(template,path)=>{const state={};let asked=null;for(let i=1;i<=200;i++){const args={path:path(i),offset:i,limit:3},limit=inspectionLimitFor(template,24,state,'read_file',args);try{observeAssignment(state,'read_file',args,{content:'y'},limit);}catch(error){assert.equal(error.code,'assignment_stalled');return{asked,stopped:i};}if(reviewDue(state,limit,i))asked??=i;}};
-  assert.deepEqual(run('builder',i=>'f'+i),{asked:8,stopped:24});for(const role of ['security-reviewer','reviewer','qa-engineer']){assert.deepEqual(run(role,i=>'f'+i),{asked:22,stopped:72},role);assert.deepEqual(run(role,()=>'same'),{asked:8,stopped:24},role);}
+  assert.deepEqual(run('builder',i=>'f'+i),{asked:12,stopped:24});for(const role of ['security-reviewer','reviewer','qa-engineer']){assert.deepEqual(run(role,i=>'f'+i),{asked:36,stopped:72},role);assert.deepEqual(run(role,()=>'same'),{asked:12,stopped:24},role);}
   const some=run('security-reviewer',i=>'f'+(i%8));assert.ok(some.stopped>30&&some.stopped<45,JSON.stringify(some));
   const state={assignmentInspections:'11',readTargets:['a','b','c']};assert.equal(inspectionLimitFor('reviewer',24,state),28);delete state.assignmentInspections;assert.equal(inspectionLimitFor('reviewer',24,state),24,'a result starts over');assert.equal(inspectionLimitFor(undefined,24),24);assert.equal(inspectionLimitFor('reviewer',undefined),60,'nothing set');
 });
@@ -54,7 +54,7 @@ test('a copied file is not taken for a result; only what the task changed counts
 });
 test('a night of pause is not time without a result, and a look lost in a restart can be asked for again',()=>{
   const read=(state,now)=>{observeAssignment(state,'read_file',{path:'x'},{content:'y'},24);return reviewDue(state,24,now);};
-  const state={};for(let i=1;i<=8;i++)read(state,i);assert.equal(state.review.open,true);const night=9*3600000;
+  const state={};for(let i=1;i<=12;i++)read(state,i);assert.equal(state.review.open,true);const night=9*3600000;
   reviewResumed(state,night);assert.equal(state.review.asked,1);const due=read(state,night+1000);assert.equal(due?.reason,'only_reading');assert.equal(due.minutesWithoutResult,0);
   const quiet={};for(let i=1;i<=5;i++)read(quiet,i);reviewResumed(quiet,night);assert.equal(read(quiet,night+1000),null);reviewResumed({});
 });
@@ -105,8 +105,8 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   for(let i=0;i<200;i++){runs=db.prepare('SELECT id,bot_id,status,last_error FROM runs ORDER BY id').all();if(runs[0]&&['done','error','paused','needs_review','stopped'].includes(runs[0].status))break;await sleep(200);}
   const why=JSON.stringify(runs)+' '+JSON.stringify(log.slice(-12)).slice(0,1500)+' '+db.prepare("SELECT name,substr(result,1,400) r FROM tool_calls ORDER BY rowid DESC LIMIT 4").all().map(x=>x.name+': '+x.r).join(' || ')+out.slice(-300);
   const child=runs.find(r=>r.bot_id===workerId);assert.equal(child?.status,'done',why);assert.equal(runs[0].status,'done',why);
-  const review=log.find(x=>x.review)?.review;assert.match(review.needsYourReview,/nothing after 4 reads/);assert.equal(review.progress.requiredOutputs[0].exists,false);assert.ok(review.progress.recentActions.every(a=>a.startsWith('read_file')));
-  assert.ok(log.filter(x=>x.read).length<=6,'corrected right away, long before the limit of 12: '+log.filter(x=>x.read).length);
+  const review=log.find(x=>x.review)?.review;assert.match(review.needsYourReview,/nothing after 6 reads/);assert.equal(review.progress.requiredOutputs[0].exists,false);assert.ok(review.progress.recentActions.every(a=>a.startsWith('read_file')));
+  assert.ok(log.filter(x=>x.read).length<=8,'corrected right away, long before the limit of 12: '+log.filter(x=>x.read).length);
   assert.equal(db.prepare("SELECT count(*) n FROM task_events WHERE type='assignment.review_requested'").get().n,1);
   const refused=log.filter(x=>x.refused).map(x=>x.refused);assert.equal(refused.length,1,'asked to look once, then delivered');assert.equal(refused[0].sent,false);assert.deepEqual(refused[0].changedSinceYouLooked,['late.txt']);assert.deepEqual(refused[0].progress.changedFiles,['late.txt']);
   const thoughts=log.filter(x=>x.tool);assert.ok(thoughts.length>10);for(const x of thoughts)assert.equal(x.thought,'my reason for '+x.tool,'every step still knows why it was made');
