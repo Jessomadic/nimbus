@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {commandPages,commandHint,commandDocsBrief} from '../runtime/command-docs.js';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-docs-'));test.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+for(const file of ['commands/robocopy.md','commands/icacls.md','commands/schtasks.md','commands/schtasks-create.md','commands/if.md','commands/sc-query.md','powershell/Set-Content.md','powershell/Get-Content.md','powershell/Copy-Item.md','local-help/tar.md','local-help/icacls.md']){fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.writeFileSync(path.join(root,file),'x');}
+const names=command=>commandPages(command,root).map(p=>path.relative(root,p.file).replaceAll('\\','/'));
+test('a command leads to its own page, as PowerShell understands it',()=>{
+  assert.deepEqual(names('icacls "F:\\a b" /grant x'),['commands/icacls.md'],'the full page wins over the help text');assert.deepEqual(names('schtasks /create /tn x'),['commands/schtasks-create.md']);assert.deepEqual(names('schtasks /run /tn x'),['commands/schtasks.md']);
+  assert.deepEqual(names('sc.exe query Lumos'),['commands/sc-query.md']);assert.deepEqual(names('sc a.txt b'),['powershell/Set-Content.md']);assert.deepEqual(names('cd x; gc a.txt; if ($y) { cp a b }'),['powershell/Get-Content.md','powershell/Copy-Item.md']);
+  for(const other of ['node --test a','echo "robocopy; icacls x"',"Write-Host 'x; tar -xf y'",'',null])assert.deepEqual(names(other),[],String(other));
+});
+test('a failed command points to the page once; success, running and unknown commands stay quiet',()=>{
+  const state={},hint=(command,result)=>commandHint(state,'exec_command',{command},result,root);
+  assert.match(hint('icacls x /foo',{exitCode:87}).documentation,/icacls is .*commands\/icacls\.md/);assert.equal(hint('icacls y',{exitCode:87}),null,'once per task');assert.equal(hint('tar -xf a',{exitCode:0}),null);assert.equal(hint('tar -xf a',{exitCode:1,status:'running'}),null);assert.equal(hint('node x.mjs',{exitCode:1}),null);
+  assert.equal(commandHint({},'read_file',{command:'tar'},{exitCode:1},root),null);assert.match(hint('robocopy a b /E',{exitCode:1}).exitCodeNote,/below 8 is a success/);assert.match(hint('robocopy a b /E',{exitCode:16}).documentation,/robocopy\.md/);
+});
+test('the instructions name the folder only where it exists',()=>{assert.match(commandDocsBrief(root),/commands\/<command>\.md/);assert.equal(commandDocsBrief(path.join(root,'none')),'');});

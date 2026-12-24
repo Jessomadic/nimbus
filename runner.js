@@ -70,6 +70,7 @@ import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {reviewDue,reviewAnswered,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
+import {commandHint} from './runtime/command-docs.js';
 import {madeChange,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
 
@@ -873,7 +874,7 @@ async function execute(runId,prompt) {
           characters:result?.content?.length??0,shown:reading.view?reading.view.passages.reduce((sum,p)=>sum+p.text.length,0):result?.content?.length??0,...reading.stats});
         if(reading.view)result=reading.view;
       }
-      const hint=resultHint(name,result);
+      const hint=resultHint(name,result)||commandHint(state,name,args,result);
       if(hint)result={...result,...hint};
       state.messages.push({role:'tool',tool_call_id:callId,content:JSON.stringify(result)});
       step.state=result?.error?'error':'done';
