@@ -98,6 +98,25 @@ function Set-NimbusPrivateAcl([string]$nimbusAclPath,[bool]$nimbusDirectory){
     $nimbusSecurityItem.SetAccessControl($nimbusNewAcl)
   }
 }
+# Almost all items carry one of a few identical access lists. Reading the list
+# directly is about ten times faster than Get-Acl, and a list that passed the
+# full test below once passes it for every item that carries exactly the same.
+$nimbusGoodAcls=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$nimbusAccessOnly=[Security.AccessControl.AccessControlSections]::Access
+function Get-NimbusAccessText($nimbusItem){
+  try{
+    $nimbusFast=if($PSVersionTable.PSEdition -eq 'Core'){[IO.FileSystemAclExtensions]::GetAccessControl($nimbusItem,$nimbusAccessOnly)}else{$nimbusItem.GetAccessControl($nimbusAccessOnly)}
+    return $nimbusFast.GetSecurityDescriptorSddlForm($nimbusAccessOnly)
+  }catch{return $null}
+}
+function Test-NimbusItem($nimbusItem){
+  $nimbusText=Get-NimbusAccessText $nimbusItem
+  if($nimbusText -and $nimbusGoodAcls.Contains($nimbusText)){return $true}
+  if(-not (Test-NimbusPrivateAcl $nimbusItem.FullName)){return $false}
+  # Remembered only when the list did not change between the two readings.
+  if($nimbusText -and $nimbusText -ceq (Get-NimbusAccessText $nimbusItem)){[void]$nimbusGoodAcls.Add($nimbusText)}
+  return $true
+}
 function Test-NimbusPrivateAcl([string]$nimbusAclPath){
   try{
     $nimbusAcl=Get-Acl -LiteralPath $nimbusAclPath -ErrorAction Stop
@@ -133,7 +152,7 @@ Save-NimbusAclReceipt
 if(-not (Test-NimbusPrivateAcl $nimbusSecureRoot)){Set-NimbusPrivateAcl $nimbusSecureRoot $true}
 $nimbusRepaired=[Collections.Generic.List[IO.FileSystemInfo]]::new()
 foreach($nimbusItem in $nimbusItems){
-  if(-not (Test-NimbusPrivateAcl $nimbusItem.FullName)){Set-NimbusPrivateAcl $nimbusItem.FullName ($nimbusItem -is [IO.DirectoryInfo]);$nimbusRepaired.Add($nimbusItem)}
+  if(-not (Test-NimbusItem $nimbusItem)){Set-NimbusPrivateAcl $nimbusItem.FullName ($nimbusItem -is [IO.DirectoryInfo]);$nimbusRepaired.Add($nimbusItem)}
 }
 # Items that passed were read once; only repaired items and the root are re-read.
 $nimbusVerified=Test-NimbusPrivateAcl $nimbusSecureRoot
