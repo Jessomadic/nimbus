@@ -23,3 +23,9 @@ test('a search without a match is explained as an answer, real errors are not',(
   for(const command of ['findstr /n "allowDisclosure" F:\\a.js F:\\b.js','cd F:\\work; git grep allowDisclosure','type a.js | findstr click','rg -n click src'])assert.match(hint(command)?.exitCodeNote||'',/found no match/,command);
   assert.equal(hint('findstr /n x a.js',{output:'FINDSTR: Cannot open a.js'}),null);assert.equal(hint('findstr /n x a.js',{exitCode:2}),null);assert.equal(hint('node build.mjs'),null);
 });
+test('two habits that fail in Windows PowerShell are named, and other failures are not',()=>{
+  const hint=(command,result={})=>commandHint({},'shell',{command},{exitCode:1,output:'',stderr:'error',...result},'no-such-folder')?.shellNote||'';
+  assert.match(hint('powershell -NoProfile -Command "$a=1; Write-Output $a"'),/Send the inner command directly/);assert.match(hint('powershell.exe -Command "Get-Item $env:TEMP"'),/already runs in Windows PowerShell/);
+  for(const command of ["powershell -Command 'Get-Item $x'",'powershell -File build.ps1','powershell -Command "Get-Date"','Get-Item $x'])assert.equal(hint(command),'',command);
+  assert.match(hint('cd /d F:\\work && dir',{stderr:"The token '&&' is not a valid statement separator in this version."}),/has no && and \|\|/);
+});
