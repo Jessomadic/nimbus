@@ -4,6 +4,13 @@ export const HOST_EXECUTION_BOUNDARY = "Execution boundary: the provider native 
 // Only for workers on the local model, and only while the fast reader is on.
 export const LOCAL_READING='Reading: a fast reader searches long files, logs and saved test output for you. Call read_file with a specific question instead of paging through a file or printing it with a command. You get exact original lines, so reason and edit from those. If a passage is missing something, ask a different question or read the lines around it with startLine and endLine. Before editing, read the full part you will change that way. Do not print files with a command: long text printed by a command is not shown to you.';
 export const LOCAL_PARTS='Several parts: when the assignment has several numbered parts or findings, finish one completely (test, change, check) before you plan the next. Do not plan all of them in one thought; a very long thought is ended.';
+// For the coordinator: task 3176 got four findings in one assignment. Its window held enough for about one, so it read
+// the same files again and again and needed three hours for the first change.
+export const LOCAL_HANDOFF='Handing over work: a worker on the local model keeps only about 30,000 tokens of its work in view and loses the rest. Give it one change per assignment: one finding in one or two files, with the required behaviour, every example, the function names and the test command. Several findings become several assignments in the same folder, one after the other; start the next when the one before it is completed. A new assignment starts quickly and with an empty window. Never hand over a list of findings at once.';
+export function localBrief({tools=[],fastReader=false,coordinator=false}={}){
+  const has=(...names)=>tools.some(tool=>names.includes(tool.function.name));
+  return (fastReader&&has('read_file')?'\n'+LOCAL_READING:'')+(has('write_file','apply_patch')?'\n'+LOCAL_PARTS:'')+(coordinator&&has('ask_worker')?'\n'+LOCAL_HANDOFF:'');
+}
 export function executionPreflight(tools, permissionMode) {
   const names=[...new Set(tools.map(tool=>tool.function.name))].sort();
   return 'Current execution preflight (non-mutating; supersedes retained tool/permission claims):\n'

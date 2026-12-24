@@ -36,7 +36,7 @@ import {developmentHost} from './runtime/tool-development-host.js';
 import {toolRequestSummary} from './runtime/tool-development-view.js';
 import { journalTool, checkpoint, event, UncertainAction } from './runtime/journal.js';
 import { requiresApproval } from './runtime/policy.js';
-import {executionPreflight,LOCAL_READING,LOCAL_PARTS} from './runtime/prompts.js';
+import {executionPreflight,localBrief} from './runtime/prompts.js';
 import { setQuestionRouter } from './runtime/questions.js';
 import { QuestionRouter } from './runtime/question-routing.js';
 import {policyCommand as specialistPolicyCommand} from './runtime/toolsets/engineering.js';
@@ -1024,7 +1024,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0,thinkingCharacters:(partial.thinking||'').length});
             };
             let r;
-            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+(fastReaderOn(c)&&tools.some(tool=>tool.function.name==='read_file')?'\n'+LOCAL_READING:'')+(tools.some(tool=>['write_file','apply_patch'].includes(tool.function.name))?'\n'+LOCAL_PARTS:'')},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
+            try{r=await localChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+localBrief({tools,fastReader:fastReaderOn(c),coordinator:bot.template==='orchestrator'})},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
             catch(error){if(error.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep(error.kind||'length',error.partial||{},error);continue;}
             if(r.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});
             signal.throwIfAborted();

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {defaults} from '../runtime/config.js';
 import {localChat} from '../runtime/local.js';
+import {localBrief} from '../runtime/prompts.js';
 import {partialAnswer,cutoffMessages,isCutoffNotice,isCutThought} from '../runtime/local-cutoff.js';
 import {fitInferenceMessages,compactConnectorTools,foldConnectorTools,inferenceView} from '../runtime/inference-context.js';
 
@@ -175,4 +176,11 @@ test('the index of what left the window says what each step did, with the text o
   assert.match(index[8].did,/^build\/big0\.js lines 0-90$|^build\/big0\.js$/);
   // The coordinator's order is older than the newest change, the note of the host is not.
   const notes=view.filter(m=>m.role==='user').map(m=>m.content);assert.equal(notes[0],'THE TASK');assert.match(notes[1],/^\(Nimbus: this note is older than your latest change\..*\)\nNimbus coordinator task context \(x\)/);assert.match(notes[2],/^Nimbus host continuation/);
+});
+test('the coordinator on the local model learns to hand over one change at a time; workers keep their own hints',()=>{
+  const named=(...names)=>names.map(name=>({type:'function',function:{name}})),all=named('ask_worker','read_file','apply_patch');
+  const coordinator=localBrief({tools:all,fastReader:true,coordinator:true}),worker=localBrief({tools:all,fastReader:true});
+  assert.match(coordinator,/one change per assignment/);assert.doesNotMatch(worker,/one change per assignment/);
+  assert.match(worker,/fast reader searches long files/);assert.match(worker,/finish one completely/);assert.ok(coordinator.startsWith(worker),'the shared start stays the same');
+  assert.equal(localBrief({tools:named('worker_result'),fastReader:true,coordinator:true}),'');assert.doesNotMatch(localBrief({tools:all}),/fast reader/);
 });
