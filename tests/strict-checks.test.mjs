@@ -59,10 +59,21 @@ test('the result of a check tells what fails, what waits for a file and what pas
  const stdout="TAP version 13\n# Subtest: report\nnot ok 1 - report\n  ---\n  duration_ms: 1\n  error: \"ENOENT: no such file or directory, open 'F:\\\\work\\\\report.json'\"\n  code: 'ENOENT'\n  ...\n# Subtest: every example\nnot ok 2 - every example\n  ---\n  duration_ms: 4\n  error: |-\n    101 must be refused\n    true !== false\n  code: 'ERR_ASSERTION'\n  ...\n# Subtest: old\nok 3 - old\n  ---\n  duration_ms: 1\n  ...\n1..3\n";
  const o=checkOutcome({pass:false,stdout},['F:/work/report.json']);
  assert.deepEqual(o.waiting,['report']);assert.deepEqual(o.passing,['old']);assert.deepEqual(o.failing.map(f=>f.name),['every example']);assert.match(o.failing[0].message,/^101 must be refused\ntrue !== false$/);assert.equal(o.passedBefore,false);
+ const mixed=checkOutcome({pass:false,stdout:"not ok 1 - reads\n  ---\n  error: \"ENOENT: no such file, open 'F:/other/x.json'\"\n  ...\nnot ok 2 - content\n  ---\n  error: 'F:/work/report.json has no tests'\n  ...\n"},['F:/work/report.json']);
+ assert.deepEqual([mixed.waiting,mixed.failing.map(f=>f.name)],[[],['reads','content']],'only a declared output that is not there yet is waited for');
+ assert.deepEqual([checkOutcome({pass:true,stdout:''}).passedBefore,checkOutcome({pass:true,stdout:''}).ran],[false,false]);
  const note=startNote([o]);assert.match(note,/fails now: every example\n {2}101 must be refused/);assert.match(note,/waits for a declared output that does not exist yet: report/);assert.match(note,/must stay so: old/);assert.ok(!note.includes('more; run the check'));
  assert.match(startNote([checkOutcome({pass:true,stdout:'ok 1 - all\n'})]),/passes already/);assert.equal(startNote([checkOutcome({pass:false,stdout:'crashed'})]),'');assert.equal(startNote([]),'');
  assert.match(startNote([{ran:true,passing:[],waiting:[],passedBefore:false,failing:Array.from({length:40},(_,i)=>({name:'t'+i,message:'x'.repeat(1400)}))}]),/- and 36 more; run the check to see them/);
  assert.ok(startNote([{ran:true,passing:[],waiting:[],passedBefore:false,failing:Array.from({length:40},(_,i)=>({name:'t'+i,message:'x'.repeat(1400)}))}]).length<7500);
+});
+test('a long output: the beginning and the end are read, and a hole is named',()=>{
+ const block=(n,name,ok=false)=>`${ok?'':'not '}ok ${n} - ${name}\n  ---\n  error: 'wrong ${n}'\n  ...\n`,cut={pass:false,truncated:true,evidence:{stdoutTruncated:true}};
+ const whole=checkOutcome({...cut,stdout:block(1,'dumps')+'x'.repeat(50),evidence:{stdoutTruncated:true,stdoutTail:'rest of it\n'+block(2,'every example')+block(3,'suite',true)}});
+ assert.deepEqual([whole.failing.map(f=>f.name),whole.passing,whole.missing],[['dumps','every example'],['suite'],undefined]);
+ assert.equal(checkOutcome({stdout:"not ok 1 - a\n  ---\n  error: |-\n    The input did not match the regular expression /x/. Input:\n    \n    'line of a file'\n  code: 'E'\n  ...\n"}).failing[0].message,'The input did not match the regular expression /x/. (the text is left out here)');
+ const hole=checkOutcome({...cut,stdout:block(1,'dumps'),evidence:{stdoutTruncated:true,stdoutTail:block(3,'suite',true)}});assert.equal(hole.missing,true);assert.match(startNote([hole]),/too long to show every test/);
+ assert.equal(checkOutcome({...cut,stdout:block(1,'a')+block(2,'b')+block(10,'j'),evidence:{}}).missing,true);assert.ok(!startNote([whole]).includes('too long'));
 });
 test('the author starts from what fails, and the task ends only after somebody else has checked the code',async()=>{
  const w=work('one'),r=review(w,'one-review');let gate='',first='';
@@ -96,6 +107,11 @@ test('a later change makes the review stale; reports, tests and other folders do
  const a=run(author,parent,'change',root);did(a,'write_file',{},{path:root+'\\report.json'},1);did(a,'write_file',{},{path:root+'\\tests\\a.test.mjs'},2);did(a,'write_file',{},{path:'F:\\w\\other\\x.mjs'},3);did(a,'write_file',{},{path:root+'\\x.mjs',error:'no'},4);
  assert.deepEqual(reviewGaps(q,parent),[],'no program file was changed');
  did(a,'apply_patch',{},{files:[{path:root+'\\a.py'}]},5);let gaps=reviewGaps(q,parent);assert.equal(gaps.length,1);assert.deepEqual([gaps[0].files,gaps[0].needsReview,gaps[0].needsFaults],[['a.py'],true,true]);
+ const trials=run(reviewer,parent,'other work',mine,'error');did(trials,'try_faults',{},{path:'F:\\w\\elsewhere',pass:true},1);did(trials,'try_faults',{},{path:root,pass:false,error:'The tests already fail without a fault'},2);did(trials,'try_faults',{},{error:'refused'},3);
+ assert.equal(reviewGaps(q,parent)[0].needsFaults,true,'another folder, red tests and a refusal are no trial');
+ const denied=run(author,parent,'x','F:\\w\\third');did(denied,'write_file',{},{path:'F:\\w\\third\\t.mjs',denied:true},1);did(denied,'write_file',{},{path:'F:\\w\\third\\u.mjs',notExecuted:true},2);assert.equal(reviewGaps(q,parent).length,1,'nothing was written');
+ q("INSERT INTO task_events(run_id,type,body) VALUES(?,'assignment.start_check',?)").run(denied,JSON.stringify({passedBefore:true}));assert.deepEqual(reviewGaps(q,parent)[0].proofless,[],'the check of another folder');
+ q("INSERT INTO task_events(run_id,type,body) VALUES(?,'assignment.start_check',?)").run(a,JSON.stringify({passedBefore:true}));assert.deepEqual(reviewGaps(q,parent)[0].proofless,[a]);
  const self=run(author,parent,'review F:/w/app',mine);did(self,'try_faults',{},{path:root,pass:true},1);gaps=reviewGaps(q,parent);assert.deepEqual([gaps[0].needsReview,gaps[0].needsFaults],[true,false],'the author cannot review itself');
  const failed=run(reviewer,parent,'review F:/w/app',mine,'error');assert.ok(failed);assert.equal(reviewGaps(q,parent)[0].needsReview,true,'a failed review does not count');
  run(reviewer,parent,'review F:/w/somewhere',mine);assert.equal(reviewGaps(q,parent)[0].needsReview,true,'another folder');

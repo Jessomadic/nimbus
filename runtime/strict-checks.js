@@ -14,15 +14,20 @@ const PROGRAM=/\.(?:[cm]?[jt]sx?|py|ps1|psm1|bat|cmd|sh|html?|css|sql|rs|go|java
 // ---- before the work ----------------------------------------------------------------------
 // Which tests of a Node check fail now, and which of them only because a declared output does not exist yet.
 export function checkOutcome(result,outputs=[]){
- const text=String(result?.stdout||''),passing=[],failing=[],waiting=[];
- const parts=text.split(/^(?=(?:not )?ok \d+ - )/m).filter(p=>/^(?:not )?ok \d+ - /.test(p));
+ const passing=[],failing=[],waiting=[],split=text=>String(text||'').split(/^(?=(?:not )?ok \d+ - )/m).filter(p=>/^(?:not )?ok \d+ - /.test(p));
+ // Of a long output only the beginning and the end are kept. (Task 3209: one test printed a whole program file
+ // of 50,000 characters, and the test with all examples behind it was missing in the note.)
+ const cut=!!(result?.evidence?.stdoutTruncated||result?.truncated),seen=new Map(),number=p=>/^(?:not )?ok (\d+)/.exec(p)[1];
+ for(const part of split(result?.stdout))seen.set(number(part),part);
+ if(cut)for(const part of split(result?.evidence?.stdoutTail))seen.set(number(part),part);
+ const parts=[...seen].sort((a,b)=>a[0]-b[0]).map(entry=>entry[1]),numbers=[...seen.keys()].map(Number),missing=cut&&(!numbers.length||Math.max(...numbers)!==numbers.length);
  for(const part of parts){
   const name=/^(?:not )?ok \d+ - (.*?)(?: # .*)?$/m.exec(part)[1].trim();if(part.startsWith('ok ')){passing.push(name);continue;}
-  const block=/^\s*error: (?:\|-?\n([\s\S]*?)(?=\n {2}\w+:|\n {2}\.\.\.)|(.+))/m.exec(part),message=(block?.[1]??block?.[2]??'').split('\n').map(l=>l.trim()).filter(Boolean).join('\n').replace(/^'(.*)'$/s,'$1');
+  const block=/^\s*error: (?:\|-?\n([\s\S]*?)(?=\n {2}\w+:|\n {2}\.\.\.)|(.+))/m.exec(part),message=(block?.[1]??block?.[2]??'').split('\n').map(l=>l.trim()).filter(Boolean).join('\n').replace(/^'(.*)'$/s,'$1').replace(/\bInput:\n[\s\S]*$/,'(the text is left out here)');
   const plain=part.replaceAll('\\\\','/').replaceAll('\\','/').toLowerCase();
   if(/ENOENT/.test(part)&&outputs.some(o=>plain.includes(same(o))))waiting.push(name);else failing.push({name,message:message.slice(0,1400)});
  }
- return{ran:parts.length>0,passing,failing,waiting,passedBefore:!!result?.pass&&parts.length>0};
+ return{ran:parts.length>0,passing,failing,waiting,...(missing?{missing}:{}),passedBefore:!!result?.pass&&parts.length>0};
 }
 export function startNote(outcomes){
  const list=outcomes.filter(o=>o.ran);if(!list.length)return'';
@@ -31,6 +36,7 @@ export function startNote(outcomes){
  const head='Nimbus ran the declared check once before your first step. This is the state before your work; it does not count as your own check.';
  if(list.every(o=>o.passedBefore))return head+' It passes already. Either an earlier attempt did this work, or the check does not test it. Compare the task with the present files first. If the work is missing, do it and say in your result that the check does not notice it.';
  return head+'\n'+[...shown,...(shown.length<failing.length?[`- and ${failing.length-shown.length} more; run the check to see them`]:[]),
+  ...(list.some(o=>o.missing)?['- the output was too long to show every test; run the check to see the rest']:[]),
   ...(waiting.length?['- waits for a declared output that does not exist yet: '+waiting.join('; ').slice(0,600)]:[]),
   ...(passing.length?['- passes already and must stay so: '+passing.join('; ').slice(0,600)]:[])].join('\n')+
   '\nStart with what fails. Do not work out in your head what the check would do: change something, run it, read the result.';
