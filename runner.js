@@ -29,7 +29,7 @@ import { providerSnapshot, refreshOpenai, runWaterfall, tierAvailability, paidAl
 import { RETRY_ONCE_CODES } from './runtime/provider-limits.js';
 import { getLumos } from './runtime/lumos-registry.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
-import { nodeChat, releaseNode, yieldNode, nodeQueues, prefersMain } from './runtime/nodes.js';
+import { nodeChat, releaseNode, restNode, yieldNode, nodeQueues, prefersMain } from './runtime/nodes.js';
 import { buildTools, executeTool,coreTools,maintenance } from './runtime/tools.js';
 import {ToolDevelopment} from './runtime/tool-development.js';
 import {developmentHost} from './runtime/tool-development-host.js';
@@ -919,7 +919,7 @@ async function execute(runId,prompt) {
             if(!how)throw new Error('Only collect tasks delegated by this run, or finished tasks delegated by an earlier, ended task of this same worker');
             // Finished work an earlier task of this worker delegated before it ended.
             if(how==='orphan')return{...taskResult(id),collectedFrom:delegator.id,note:`Delegated by this worker's earlier task #${delegator.id}, which ended before collecting it.`};
-            if(['queued','routing','running','waiting_local','waiting_cloud'].includes(owned.status))releaseNode('run:'+runId);
+            if(['queued','routing','running','waiting_local','waiting_cloud'].includes(owned.status))restNode('run:'+runId);
             const drop=release;release=null;drop?.();markTraceWaiting(runId,'worker_result',true,'delegated');setStatus(bot.id,'waiting','Waiting for delegated work');
             try{
               // Nimbus watches every step of the task meanwhile and ends this wait at once when the
@@ -1023,7 +1023,7 @@ async function execute(runId,prompt) {
       state.messages.pop();reply=null;save();
       const child=pending.find(item=>!active(item.status))||pending[0];
       if(active(child.status)){
-        releaseNode('run:'+runId);
+        restNode('run:'+runId);
         const drop=release;release=null;drop?.();
         markTraceWaiting(runId,'worker_result',true,'delegated');
         setStatus(bot.id,'waiting','Waiting for delegated work');

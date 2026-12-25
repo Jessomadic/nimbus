@@ -72,6 +72,40 @@ test('a waiting task does not move to a slower computer at once, never to one wi
   const stop=new AbortController(),stopped=N.nodeChat({},{c,session:'run:2',signal:stop.signal},{...b,every});await rest(20);stop.abort(new Error('Stopped by the user'));
   await assert.rejects(stopped,/Stopped by the user/);h.open();await busy;for(const n of [2,3,7])N.releaseNode('run:'+n);
 });
+// Both computers have been measured, with the numbers of 2026-12-25.
+const SPEED={PC:[1739,88],SERVER:[139,24]};
+const step=(size,cached=0)=>({chat:async(m,o)=>{const [read,write]=SPEED[o.c.local.serverName];return{message:{content:'ok'},tokensPerSecond:write,readTokensPerSecond:read,usage:{prompt_tokens:size,prompt_tokens_details:{cached_tokens:cached}}};}});
+const measure=async c=>{for(const [session,main] of [['m:1',true],['m:2',false]]){await N.nodeChat([],{c,session,main},step(20000));N.releaseNode(session);}};
+const take=async(id,session,options={})=>{const g=later();let done;const busy=new Promise(r=>{done=N.nodeChat({wait:g.gate},{c:options.c,session,main:id==='main'},{chat:(m,o)=>o.slots.use(null,async()=>{r();await m.wait;return{message:{}};},session)});});await busy;return async()=>{g.open();await done;N.releaseNode(session);};};
+test('with measured computers the one where the next step ends sooner is chosen, whatever the role',async()=>{
+  const c=conf([node('pc',{contextTokens:98304})],{contextTokens:65536}),at=(session,o={})=>N.chooseNode(c,{session,...o}).id,boss={main:true,priority:true};
+  assert.equal(at('run:1',boss),'main','nothing is measured yet: the role decides');await measure(c);
+  for(const o of [boss,{main:true},{}])assert.equal(at('run:1',o),'pc','20,000 tokens: 11 seconds there, more than two minutes here');
+  // A worker keeps the fast one: the next worker and a reviewer start on the other at once, so both work.
+  const free=await take('pc','run:7',{c});assert.equal(at('run:8'),'main');assert.equal(at('run:9',{main:true}),'main');
+  // A coordinator gets the next turn there, sooner than the slow one could read its conversation.
+  assert.equal(at('run:1',boss),'pc');await free();
+  // Its conversation is remembered while it waits for its worker, and forgotten when the task ends.
+  await N.nodeChat([],{c,session:'run:1',...boss},step(37000));N.restNode('run:1');assert.equal(at('run:1',boss),'pc');
+  N.releaseNode('run:1');N.forgetNodes();
+});
+test('a worker waits for the short step of a coordinator, but not for another worker, and a node that sleeps is counted as such',async()=>{
+  const c=conf([node('pc',{contextTokens:98304})],{contextTokens:65536}),at=(session,o={},now)=>N.chooseNode(c,{session,...o,now:now??Date.now()}).id;await measure(c);
+  await N.nodeChat([],{c,session:'run:2'},step(40000));
+  const g=later();let started;const running=new Promise(r=>{started=r;}),boss=N.nodeChat({},{c,session:'run:1',main:true,priority:true},{chat:(m,o)=>o.slots.use(null,async()=>{started();await g.gate;return{message:{}};},'run:1',true)});await running;
+  assert.equal(at('run:2'),'pc','20 seconds of waiting, not five minutes of reading');g.open();await boss;N.releaseNode('run:1');
+  const free=await take('pc','run:7',{c});assert.equal(at('run:2'),'main','a worker may keep it for long');await free();
+  const late=Date.now()+6*60000;assert.equal(at('run:4',{},late),'pc','both sleep: the fast one');N.releaseNode('run:2');N.forgetNodes();
+  // Its conversation was read on the server a moment ago, and the PC sleeps: loading and reading there would take longer.
+  const real=Date.now;try{Date.now=()=>real()-10*60000;await measure(c);}finally{Date.now=real;}
+  await N.nodeChat([],{c:conf([],{contextTokens:65536}),session:'run:3',main:true},step(40000,39000));assert.equal(at('run:3'),'main');assert.equal(at('run:5'),'pc','a new one has nothing to lose');N.releaseNode('run:3');
+});
+test('the measured speeds are kept for the next start, and a short prompt does not spoil them',async()=>{
+  const c=conf([node('pc')]);await measure(c);await N.nodeChat([],{c,session:'run:1'},{chat:async()=>({message:{},tokensPerSecond:88,readTokensPerSecond:9,usage:{prompt_tokens:21000,prompt_tokens_details:{cached_tokens:20800}}})});N.releaseNode('run:1');
+  const saved=JSON.parse(fs.readFileSync(path.join(dir,'node-speeds.json'),'utf8'));assert.deepEqual(saved,{main:{read:139,write:24},pc:{read:1739,write:88}});
+  const again=await import('../runtime/nodes.js?next-start');assert.equal(again.chooseNode(c,{session:'run:1',main:true,priority:true}).id,'pc');
+  fs.writeFileSync(path.join(dir,'node-speeds.json'),'{broken');const third=await import('../runtime/nodes.js?broken-file');assert.equal(third.chooseNode(c,{session:'run:1',main:true}).id,'main','without them the role decides');
+});
 test('a computer that is off is skipped, rests, and is asked again later; other errors are not hidden',async()=>{
   const c=conf([node('pc')]),asked=[];const off=Object.assign(new Error('Unsloth: not reachable'),{code:'local_unreachable'});
   const chat=async(m,o)=>{asked.push(o.c.local.serverName);if(o.c.local.serverName==='PC'&&off.now!==false)throw off;return{message:{content:'ok'}};};

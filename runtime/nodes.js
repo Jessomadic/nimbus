@@ -41,7 +41,32 @@ const sizes=new Map();  // task -> tokens of its last prompt
 const coming=new Map(); // node -> the waiting task that is moving there
 // Moved to a computer with a smaller window, a long conversation would have to be shortened.
 const fits=(n,session)=>(sizes.get(session)||0)<=n.c.local.contextTokens*.7;
-// Coordinators and reviewers check the work of others: they prefer the main node, workers the further ones.
+// Measured for each node: tokens a second when it reads and when it writes. Kept over a restart, because the
+// first step after a start is the one that has to read most.
+const speeds=new Map(),used=new Map(),holding=new Map(),seen=new Map();
+const speedFile=()=>path.join(DATA_DIR,'node-speeds.json');let loaded=false;
+function speedOf(id){
+  if(!loaded){loaded=true;try{for(const [k,v] of Object.entries(JSON.parse(fs.readFileSync(speedFile(),'utf8'))))if(v&&typeof v==='object')speeds.set(k,{read:Number(v.read)||0,write:Number(v.write)||0});}catch{}}
+  return speeds.get(id);
+}
+function measured(id,{read,write}){
+  const old=speedOf(id)||{read:0,write:0},mix=(a,b)=>!(b>0)?a:a>0?a*.6+b*.4:b,next={read:mix(old.read,read),write:mix(old.write,write)};
+  speeds.set(id,next);
+  if(['read','write'].some(k=>Math.abs(next[k]-old[k])>old[k]*.1))try{fs.writeFileSync(speedFile(),JSON.stringify(Object.fromEntries(speeds)));}catch{}
+}
+// The seconds until this task has done a little work on that node: wait for the turn, load the model when it
+// sleeps, read what the node has not read of this conversation, write. (Until 2026-12-25 coordinators always
+// went to the main node: 150 seconds for a first step there, while a node that reads twelve times as fast was idle.)
+const WRITES=1500,FIRST=20000,LOAD=40,NEXT_TURN=20,LONG_WAIT=600;
+function secondsOn(n,{session,priority,now}){
+  const {read,write}=speedOf(n.id),asleep=!(used.get(n.id)>now-(n.c.local.nodeIdleMinutes??n.c.local.serverIdleMinutes??5)*60000);
+  const known=asleep?0:seen.get(session)?.get(n.id)||0,unread=Math.max(0,(sizes.get(session)||FIRST)-known)+500;
+  const slots=nodeSlots(n.id),busy=slots.usedByOther(session)||(coming.get(n.id)??session)!==session;
+  // With priority the next turn is its own; the step of a coordinator is short; a worker may keep the node for long.
+  const wait=!busy?0:priority||holding.get(n.id)?.priority?NEXT_TURN:LONG_WAIT;
+  return wait+(asleep&&!busy?LOAD:0)+unread/read+WRITES/write;
+}
+// Without measured speeds the role decides: coordinators and reviewers prefer the main node, workers the further ones.
 const CHECKS=new Set(['orchestrator','qa-engineer','reviewer','security-reviewer']);
 export const prefersMain=bot=>CHECKS.has(bot?.template);
 // A task stays where its prompt is already read; it moves only when another task holds that node while a different
@@ -51,6 +76,11 @@ export function chooseNode(c,{session=null,main=false,priority=false,without=new
   if(!all.length)return null;
   const up=all.filter(n=>!resting(n.id,now)),usable=up.length?up:all;
   const ordered=main?usable:[...usable.filter(n=>n.id!==MAIN),...usable.filter(n=>n.id===MAIN)];
+  const roomy=usable.filter(n=>fits(n,session)),timed=roomy.length?roomy:usable;
+  if(session&&timed.length>1&&timed.every(n=>speedOf(n.id)?.read>0&&speedOf(n.id).write>0)){
+    const list=timed.map(n=>({n,s:secondsOn(n,{session,priority,now})})).sort((a,b)=>a.s-b.s),stay=list.find(x=>x.n.id===bound.get(session));
+    return stay&&stay.s<=list[0].s*1.2+5?stay.n:list[0].n; // a small gain is not worth a move
+  }
   const free=n=>!nodeSlots(n.id).usedByOther(session)&&(coming.get(n.id)??session)===session,last=usable.find(n=>n.id===bound.get(session));
   if(last&&(priority||free(last)))return last;
   const waiting=n=>{const s=nodeSlots(n.id).snapshot();return s.active+s.queued;};
@@ -59,23 +89,25 @@ export function chooseNode(c,{session=null,main=false,priority=false,without=new
 // The thinking limit of local-cutoff.js is made for 24 tokens a second, where 4,000 take almost three minutes. On a
 // computer that is measured to be twice as fast the same patience is worth more: step 10 of task 3162 was cut off three
 // times within a minute there. The limit stays inside what is reserved for one answer.
-const speeds=new Map(),FAST=48,MOST=7000;
-export const thinkingFor=(id,tokens)=>tokens&&speeds.get(id)>=FAST?Math.min(MOST,tokens*2):tokens;
+const FAST=48,MOST=7000;
+export const thinkingFor=(id,tokens)=>tokens&&speedOf(id)?.write>=FAST?Math.min(MOST,tokens*2):tokens;
 // A task that waits for its turn moves when another computer has nothing to do in the meantime. (A review waited
 // twelve minutes for the server on 2026-12-25 while the PC, four times as fast, was idle.) To a slower computer it
 // goes only after a while: reading the conversation again there takes minutes.
 export const LOOK_EVERY=2000,SLOWER_AFTER=3*60000;
 function turnAt(node,{c,session,main,priority,without},every){
-  const slots=nodeSlots(node.id);if(!session||priority||nodeList(c).length<2)return slots;
+  const slots=nodeSlots(node.id),hold=work=>()=>{if(session)holding.set(node.id,{session,priority});return work();};
+  if(!session||priority||nodeList(c).length<2)return {use:(signal,work,key,first)=>slots.use(signal,hold(work),key,first)};
   return {use:async(signal,work,key,first)=>{
     const leave=new AbortController(),since=Date.now();let started=false;
     const timer=setInterval(()=>{
       if(started)return;const other=chooseNode(c,{session,main,without});
       if(!other||other.id===node.id||nodeSlots(other.id).usedByOther(session))return;
-      if((speeds.get(other.id)??0)<(speeds.get(node.id)??0)&&Date.now()-since<SLOWER_AFTER)return;
+      const [to,here]=[speedOf(other.id),speedOf(node.id)];
+      if(!(to?.read&&here?.read)&&(to?.write??0)<(here?.write??0)&&Date.now()-since<SLOWER_AFTER)return;
       coming.set(other.id,session);leave.abort(Object.assign(new Error('Another computer is free'),{code:'node_moved'}));
     },every);
-    try{return await slots.use(AbortSignal.any([leave.signal,...(signal?[signal]:[])]),()=>{started=true;clearInterval(timer);return work();},key,first);}finally{clearInterval(timer);}
+    try{return await slots.use(AbortSignal.any([leave.signal,...(signal?[signal]:[])]),()=>{started=true;clearInterval(timer);return hold(work)();},key,first);}finally{clearInterval(timer);}
   }};
 }
 const lost=error=>['local_unreachable','local_load_failed','local_auth'].includes(error?.code)||error?.code==='local_http'&&/\(5\d\d\)/.test(error.message);
@@ -87,13 +119,14 @@ export async function nodeChat(messages,{c,session=null,main=false,priority=fals
     if(session)bound.set(session,node.id);
     try{
       const answer=await chat(messages,{...options,thinkingTokens:thinkingFor(node.id,thinkingTokens),c:node.c,session,signal,priority,slots:turnAt(node,{c,session,main,priority,without},every),onProgress:onProgress&&(value=>onProgress({...value,node:node.name}))});
-      down.delete(node.id);if(answer.tokensPerSecond)speeds.set(node.id,answer.tokensPerSecond);
-      if(session&&answer.usage?.prompt_tokens)sizes.set(session,answer.usage.prompt_tokens);
+      down.delete(node.id);const prompt=answer.usage?.prompt_tokens||0,fresh=prompt-(answer.usage?.prompt_tokens_details?.cached_tokens||0);
+      // Reading a few hundred tokens says nothing about the speed.
+      measured(node.id,{write:answer.tokensPerSecond,read:fresh>4000?answer.readTokensPerSecond:0});read(session,node.id,prompt);
       return {...answer,node:node.name};
     }catch(error){
       if(error?.code==='node_moved'&&!signal?.aborted)continue;
       if(error&&typeof error==='object')error.node=node.name;
-      if(session&&error?.usage?.prompt_tokens)sizes.set(session,error.usage.prompt_tokens);
+      if(error?.usage?.prompt_tokens)read(session,node.id,error.usage.prompt_tokens);
       if(signal?.aborted||!lost(error))throw error;
       without.add(node.id);
       if(!chooseNode(c,{session,without}))throw error;
@@ -101,12 +134,18 @@ export async function nodeChat(messages,{c,session=null,main=false,priority=fals
     }finally{for(const [id,task] of coming)if(task===session&&id===node.id)coming.delete(id);}
   }
 }
+function read(session,id,prompt){
+  used.set(id,Date.now());if(!session||!prompt)return;
+  sizes.set(session,prompt);if(!seen.has(session))seen.set(session,new Map());seen.get(session).set(id,prompt);
+}
+// A coordinator waits for a worker: others may use its node, but what it has read there is remembered.
+export function restNode(session){bound.delete(session);for(const s of slots.values())s.finish(session);}
 // The task has ended: no node is kept for it any more.
-export function releaseNode(session){bound.delete(session);sizes.delete(session);for(const [id,task] of coming)if(task===session)coming.delete(id);for(const s of slots.values())s.finish(session);}
+export function releaseNode(session){bound.delete(session);sizes.delete(session);seen.delete(session);for(const [id,task] of coming)if(task===session)coming.delete(id);for(const s of slots.values())s.finish(session);}
 // A coordinator that is needed gets the next turn on the node where it works.
 export function yieldNode(session){nodeSlots(bound.get(session)||MAIN).yieldTo(session);}
 export function nodeQueues(c){return nodeList(c).map(n=>({id:n.id,name:n.name,...nodeSlots(n.id).snapshot()}));}
-export function forgetNodes(){bound.clear();down.clear();speeds.clear();sizes.clear();coming.clear();}
+export function forgetNodes(){for(const m of [bound,down,speeds,sizes,coming,used,holding,seen])m.clear();loaded=true;}
 
 // ---------- a node that Nimbus starts itself
 export function nodeProgram(){return path.join(os.homedir(),'.unsloth','llama.cpp','build','bin','Release',process.platform==='win32'?'llama-server.exe':'llama-server');}

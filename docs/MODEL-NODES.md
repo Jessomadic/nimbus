@@ -4,9 +4,12 @@ Every computer that runs the big model is a **node** with a queue of its own. Al
 answers one request at a time.
 
 - The **main node** is the connection under `local` in `nimbus.config.json` (now Jesse-server, through Unsloth Studio).
-  Coordinators, QA and reviewers prefer it.
-- **Further nodes** are the entries in `local.nodes`. Workers prefer them.
-- A task stays on the node that has read its prompt. It moves only when another task holds that node and a different one is free.
+- **Further nodes** are the entries in `local.nodes`.
+- Nimbus measures how fast each node reads and writes (`data/node-speeds.json`) and takes the one where the next step ends sooner. It
+  counts what the node has already read of the conversation, whether the model has to be loaded, and who works there: a coordinator gets
+  the next turn, a worker does not wait for another worker while a node is free. So with two tasks both nodes work.
+- A waiting task looks every two seconds and moves when that has become quicker. It never goes to a node whose window is too small for it.
+- As long as a node has not been measured, the role decides: coordinators, QA and reviewers prefer the main node, workers the further ones.
 - A node that does not answer rests for three minutes; its tasks go on elsewhere.
 - Each node can be switched off under Nimbus settings, Local models.
 

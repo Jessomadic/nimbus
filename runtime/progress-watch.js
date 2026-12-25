@@ -46,9 +46,10 @@ export function reviewAnswered(state,now=Date.now()){
 }
 
 // Other tasks of the same coordinator that ended while it waited for this one. (Task 3162 waited for a security
-// review; the QA part beside it had ended, and its next part started nine minutes later.)
+// review; the QA part beside it had ended, and its next part started nine minutes later.) What it has collected
+// already is no news, also when that was in the same second.
 export function endedMeanwhile(query,parentId,waitingFor,since){
-  return query("SELECT r.id AS runId,w.name AS worker,r.status FROM runs r JOIN bots w ON w.id=r.bot_id WHERE r.parent_run=? AND r.id<>? AND r.status IN ('done','error','stopped','needs_review') AND r.ended_at>=? ORDER BY r.id").all(Number(parentId),Number(waitingFor),since);
+  return query("SELECT r.id AS runId,w.name AS worker,r.status FROM runs r JOIN bots w ON w.id=r.bot_id WHERE r.parent_run=? AND r.id<>? AND r.status IN ('done','error','stopped','needs_review') AND r.ended_at>=? AND NOT EXISTS(SELECT 1 FROM tool_calls c WHERE c.run_id=r.parent_run AND c.name='worker_result' AND c.state='done' AND json_valid(c.args) AND json_valid(c.result) AND CAST(json_extract(c.args,'$.runId') AS INTEGER)=r.id AND json_extract(c.result,'$.status')=r.status) ORDER BY r.id").all(Number(parentId),Number(waitingFor),since);
 }
 
 // A pause or restart is not time without a result, and a look asked for before it was lost with it.

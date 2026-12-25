@@ -11,7 +11,8 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {Slots} from '../runtime/slots.js';
 import {observeAssignment} from '../runtime/inspection-streak.js';
-import {reviewDue,reviewAnswered,reviewResumed,inspectionLimitFor,lookLimitFor,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
+import {DatabaseSync as Db} from 'node:sqlite';
+import {endedMeanwhile,reviewDue,reviewAnswered,reviewResumed,inspectionLimitFor,lookLimitFor,progressReport,assignmentPathNotes} from '../runtime/progress-watch.js';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),temp=(t,name)=>{const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),name)));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200}));return dir;};
 
 test('a coordinator never waits for a worker that keeps the model; workers still get their turns',async()=>{
@@ -112,6 +113,13 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   const thoughts=log.filter(x=>x.tool);assert.ok(thoughts.length>10);for(const x of thoughts)assert.equal(x.thought,'my reason for '+x.tool,'every step still knows why it was made');
 });
 
+test('another task that has ended is news once: not when it was collected already, but when it was only looked at',()=>{
+  const db=new Db(':memory:'),q=sql=>db.prepare(sql),at=1000;db.exec(`CREATE TABLE bots(id INTEGER,name TEXT);INSERT INTO bots VALUES(5,'QA');CREATE TABLE runs(id INTEGER,bot_id INTEGER,parent_run INTEGER,status TEXT,ended_at INTEGER);CREATE TABLE tool_calls(run_id INTEGER,name TEXT,state TEXT,args TEXT,result TEXT)`);
+  for(const [id,status,end] of [[2,'running',null],[3,'done',at],[4,'error',at+5],[5,'done',at-1],[6,'waiting_local',null],[7,'done',at+9]])q('INSERT INTO runs VALUES(?,5,1,?,?)').run(id,status,end);
+  const news=()=>endedMeanwhile(q,1,2,at).map(x=>x.runId),look=(id,status)=>q("INSERT INTO tool_calls VALUES(1,'worker_result','done',?,?)").run(JSON.stringify({runId:id}),JSON.stringify({id,status}));
+  assert.deepEqual(news(),[3,4,7]);look(3,'done');look('4','error');look(7,'waiting_local');assert.deepEqual(news(),[7]);
+  q("INSERT INTO tool_calls VALUES(1,'worker_result','done','broken','broken')").run();assert.deepEqual(news(),[7]);
+});
 for(const how of ['an orderly restart','a power cut','the end of another task'])test('end to end: after '+how+' while the coordinator waits, '+(how.startsWith('the end')?'it hears of it at once':'both tasks go on by themselves'),{timeout:120000},async t=>{
   let app,model,db;const stop=async()=>{if(app&&app.exitCode===null){app.kill();await new Promise(r=>app.once('exit',r));}};t.after(async()=>{db?.close();await stop();model?.closeAllConnections();model?.close();});
   const repo=fileURLToPath(new URL('..',import.meta.url)),dir=temp(t,'nimbus-wait-'),data=path.join(dir,'data');fs.mkdirSync(data,{recursive:true});
