@@ -59,15 +59,16 @@ export class Terminals {
   }
   async write(owner,args) {
     const session=this.owned(owner,args.sessionId);
-    if(args.chars!==undefined){
+    const input=typeof args.chars==='string'&&args.chars!==''?args.chars:undefined; // models send "" when they only look (task 3240)
+    if(input!==undefined){
       if(!session.child||session.state.status!=='running')throw new Error('Terminal is no longer running');
-      await new Promise((resolve,reject)=>session.child.stdin.write(String(args.chars),error=>error?reject(error):resolve()));
+      await new Promise((resolve,reject)=>session.child.stdin.write(input,error=>error?reject(error):resolve()));
     }
     if(args.terminate)this.stop(session);
     await this.wait(session,args.yieldMs??1000);
     // Asking "is it done yet" every few seconds costs a model a whole turn each time (task 3202: nine times for one
     // test run). While a command prints nothing new, the answer waits for its end or its next output.
-    if(args.chars===undefined&&!args.terminate)for(const until=Date.now()+QUIET_WAIT_MS;session.child&&session.state.status==='running'&&Date.now()<until&&fs.statSync(path.join(this.dir,session.id+'.log')).size<=(Number(args.offset)||0);)await this.wait(session,250);
+    if(input===undefined&&!args.terminate)for(const until=Date.now()+QUIET_WAIT_MS;session.child&&session.state.status==='running'&&Date.now()<until&&fs.statSync(path.join(this.dir,session.id+'.log')).size<=(Number(args.offset)||0);)await this.wait(session,250);
     return this.read(owner,args);
   }
   async close() {
