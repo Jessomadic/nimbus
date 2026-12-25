@@ -47,7 +47,8 @@ import {fitInferenceMessages,withoutThinking} from './runtime/inference-context.
 import {consumeRunContext,hasRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
-import {continuationGuidance,requestsResume,offersRecovery,routineResumeCard,recoverChatLeaders,inspectBlocker,blockerGuidance} from './runtime/coordinator-continuation.js';
+import {createSelfRecovery} from './runtime/self-recovery.js';
+import {continuationGuidance,requestsResume,offersRecovery,routineResumeCard,inspectBlocker,blockerGuidance} from './runtime/coordinator-continuation.js';
 import {coordinatorActivity,staleDispatch} from './runtime/chat-activity.js';
 import {reconcileOrphanRuns} from './runtime/run-lifecycle.js';
 import {ProjectContinuation} from './runtime/project-continuation.js';
@@ -68,7 +69,7 @@ import {handoffRuntime} from './runtime/handoff-runtime.js';
 import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
-import {projectConflict,folderInWork,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
+import {projectConflict,folderInWork,alreadyDone,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
 import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,lookLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {reviews} from './runtime/citations.js';
@@ -81,7 +82,7 @@ export const botStatus = new Map();
 const controllers = new Map(), traces = new Map();
 const ownedRunIds=new Set();
 let shuttingDown=false;
-let developmentTimer,applicationBootHash=null;
+let developmentTimer,recoveryTimer,applicationBootHash=null;
 let lifecycleOwnership,successorRuntime,diagnosticWake;
 const questionAttentionPending=new Set();
 const questionAttentionErrors=new Map();
@@ -282,6 +283,16 @@ toolDevelopment.initialize();
 export const projectContinuation=new ProjectContinuation({db,query:q,resume:resumeRun,owned:ownedRunIds,event,withheld:id=>{try{scopedDispatch(id);}catch{return true;}return projectSuccessorHandoffs.holdsLeader(id);}});
 export const projectLifecycleOwnership=lifecycleOwnership=new ProjectLifecycleOwnership({db,query:q,continuation:projectContinuation,event});
 export const projectSuccessorHandoffs=new HandoffReservations({db,dataDir:DATA_DIR,authority:handoffAuthority({query:q,continuation:projectContinuation,maintenance})});
+// Tasks that Nimbus stopped itself go on by themselves. While data/hold.json exists, the owner has
+// paused all work and nothing is taken up again.
+export const selfRecovery=createSelfRecovery({db,q,event,resume:(id,options)=>resumeRun(id,options),armed:id=>!!projectContinuation.get(id),
+ withheld:id=>projectContinuation.withheld(id),held:()=>fs.existsSync(path.join(DATA_DIR,'hold.json')),
+ sourceReady:async botId=>{
+  const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));if(!bot)return false;
+  const snap=await providerSnapshot(agentSettings(bot.id,config()));
+  for(const tier of runWaterfall(bot,snap).effective)if((await tierAvailability(tier,snap,{allowPaid:paidAllowed(bot,config())})).available)return true;
+  return false;
+ }});
 const childContext=createChildContext({db,redact,owned:id=>ownedRunIds.has(id),
  protectedRun:id=>shuttingDown||controllers.get(id)?.signal.aborted||branchDispatchHeld(db,id)||projectSuccessorHandoffs.holdsLeader(id),
  scope:createChildContextScope({db,owned:id=>ownedRunIds.has(id),
@@ -301,6 +312,7 @@ export async function recoverProjectRequest(runId,botId,args,requestKey) {
 export function startToolDevelopment(bootHash){
   applicationBootHash=bootHash;if(developmentTimer)return;
   developmentTimer=setInterval(()=>{if(!shuttingDown){try{reconcileRunOwnership();projectContinuation.pump();reconcileQuestionAttention();}catch(error){console.error('Task ownership reconciliation failed:',redact(error.message));}toolDevelopment.pump().then(()=>diagnosticWake?.pump()).catch(error=>console.error('Tool-development progress failed:',redact(error.message)));}},1000);developmentTimer.unref();
+  recoveryTimer=setInterval(()=>{if(!shuttingDown)selfRecovery.tick().catch(error=>console.error('Taking up a paused task failed:',redact(error.message)));},10000);recoveryTimer.unref();
 }
 export function addMessage(thread, author, kind, body, runId = null, files = []) {
   const text = typeof body === 'string' ? redact(body) : encodeRedacted(body);
@@ -414,6 +426,8 @@ export function resumeRun(id,options={},internal={}) {
     }
     delete state.projectLimit;
     delete state.localProgress;
+    // Taken up again on purpose: with the old mark it would refuse new instructions and skip its reviews.
+    delete state.noProgress;
     // An explicit assignment cap survives a restart or checkpoint continuation.
     if(run.max_actions==null){state.steps=0;state.toolAttempts=0;}
     state.resumeCount=(state.resumeCount||0)+1;checkpoint(run.id,state);
@@ -463,10 +477,10 @@ export function recoverRuns() {
   const active=q("SELECT id,thread,status FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','waiting_approval','waiting_input')").all();
   // Waits owned by the previous process, whether it stopped cleanly or was cut off.
   const reattach=[...parkedQuestionRuns(),...parkedQuestionRuns(['needs_review','interrupted']).filter(id=>q("SELECT json_extract(checkpoint,'$.reattachAtBoot') AS n FROM runs WHERE id=?").get(id)?.n===1)];
-  const interruptedLeaders=active.filter(r=>!['waiting_input','waiting_approval'].includes(r.status)).map(r=>r.id);
+  const cutOff=active.filter(r=>!['waiting_input','waiting_approval'].includes(r.status)).map(r=>r.id);
   for(const row of q("SELECT id FROM runs WHERE status='interrupted' AND json_valid(checkpoint) AND json_extract(checkpoint,'$.resumeAtBoot')=1").all()){
     q("UPDATE runs SET checkpoint=json_remove(checkpoint,'$.resumeAtBoot') WHERE id=?").run(row.id);
-    interruptedLeaders.push(row.id);
+    cutOff.push(row.id);
   }
   for(const run of active) {
     q("UPDATE runs SET status='interrupted',last_error='Nimbus restarted. Inspect the retained checkpoint before resuming.',ended_at=unixepoch() WHERE id=?").run(run.id);
@@ -480,7 +494,12 @@ export function recoverRuns() {
   // their exact identity and retained answers are never replaced or replayed.
   q("UPDATE task_questions SET status='expired' WHERE status='pending' AND id NOT IN (SELECT question_id FROM task_question_routes)").run();
   reconcileQuestionAttention();
-  for(const run of q("SELECT id,prompt,source FROM runs WHERE status='queued' ORDER BY id").all()){
+  const queued=q("SELECT id,prompt,source FROM runs WHERE status='queued' ORDER BY id").all();
+  // Puts the same question back in front of the owner. Nothing is answered, approved or replayed.
+  for(const id of reattach)try{resumeRun(id);event(id,'question.reattached',{reason:'Nimbus restarted'});}catch(error){event(id,'question.reattach_held',{reason:redact(error.message)});}
+  // What was being worked on goes first, then what was still waiting for its turn.
+  selfRecovery.continueAfterRestart(cutOff);
+  for(const run of queued){
     if(successorRuntime?.holds(run.id)||projectSuccessorHandoffs.holdsLeader(run.id))continue;
     try{enqueue(run.id,run.prompt);}catch(error){
       if(run.source!=='private-scheduler'||!['scheduler_dispatch_denied','scheduler_authority_unavailable'].includes(error.message))throw error;
@@ -488,9 +507,6 @@ export function recoverRuns() {
       event(run.id,'task.scheduler_recovery_held',{reason:error.message,noReplay:true});
     }
   }
-  recoverChatLeaders(q,interruptedLeaders,projectContinuation);
-  // Puts the same question back in front of the owner. Nothing is answered, approved or replayed.
-  for(const id of reattach)try{resumeRun(id);event(id,'question.reattached',{reason:'Nimbus restarted'});}catch(error){event(id,'question.reattach_held',{reason:redact(error.message)});}
   for(const run of q("SELECT DISTINCT bot_id FROM runs WHERE status='waiting_tool'").all())if(!botStatus.has(run.bot_id))setStatus(run.bot_id,'waiting','Waiting for a new tool');
 }
 // Standing user guidance and memories imported from Codex (bin/import-codex.mjs).
@@ -959,7 +975,7 @@ async function execute(runId,prompt) {
         ];
         if(assignment)requestReview(run,state,c);
         reports.push(observePlan(state,name,madeChange(name,args,result).succeeded));
-        if(tier==='local'&&observeLocalStep(state,name,args,result)){
+        if(tier==='local'&&observeLocalStep(state,name,args,result,state.messages.findLastIndex(m=>m.role==='assistant'))){
           event(runId,'local.loop_detected',{name,period:state.localProgress.period});
         }
         for(const {notice} of reports)if(notice)pendingToolFeedback=(pendingToolFeedback?pendingToolFeedback+' ':'')+notice;
@@ -1180,8 +1196,7 @@ async function execute(runId,prompt) {
     }
     const projectLimit=!failedAssignment && (e.code==='tool_budget_exhausted'||signal.reason?.projectLimit===true);
     if(state){
-      if(signal.reason?.shutdown && !uncertain && bot.template==='orchestrator' && !run.parent_run &&
-          ['user','the user'].includes(run.source) && !state.noProgress &&
+      if(signal.reason?.shutdown && !uncertain && !state.noProgress &&
           ['running','routing','waiting_local','waiting_cloud'].includes(q('SELECT status FROM runs WHERE id=?').get(runId)?.status))
         state.resumeAtBoot=true;
       // Cut off by this shutdown while waiting for the owner, not held for another reason.
@@ -1197,6 +1212,7 @@ async function execute(runId,prompt) {
     q("UPDATE runs SET status=?,last_error=?,ended_at=unixepoch() WHERE id=? AND status NOT IN ('stopped','done','needs_review')").run(outcome,redact(e.message),runId);
     if(trace){trace.body.status=outcome;trace.body.ended=Date.now();for(const s of trace.body.steps)if(['running','waiting'].includes(s.state))s.state=outcome==='needs_review'?'error':outcome;updateMessage(trace.id,trace.body);}
     if(outcome!=='waiting_tool')addMessage(run.thread,'system',outcome==='stopped'?'note':'error',`${outcome==='needs_review'?'Action needs review. ':outcome==='paused'?'Task paused. ':''}${e.message}`,runId);
+    if(outcome==='paused'&&!e.hostDenied)selfRecovery.paused(runId,e.code);
     event(runId,'task.'+outcome,{error:outcome==='waiting_tool'?undefined:e.message,requestId:e.requestId,code:e.code,budget:e.budget});
   } finally {
     clearInterval(timer);release?.();controllers.delete(runId);traces.delete(runId);releaseNode('run:'+runId);
@@ -1293,6 +1309,7 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   const pathNotes=executionScope==='execution'?assignmentPathNotes(task+'\n'+context):[];
   const hostCheck=pathNotes.length?'\nNimbus host check of the paths in this assignment (facts from the disk): '+pathNotes.join(' '):'';
   const prompt=`Task from ${bot.name}: ${task}\nContext: ${context}${hostCheck}${completionContext}${limit==null?'':'\nNimbus hard limit: '+limit+' actions. Report blockers before exhaustion.'}\nReturn your result through Nimbus.`;
+  if(completionContract){const done=alreadyDone(q,run.id,completionContract);if(done)return{status:'setup_hold',hold:true,knownNonexecution:true,...done};}
   // A model re-entering after a nested question can repeat the exact handoff.
   // Reuse live work or the result just returned. A changed context, a later
   // operation, or a different assignment can still request a fresh inspection.
@@ -1313,4 +1330,4 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
 }
 export function createPrivateSchedulerPort(owner){return adapter({db,owner,start:(args,ack)=>{schedulerAcks.set(args,ack);try{return runBot(args);}finally{schedulerAcks.delete(args);}},branch:id=>{assertBranchDispatch(db,id);branchHost?.gate(id);},bindGate:()=>{},stop:stopRun,enqueue:enqueueCommittedRun});}
 export function runtimeQueues(){return{workers:workerSlots.snapshot(),local:localSlots.snapshot(),nodes:nodeQueues(config()),...poolQueues(),cloud:cloudSlots.snapshot()};}
-export async function drainRuntime(){shuttingDown=true;clearInterval(developmentTimer);for(const controller of controllers.values())controller.abort(Object.assign(new Error('Nimbus is shutting down; checkpoint retained'),{shutdown:true}));await botQueue.settled();await toolDevelopment.close();}
+export async function drainRuntime(){shuttingDown=true;clearInterval(developmentTimer);clearInterval(recoveryTimer);for(const controller of controllers.values())controller.abort(Object.assign(new Error('Nimbus is shutting down; checkpoint retained'),{shutdown:true}));await botQueue.settled();await toolDevelopment.close();}

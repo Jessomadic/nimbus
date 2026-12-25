@@ -112,7 +112,7 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   const thoughts=log.filter(x=>x.tool);assert.ok(thoughts.length>10);for(const x of thoughts)assert.equal(x.thought,'my reason for '+x.tool,'every step still knows why it was made');
 });
 
-test('end to end: a restart while the coordinator waits needs no review, and both tasks go on',{timeout:120000},async t=>{
+for(const how of ['an orderly restart','a power cut'])test('end to end: after '+how+' while the coordinator waits, both tasks go on by themselves',{timeout:120000},async t=>{
   let app,model,db;const stop=async()=>{if(app&&app.exitCode===null){app.kill();await new Promise(r=>app.once('exit',r));}};t.after(async()=>{db?.close();await stop();model?.closeAllConnections();model?.close();});
   const repo=fileURLToPath(new URL('..',import.meta.url)),dir=temp(t,'nimbus-wait-'),data=path.join(dir,'data');fs.mkdirSync(data,{recursive:true});
   const port=()=>new Promise(r=>{const s=http.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});}),modelPort=await port();let appPort=await port(),workerId,hold=true;
@@ -131,8 +131,10 @@ test('end to end: a restart while the coordinator waits needs no review, and bot
   await start();const root=await api('POST','/api/templates/orchestrator/add',{}),made=await api('POST','/api/bots',{name:'Maker',role:'Answers'});workerId=made.id;await api('PATCH','/api/bots/'+made.id,{parent_bot_id:root.id});await api('POST','/api/threads/bot:'+root.id+'/messages',{text:'Please ask Maker.'});
   const {DatabaseSync}=await import('node:sqlite');db=new DatabaseSync(path.join(data,'nimbus.db'),{readOnly:true});const until=async(what,check)=>{for(let i=0;i<200;i++){if(check())return;await sleep(100);}throw new Error('waited for '+what+' '+JSON.stringify(db.prepare('SELECT id,status,last_error FROM runs').all())+out.slice(-300));};
   await until('the wait',()=>db.prepare("SELECT 1 FROM tool_calls WHERE name='worker_result' AND state='running'").get()&&db.prepare('SELECT status FROM runs WHERE id=2').get()?.status==='waiting_local');
-  await api('POST','/api/admin/shutdown',{});await new Promise(r=>app.exitCode!==null?r():app.once('exit',r));
-  assert.deepEqual(db.prepare('SELECT id,status FROM runs ORDER BY id').all().map(r=>r.id+' '+r.status),['1 interrupted','2 interrupted']);assert.equal(db.prepare("SELECT count(*) n FROM tool_calls WHERE state IN ('running','uncertain')").get().n,0);
-  hold=false;await start();for(const id of [1,2])if(db.prepare('SELECT status FROM runs WHERE id=?').get(id).status==='interrupted')await api('POST','/api/runs/'+id+'/resume',{});
+  if(how==='a power cut')await stop();else{
+    await api('POST','/api/admin/shutdown',{});await new Promise(r=>app.exitCode!==null?r():app.once('exit',r));
+    assert.deepEqual(db.prepare('SELECT id,status FROM runs ORDER BY id').all().map(r=>r.id+' '+r.status),['1 interrupted','2 interrupted']);assert.equal(db.prepare("SELECT count(*) n FROM tool_calls WHERE state IN ('running','uncertain')").get().n,0);
+  }
+  hold=false;await start(); // Nobody presses resume.
   await until('both tasks',()=>db.prepare("SELECT count(*) n FROM runs WHERE status='done'").get().n===2);assert.equal(db.prepare("SELECT body FROM messages WHERE run_id=1 AND kind='text' ORDER BY id DESC LIMIT 1").get().body,'GOT WORKER_ANSWER');
 });

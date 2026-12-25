@@ -92,7 +92,7 @@ export function failureReport(run,calls,isRead=()=>false){
 }
 
 const isDirect=r=>r?.direct===true||/^iMessage;-;/.test(r?.chat);
-export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress}){
+export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress,goesOn=()=>false}){
   db.exec(LUMOS_SCHEMA);
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
   const q=sql=>db.prepare(sql);
@@ -976,7 +976,14 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   // The Orchestrator run is independent (no parent link, so it outlives Lumos's turn).
   // When it ends, a follow-up Lumos run in the same conversation relays the result;
   // over iMessage that reply is delivered like a task reminder. Each report is claimed once.
-  const HANDOFF_END=['done','error','stopped','needs_review','interrupted','paused'];
+  const HANDOFF_END=['done','error','stopped'],HANDOFF_OPEN=['needs_review','interrupted','paused'];
+  // Seconds. Ten minutes for Nimbus to take it up again; six hours when it only waits for a model.
+  const HANDOFF_GRACE=600,HANDOFF_LONG=6*3600;
+  function handoffProgress(id){
+    let steps=[];try{steps=JSON.parse(q('SELECT checkpoint FROM runs WHERE id=?').get(id)?.checkpoint)?.plan?.steps||[];}catch{}
+    if(!steps.length)return '';
+    return 'Its plan, with the state of each step:\n'+steps.slice(0,12).map(s=>`- ${String(s.step).slice(0,160)}: ${s.status}`).join('\n')+'\n';
+  }
   function handoff(bot,args,runId){
     if(bot.id!==cfg().botId)throw new Error('lumos_handoff is only available to Lumos');
     const action=args?.action||'create';
@@ -1000,22 +1007,32 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     enqueue(child);
     return {handedOff:id,to:orchestrator.name,runId:child,status:'queued',note:'Tell '+ownerName()+' in your reply that the Orchestrator is working on it. You will be started again with its result to report; do not wait or poll.'};
   }
+  // A pause is not an end. (Task 3162 stood still for 24 seconds and the owner read "didn't finish"; six of
+  // the first sixteen reports came from a pause, and the real result was then never reported.) The owner
+  // hears of work that stands still only when Nimbus does not take it up again, and hears its end as well.
   function checkHandoffs(){
-    const waiting=q(`SELECT h.*,r.status AS child_status FROM lumos_handoffs h JOIN runs r ON r.id=h.child_run WHERE h.state='waiting' AND r.status IN (${HANDOFF_END.map(()=>'?').join(',')})`).all(...HANDOFF_END);
-    for(const h of waiting){
-      if(q("UPDATE lumos_handoffs SET state='reporting',updated_at=? WHERE id=? AND state='waiting'").run(now(),h.id).changes!==1)continue;
-      const report=q("SELECT body FROM messages WHERE run_id=? AND kind IN ('text','error','quiet') ORDER BY id DESC LIMIT 1").get(h.child_run)?.body||'(no final report)';
-      const prompt=`Result of work you handed to the Nimbus Orchestrator (handoff ${h.id}, run #${h.child_run}, status: ${h.child_status}).\n\nThe task was:\n${h.task}\n\nThe Orchestrator's final report:\n${String(report).slice(0,8000)}\n\nTell ${ownerName()} the outcome now: what was done, what was verified, and anything they must do. If it did not finish, say so plainly. Do not hand the same work off again unless they ask.`;
+    const list=states=>states.map(()=>'?').join(',');
+    const rows=q(`SELECT h.*,r.status AS child_status,r.ended_at AS child_ended,r.last_error AS child_error FROM lumos_handoffs h JOIN runs r ON r.id=h.child_run WHERE h.state='waiting' AND r.status IN (${list([...HANDOFF_END,...HANDOFF_OPEN])}) OR h.state='open_reported' AND r.status IN (${list(HANDOFF_END)})`).all(...HANDOFF_END,...HANDOFF_OPEN,...HANDOFF_END);
+    for(const h of rows){
+      const ended=HANDOFF_END.includes(h.child_status),before=h.state;
+      if(!ended&&now()-(h.child_ended??h.updated_at)<(goesOn(h.child_run)?HANDOFF_LONG:HANDOFF_GRACE))continue;
+      // He knows that it stood still, and he or the host stopped it: nothing new to tell.
+      if(before==='open_reported'&&h.child_status==='stopped'){q("UPDATE lumos_handoffs SET state='reported',updated_at=? WHERE id=?").run(now(),h.id);continue;}
+      if(q("UPDATE lumos_handoffs SET state='reporting',updated_at=? WHERE id=? AND state=?").run(now(),h.id,before).changes!==1)continue;
+      const report=ended&&q("SELECT body FROM messages WHERE run_id=? AND kind IN ('text','error','quiet') ORDER BY id DESC LIMIT 1").get(h.child_run)?.body||'(no final report)';
+      const prompt=ended?`Result of work you handed to the Nimbus Orchestrator (handoff ${h.id}, run #${h.child_run}, status: ${h.child_status}).\n\nThe task was:\n${h.task}\n\nThe Orchestrator's final report:\n${String(report).slice(0,8000)}\n\nTell ${ownerName()} the outcome now: what was done, what was verified, and anything they must do. If it did not finish, say so plainly. Use only this report for the state of the work; what you remember about it may be old. Do not hand the same work off again unless they ask.`
+        :`Work you handed to the Nimbus Orchestrator stands still (handoff ${h.id}, run #${h.child_run}, status: ${h.child_status}). It is not finished and it has not failed: everything done so far is kept.\n\nThe task was:\n${h.task}\n\nWhy it stands still: ${String(h.child_error||'no reason was recorded').slice(0,600)}\n${handoffProgress(h.child_run)}\nTell ${ownerName()} in one to three sentences that it stands still, how far it is and why. ${goesOn(h.child_run)?'It goes on by itself as soon as it can; they do not have to do anything.':'It does not go on by itself; it can be continued in Nimbus, or they can tell you to have it looked at.'} Use only what stands here; what you remember about this work may be old. Never say that it failed or was not built. You will be started again when it ends. Do not hand the same work off again.`;
+      const part=ended?'':':open';
       const imessage=h.parent_source==='lumos'&&h.topic;
       const followup=tx(()=>{
         let id;
         if(imessage){
-          const guid='handoff:'+h.id;
-          id=insertRun({botId:cfg().botId,thread:threadForTopic(h.topic),prompt,source:'lumos',originRequestId:'lumos-handoff-result:'+h.id});
+          const guid='handoff:'+h.id+part;
+          id=insertRun({botId:cfg().botId,thread:threadForTopic(h.topic),prompt,source:'lumos',originRequestId:'lumos-handoff-result:'+h.id+part});
           q("INSERT INTO ob_inbox VALUES(?,?,?,?,?,?,?,'text',?)").run(BINDING,GENERATION,-(Date.now()%2147483647),guid,digest(guid),h.topic,id,JSON.stringify({handoff:h.id}));
           q("INSERT INTO lumos_delivery(run_id,guid,state,updated_at) VALUES(?,?,'waiting',?)").run(id,guid,now());
-        }else id=insertRun({botId:cfg().botId,thread:h.parent_thread||'bot:'+cfg().botId,prompt,source:'lumos-handoff',originRequestId:'lumos-handoff-result:'+h.id});
-        q("UPDATE lumos_handoffs SET state='reported',followup_run=?,updated_at=? WHERE id=?").run(id,now(),h.id);
+        }else id=insertRun({botId:cfg().botId,thread:h.parent_thread||'bot:'+cfg().botId,prompt,source:'lumos-handoff',originRequestId:'lumos-handoff-result:'+h.id+part});
+        q('UPDATE lumos_handoffs SET state=?,followup_run=?,updated_at=? WHERE id=?').run(ended?'reported':'open_reported',id,now(),h.id);
         return id;
       });
       if(imessage)attachHostRun(followup,authority);

@@ -49,7 +49,8 @@ function advice(name, result) {
   return 'Use the retained result to take a different next step or explain the specific blocker.';
 }
 
-export function observeLocalStep(state, name, args, result) {
+// answer: marks the calls that came in one answer of the model.
+export function observeLocalStep(state, name, args, result, answer) {
   if (waiting.has(name) || (name==='worker_result' && !result?.error && !['done','stopped','error','paused','interrupted'].includes(result?.status)) ||
       result?.status === 'running' || result?.uncertain || result?.denied) {
     delete state.localProgress;
@@ -64,7 +65,11 @@ export function observeLocalStep(state, name, args, result) {
     !result.output && !result.stderr && /\bSelect-Object\b.*-Skip\s+\d+/i.test(args?.command);
   const target = paging ? {...args, command:args.command.replace(/-Skip\s+\d+/ig, '-Skip <offset>')}
     : result?.knownNonexecution ? args?.to : request;
-  history.push({name, request, key:digest([name, target, outcome])});
+  const key = digest([name, target, outcome]), before = history.at(-1);
+  // Several different assignments in one answer that are refused for one reason are one step: the model
+  // wrote them all before it saw the first refusal. (Task 3162 sent ten at once and was stopped as a loop.)
+  if (result?.knownNonexecution && answer !== undefined && before?.answer === answer && before.key === key && before.request !== request) return;
+  history.push({name, request, key, ...(answer === undefined ? {} : {answer})});
   if (history.length > 64) history.shift();
   const reads = name==='update_plan' ? state.localProgress?.reads ?? 0 :
     looksLikeInspection(name,args) ? (state.localProgress?.reads ?? 0)+1 : 0;

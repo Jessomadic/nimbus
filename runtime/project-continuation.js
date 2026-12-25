@@ -54,12 +54,9 @@ export class ProjectContinuation {
   }
   fingerprint(run,state){return recoveryFingerprint({run,state,query:this.query});}
 
-  pump({bootLeaders=null}={}) {
+  pump() {
     const results=[];
-    // Boot recovery shares the project safety checks without registering a
-    // persistent policy or granting project lifecycle authority.
-    const policies=bootLeaders ? bootLeaders.map(run_id=>({run_id,boot:true})) :
-      this.query('SELECT * FROM project_continuations WHERE stopped=0 AND (remaining=-1 AND expires=0 OR remaining>0 AND expires>?) ORDER BY run_id').all(this.now());
+    const policies=this.query('SELECT * FROM project_continuations WHERE stopped=0 AND (remaining=-1 AND expires=0 OR remaining>0 AND expires>?) ORDER BY run_id').all(this.now());
     for(const policy of policies){
       if(this.owned.has(policy.run_id))continue;
       // Only interrupted or paused leaders can resume (see the status gate below).
@@ -72,7 +69,6 @@ export class ProjectContinuation {
       if(this.withheld(policy.run_id))continue;
       const run=this.query('SELECT * FROM runs WHERE id=?').get(policy.run_id);
       if(!run||!run.checkpoint)continue;
-      if(policy.boot && (run.status!=='interrupted' || this.get(run.id)))continue;
       let state;try{state=JSON.parse(run.checkpoint);}catch{continue;}
       if(!Array.isArray(state?.messages)||state.noProgress||state.explicitStop||state.refusal||state.hostDenied||hasStructuredUncertainty(state))continue;
       const silence=run.status==='paused'&&state.providerRecovery?.code==='provider_inference_silence'&&policy.remaining===-1&&policy.expires===0;
@@ -103,12 +99,6 @@ export class ProjectContinuation {
         let child;try{child=JSON.parse(r.checkpoint);}catch{return true;}
         return !Array.isArray(child?.messages)||child.noProgress||child.explicitStop||child.refusal||child.hostDenied||!(r.status==='interrupted'||r.status==='paused'&&child.projectLimit);
       }))continue;
-      if(policy.boot){
-        this.resume(run.id,{reason:'Automatic coordinator recovery after restart',continuation:'Resume the existing request from this checkpoint. Use collected evidence, retrieve outstanding worker results and never repeat completed or uncertain effects. No new permission was granted.'});
-        this.event(run.id,'coordinator.recovered',{reason:'restart'});
-        results.push(run.id);
-        continue;
-      }
       this.db.exec('BEGIN IMMEDIATE');
       try{
         if(silence){

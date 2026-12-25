@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {projectConflict,folderInWork,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
+import {projectConflict,folderInWork,alreadyDone,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
 
 function fixture(){
   const db=new DatabaseSync(':memory:');
@@ -82,4 +82,22 @@ test('a switched-off cloud provider is refused, local never is',()=>{
   assert.match(providerOff('sol',c),/ChatGPT is turned off/);
   assert.equal(providerOff('local',c),'');
   assert.equal(providerOff('claude-opus',{claude:{enabled:true},cloud:{enabled:false}}),'');
+});
+test('an assignment that is already completed is shown once with its result, and starts when it is sent again',()=>{
+  const db=new DatabaseSync(':memory:'),query=sql=>db.prepare(sql);
+  db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO bots VALUES(22,'Orchestrator'),(2,'Builder'),(30,'QA');
+    CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,parent_run INTEGER,status TEXT,ended_at INTEGER);CREATE TABLE required_completion_bindings(run INTEGER,binding TEXT);
+    CREATE TABLE messages(id INTEGER PRIMARY KEY,run_id INTEGER,author TEXT,kind TEXT,body TEXT);CREATE TABLE tool_calls(run_id INTEGER,name TEXT,state TEXT,result TEXT);`);
+  const contract=n=>({version:2,outputRoot:'F:/x',inputPins:[{path:'review-'+n+'.md',sha256:'a'}],outputs:['review-'+n+'.json']});
+  const done=(id,bot,n,ended,status='done')=>{query('INSERT INTO runs VALUES(?,?,1,?,?)').run(id,bot,status,ended);query('INSERT INTO required_completion_bindings VALUES(?,?)').run(id,JSON.stringify({contract:contract(n)}));query("INSERT INTO messages(run_id,author,kind,body) VALUES(?,?,'text',?)").run(id,String(bot),'Verdict of '+id+': approved');};
+  done(10,30,'a',100);done(11,30,'b',200,'error');done(12,30,'c',300,'stopped');
+  const seen=alreadyDone(query,1,contract('a'));
+  assert.equal(seen.code,'already_completed');assert.equal(seen.completedRun,10);assert.match(seen.result,/Verdict of 10: approved/);assert.match(seen.error,/No other task of yours was completed after it/);
+  for(const n of ['b','c','d'])assert.equal(alreadyDone(query,1,contract(n)),null,'not completed: '+n);
+  assert.equal(alreadyDone(query,2,contract('a')),null,'another task may look for itself');
+  done(13,2,'build',400);assert.match(alreadyDone(query,1,contract('a')).error,/Completed after it: #13 \(Builder\)/);
+  query("INSERT INTO tool_calls VALUES(1,'ask_worker','done',?)").run(JSON.stringify(seen));
+  assert.equal(alreadyDone(query,1,contract('a')),null,'asked again on purpose');
+  // The second round is a result of its own.
+  done(14,30,'a',500);assert.equal(alreadyDone(query,1,contract('a')).completedRun,14);
 });

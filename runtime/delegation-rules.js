@@ -87,6 +87,23 @@ export function folderInWork(query, runId, text) {
   return null;
 }
 
+// The same assignment, with the same files and outputs, that this run already got back completed. It is
+// shown once, with what ended since; sent again it starts, because the work it looks at may have changed.
+// (Task 3162 had every review when it gave two of them out again: its own plan was an hour old.)
+export function alreadyDone(query, runId, contract) {
+  const same = JSON.stringify(contract), rows = query(`SELECT r.id, r.ended_at, w.name, b.binding FROM runs r JOIN bots w ON w.id=r.bot_id LEFT JOIN required_completion_bindings b ON b.run=r.id WHERE r.parent_run=? AND r.status='done' ORDER BY r.id`).all(Number(runId));
+  const prior = rows.filter(row => { try { return JSON.stringify(JSON.parse(row.binding)?.contract) === same; } catch { return false; } }).at(-1);
+  if (!prior) return null;
+  const shown = query("SELECT result FROM tool_calls WHERE run_id=? AND name='ask_worker' AND state='done' ORDER BY rowid DESC LIMIT 40").all(Number(runId))
+    .some(call => { try { const r = JSON.parse(call.result); return r.code === 'already_completed' && r.completedRun === prior.id; } catch { return false; } });
+  if (shown) return null;
+  const reply = query("SELECT body FROM messages WHERE run_id=? AND kind='text' AND author<>'user' ORDER BY id DESC LIMIT 1").get(prior.id)?.body;
+  const since = rows.filter(row => row.id !== prior.id && row.ended_at >= prior.ended_at).map(row => `#${row.id} (${row.name})`);
+  return { code: 'already_completed', completedRun: prior.id, result: String(reply || '').replace(/\s+/g, ' ').trim().slice(0, 700),
+    error: `${prior.name} already completed exactly this assignment as task #${prior.id}. Nothing was started. ` + (since.length ? `Completed after it: ${since.slice(-12).join(', ')}. ` : 'No other task of yours was completed after it. ') +
+      'Use its result and correct your plan. Only when the work it looked at has changed since, send the same call once more; then it starts.' };
+}
+
 // Tasks that this run delegated and that are still going on.
 export const activeChildren = (query, runId) => query('SELECT r.id, r.status, w.name FROM runs r JOIN bots w ON w.id=r.bot_id WHERE r.parent_run=? ORDER BY r.id').all(Number(runId))
   .filter(row => ACTIVE.has(row.status)).map(row => ({ runId: row.id, worker: row.name, status: row.status }));

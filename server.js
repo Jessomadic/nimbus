@@ -23,7 +23,7 @@ import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, ad
 import { config, saveConfig, ROOT } from './runtime/config.js';
 import { lumosFolder } from './runtime/lumos-folder.js';
 import {BranchHostSnapshot,branchHostApi} from './runtime/branch-host-snapshot.js';
-import {configureBranchHost,enqueueCommittedRun} from './runner.js';
+import {configureBranchHost,enqueueCommittedRun,selfRecovery} from './runner.js';
 import {compactConversation} from './runtime/compact.js';
 import {isLocalSlash,runLocalSlash} from './runtime/slash.js';
 import {createLumos} from './runtime/lumos.js';
@@ -994,7 +994,7 @@ for(const endpoint of ['create','tick'])route('POST','/private/scheduler/'+endpo
 const lumosContext=createLumosContext({db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,redact});
 const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
   insertRun:args=>insertQueuedRun(db,args,redact),enqueue:runId=>enqueueCommittedRun(runId),
-  memory:lumosMemoryHooks(),
+  memory:lumosMemoryHooks(),goesOn:id=>selfRecovery.goesOn(id),
   planTiers:async()=>{const [openai,claude]=await Promise.all([cloudStatus(),claudeStatus()]);return [...(openai.subscription?openaiCatalogTiers(openai,config()):[]),...(claude.ok?claude.allowedTiers||[]:[])];},
   classify:async(system,prompt)=>{
     const c=config();

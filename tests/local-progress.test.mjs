@@ -57,3 +57,12 @@ test('new pages, changed files, live processes and waiting on children do not im
   }
   assert.equal(state.noProgress,undefined);
 });
+test('assignments of one answer that are refused for one reason are one step; the same refusal in answer after answer is a loop',()=>{
+  const refused={status:'setup_hold',hold:true,knownNonexecution:true,code:'folder_in_work',error:'Task #5 is still running'};
+  const state={};let notice;
+  for(let n=0;n<10;n++)notice=step(state,'ask_worker',{to:'30',task:'review part '+n},refused,7);
+  assert.equal(notice,undefined);assert.equal(state.noProgress,undefined);assert.equal(state.localProgress.history.length,1);
+  assert.throws(()=>{for(let n=0;n<10;n++)step(state,'ask_worker',{to:'30',task:'reworded '+n},refused,8+n);},/kept repeating ask_worker/);
+  // Word for word the same call in one answer is still caught.
+  const same={};let caught=false;for(let n=0;n<4;n++)caught||=!!step(same,'ask_worker',{to:'30',task:'the same'},refused,7);assert.equal(caught,true);
+});

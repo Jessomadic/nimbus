@@ -16,13 +16,13 @@ const guid=n=>`aaaaaaaa-bbbb-4ccc-8ddd-${String(n).padStart(12,'0')}`;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 async function listen(handler){const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));return {server,url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(r=>server.close(r))};}
-async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName}={}){
+async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName,goesOn}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lumos-'));
   const db=new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,tools TEXT,template TEXT,model TEXT);
 CREATE TABLE rooms(id INTEGER PRIMARY KEY,name TEXT,lead_bot_id INTEGER,bots_can_talk INTEGER);
 CREATE TABLE room_members(room_id INTEGER,bot_id INTEGER);
-CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT);
+CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT,ended_at INTEGER,checkpoint TEXT);
 CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,body TEXT,run_id INTEGER);`);
   db.prepare("INSERT INTO bots VALUES(7,'Lumos',?,NULL,'auto')").run(JSON.stringify(['openbubbles_operation']));
   const sent=[],completed=[],reads=[],attachments=[];let n=0;
@@ -42,7 +42,7 @@ CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,b
   if(review){db.prepare("INSERT INTO bots VALUES(8,'Lumos memory reviewer','[]',NULL,'claude-sonnet')").run();db.prepare("INSERT INTO bots VALUES(9,'Lumos memory validator','[]',NULL,'terra')").run();}
   const config={lumos:{...LUMOS_DEFAULTS,...(review?{reviewerBotId:8,validatorBotId:9}:{}),...(ownerName?{ownerName}:{}),enabled,botId:7,homeDir:dir,ingressPort:0,bridgeUrl:bridge.url,completeUrl:relay.url+'/complete',topicTimeoutSeconds:2}};
   const runs=[];let classify=async()=>JSON.stringify({target:'CURRENT'});
-  const lumos=createLumos({db,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
+  const lumos=createLumos({db,goesOn,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
     insertRun:a=>Number(db.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,origin_request_id) VALUES(?,?,?,'queued',?,?)").run(a.botId,a.thread,a.prompt,a.source,a.originRequestId).lastInsertRowid),
     enqueue:id=>runs.push(id),classify:(s,p)=>classify(s,p),planTiers:async()=>['terra','claude-sonnet','claude-opus'],...(memory?{memory}:{}),log:{error(){}},clock:{setInterval:()=>({unref(){}}),clearInterval(){}}});
   // Use a fixed port-0 listener: start() with port 0 binds an ephemeral port.
@@ -426,6 +426,33 @@ test('handoffs: Lumos hands work to the Orchestrator, replies at once, and relay
   assert.equal(f.sent.at(-1).message,'Your dashboard is ready.');
   assert.ok(!f.completed.some(c=>String(c.guid).startsWith('handoff:')),'handoff results never touch the relay ledger');
   assert.deepEqual(f.lumos.handoff({id:7},{action:'list'},origin.id).handoffs.map(x=>[x.state,x.status]),[['reported','done']]);
+});
+
+test('a pause of handed-off work is no end: no message for a short one, one for a standstill, and the result still arrives',async t=>{
+  let own=false;const f=await fixture(t,{goesOn:()=>own});
+  f.post(f.webhook(1,'build me a weather dashboard'));await settle(f);
+  const origin=f.db.prepare('SELECT * FROM runs').get();
+  f.db.prepare("INSERT INTO bots(id,name,tools,template,model) VALUES(22,'Orchestrator','[]','orchestrator','auto')").run();
+  const told=()=>f.db.prepare("SELECT * FROM runs WHERE origin_request_id LIKE 'lumos-handoff-result:%' ORDER BY id").all();
+  const start=()=>f.lumos.handoff({id:7},{task:'Build the weather dashboard.'},origin.id).runId;
+  const rest=(id,status,seconds)=>f.db.prepare("UPDATE runs SET status=?,last_error='Local model kept repeating ask_worker',ended_at=unixepoch()-?,checkpoint=? WHERE id=?").run(status,seconds,JSON.stringify({plan:{steps:[{step:'Write the page',status:'completed'},{step:'Test it',status:'in_progress'}]}}),id);
+  const one=start();
+  for(const status of ['paused','interrupted','needs_review']){rest(one,status,24);f.lumos.checkHandoffs();}
+  assert.equal(told().length,0,'24 seconds of standstill are not worth a message');
+  own=true;rest(one,'paused',3600);f.lumos.checkHandoffs();assert.equal(told().length,0,'Nimbus goes on by itself');
+  own=false;f.lumos.checkHandoffs();f.lumos.checkHandoffs();
+  assert.equal(told().length,1);
+  assert.match(told()[0].prompt,/stands still[\s\S]*has not failed[\s\S]*kept repeating ask_worker[\s\S]*Write the page: completed[\s\S]*Test it: in_progress[\s\S]*Never say that it failed or was not built/);
+  assert.doesNotMatch(told()[0].prompt,/final report/);
+  f.finishRun(told()[0].id,'done','It stands still at the test.');await settle(f);assert.equal(f.sent.at(-1).message,'It stands still at the test.');
+  f.finishRun(one,'done','Dashboard built and checked.');f.lumos.checkHandoffs();f.lumos.checkHandoffs();
+  assert.equal(told().length,2,'the real result is not lost');assert.match(told()[1].prompt,/status: done[\s\S]*Dashboard built and checked/);
+  f.finishRun(told()[1].id,'done','Your dashboard is ready.');await settle(f);assert.equal(f.sent.at(-1).message,'Your dashboard is ready.');
+  // Told that it stands still, then he stops it: he knows.
+  const two=start();rest(two,'paused',3600);f.lumos.checkHandoffs();assert.equal(told().length,3);
+  rest(two,'stopped',0);f.lumos.checkHandoffs();assert.equal(told().length,3);
+  // Waiting for a model for more than six hours is worth one message that asks nothing of him.
+  own=true;const three=start();rest(three,'paused',7*3600);f.lumos.checkHandoffs();assert.equal(told().length,4);assert.match(told()[3].prompt,/goes on by itself as soon as it can; they do not have to do anything/);
 });
 
 test('handoffs from a Nimbus chat report back into that chat, not over iMessage',async t=>{
