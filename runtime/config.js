@@ -116,6 +116,7 @@ export function validateConfig(c) {
     const n=c.workers[field];
     if(n!=null && (!Number.isSafeInteger(n)||n<1||n>1000000))throw new Error('Invalid worker '+field);
   }
+  if(c.workers.strictChecks!=null && typeof c.workers.strictChecks!=='boolean')throw new Error('Invalid strict check setting');
   if(c.workers.autoResolveBlockers!=null && typeof c.workers.autoResolveBlockers!=='boolean')throw new Error('Invalid blocker recovery setting');
   if(c.local.external && (c.local.managed.enabled || c.local.managed.autoStart))throw new Error('An external inference server cannot auto-start on this PC');
   const fast=c.local.fast;

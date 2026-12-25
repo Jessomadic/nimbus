@@ -42,7 +42,7 @@ function continuesFile(state, name, result) {
 export function madeChange(name, args, result) {
   const command = ['exec_command','shell'].includes(name) ? String(args?.command || '') : '';
   const change = /\b(?:writeFile|appendFile|copyFile|rename|unlink|mkdir|rm)(?:Sync)?\s*\(|\b(?:set-content|add-content|out-file|copy-item|move-item|remove-item|new-item|robocopy|xcopy)\b|\bnode\s+--test\b|\bnpm\s+(?:run|test)\b/i;
-  const acted = change.test(command) || ['write_file','apply_patch','run_checks'].includes(name) ||
+  const acted = change.test(command) || ['write_file','apply_patch','run_checks','try_faults'].includes(name) ||
     (name === 'shared_note' && result?.saved) || (name === 'self_update' && args?.action !== 'status') ||
     (name === 'ask_worker' && result?.runId && !result.reused);
   // "node --test …; something else" ends with the exit code of the last command.

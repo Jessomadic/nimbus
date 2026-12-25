@@ -27,7 +27,7 @@ const families = new Map(Object.entries({
   read: 'read_file log_read view_image',
   find: 'list_files code_search project_map file_manifest',
   edit: 'write_file apply_patch',
-  test: 'run_checks check_links security_scan health_probe',
+  test: 'run_checks try_faults check_links security_scan health_probe',
   compare: 'git_inspect git_diff change_impact document_compare',
   plan: 'update_plan', handoff: 'ask_worker', team: 'team_status worker_result',
   history: 'task_history', research: 'research_search research_fetch knowledge_search scholar_search',

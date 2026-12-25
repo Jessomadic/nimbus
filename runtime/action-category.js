@@ -12,7 +12,7 @@
 // Every tool must be listed: tests/action-category.test.mjs fails on one that is not.
 export const CATEGORIES={
   read:['read_file','log_read','shared_note','code_search','knowledge_search','list_files','task_history','memory_recall','research_fetch','research_search','scholar_search','document_structure','git_diff','git_inspect'],
-  run:['exec_command','write_stdin','shell','run_checks','security_scan','check_links','health_probe'],
+  run:['exec_command','write_stdin','shell','run_checks','try_faults','security_scan','check_links','health_probe'],
   change:['apply_patch','write_file','self_update','automation_schedule','table_export','report_compose','source_register','set_model_waterfall','mcp_connector_scope','task_lifecycle_reconcile','openbubbles_operation','lumos_speak','lumos_reminder'],
   plan:['update_plan','ask_worker','worker_result','send_child_context','request_user_input','question_inbox','answer_worker_question','escalate_worker_question','request_tool','tool_request_status','project_recovery','project_successor_handoff','lumos_handoff','fail_task'],
   look:['view_image','browser','design_render','browser_inspect','browser_table','responsive_audit'],

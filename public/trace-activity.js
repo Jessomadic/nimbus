@@ -138,7 +138,7 @@ const updateActions = {status: 'Checking Nimbus update status', snapshot: 'Savin
 const browserActions = {open: 'Opening a web page', navigate: 'Navigating to a web page', tabs: 'Checking browser tabs', snapshot: 'Reading a web page', click: 'Clicking a page control', fill: 'Filling a page field', press: 'Pressing a key', select: 'Selecting a page option', back: 'Going back a page', screenshot: 'Capturing a page screenshot', close: 'Closing a browser tab'};
 const descriptions = {
     code_search: 'Searching project code', project_map: 'Inspecting the project structure', dependency_graph: 'Mapping project dependencies', change_impact: 'Checking which code a change affects',
-    test_discover: 'Finding project checks', run_checks: 'Running project checks', security_scan: 'Checking code for security issues',
+    test_discover: 'Finding project checks', run_checks: 'Running project checks', try_faults: 'Trying deliberate faults in a copy', security_scan: 'Checking code for security issues',
     git_inspect: 'Checking repository status', git_diff: 'Reviewing code changes', git_commit_plan: 'Preparing a commit plan', git_sync_plan: 'Checking repository sync status', git_push_preflight: 'Checking whether changes are ready to push',
     github_pr_inspect: 'Inspecting a pull request', github_actions_inspect: 'Inspecting build and test results',
     host_snapshot: 'Checking system resources', process_inspect: 'Inspecting running processes', service_inspect: 'Checking service status', health_probe: 'Checking service health', log_read: 'Reading a log', file_manifest: 'Checking files and integrity', artifact_inventory: 'Finding saved artifacts',

@@ -152,6 +152,7 @@ function purpose(step) {
       return 'update the project files';
     }
     case 'run_checks': return tests(Array.isArray(input.files) ? input.files.join(' ') : step.label || '');
+    case 'try_faults': return 'check whether the tests would notice a mistake';
     case 'write_stdin': return input.terminate ? 'stop a running process' : input.chars ? 'send input to a running process' : 'check for results from the previous step';
     case 'shared_note': return Object.hasOwn(input,'content') ? 'save notes for the team' : 'review the team’s notes';
     case 'task_history': if (input.callId) return 'review the saved result of an earlier step'; break;

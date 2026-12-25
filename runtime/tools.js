@@ -116,6 +116,7 @@ export async function buildTools(bot,{openBubblesAuthority,conversationOnly=fals
   // Memory requires an explicit persisted memory_recall grant.
   if(bot.template!=='orchestrator')for(const name of ['question_inbox','answer_worker_question','escalate_worker_question'])allowed.delete(name);
   if (allowed.has('ask_worker')) {allowed.add('worker_result');if(bot.template==='orchestrator')allowed.add('send_child_context');}
+  if (allowed.has('run_checks')) allowed.add('try_faults'); // the same authority: it runs the tests of the project, in a copy
   const tools = coreTools.filter(t => allowed.has(t.function.name) && (t.function.name!=='openbubbles_operation'||isHostAuthority(openBubblesAuthority)));
   if(conversationOnly)return {tools:conversationToolDefinitions(tools),bindings:new Map(),errors:[]};
   const definitions = { ...config().mcpServers }, pluginDefinitions={}, pluginRows=new Map();

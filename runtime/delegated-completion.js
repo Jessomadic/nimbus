@@ -96,7 +96,7 @@ export function inspectDelegatedCompletion({binding,run,rows,signal,requiredComp
  }
   // A later modifying/executing action invalidates earlier successful checks.
   // Read-only inspection is allowed after checks. Conservative on unknown tools.
-  const reads=new Set(['read_file','list_files','code_search','project_map','worker_result','tool_catalog','capabilities','update_plan']);
+  const reads=new Set(['read_file','list_files','code_search','project_map','worker_result','tool_catalog','capabilities','update_plan','try_faults']); // try_faults works in copies only
   // Successful required checks form a verification cohort. Other executions,
   // including failed checks, may have side effects and invalidate earlier checks.
   // An earlier passing run of a required check belongs to the same verification cohort; it

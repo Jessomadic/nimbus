@@ -40,6 +40,7 @@ import {executionPreflight,localBrief} from './runtime/prompts.js';
 import { setQuestionRouter } from './runtime/questions.js';
 import { QuestionRouter } from './runtime/question-routing.js';
 import {policyCommand as specialistPolicyCommand} from './runtime/toolsets/engineering.js';
+import {executeSpecialist} from './runtime/toolsets/index.js';
 import {observeProgress,taskTimeExceeded} from './runtime/progress-execution.js';
 import {assignmentLimit,assignmentBudget,chargeToolAttempt,toolBudgetFeedback} from './runtime/tool-budget.js';
 import {fitInferenceMessages,withoutThinking} from './runtime/inference-context.js';
@@ -71,6 +72,7 @@ import {projectConflict,folderInWork,activeChildren,alternativeWorkers,collectab
 import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {reviews} from './runtime/citations.js';
+import {checkOutcome,startNote,reviewGaps,gapMessage,gapNote} from './runtime/strict-checks.js';
 import {commandHint} from './runtime/command-docs.js';
 import {madeChange,historyShortened,observeAssignment,observeInspection,observeRepeatedChange,observeSameResult,observeSameOutcome,observeTestProgress,resultHint} from './runtime/inspection-streak.js';
 import {observeLocalStep,refuseLocalReplay} from './runtime/local-progress.js';
@@ -371,7 +373,7 @@ export function taskResult(id) {
   const budget=state?{executionMode:progress?'progress':'bounded',actionLimit:progress?null:limit,actionsUsed:progress?Math.max(0,Math.trunc(Number(state.steps)||0)):used,actionRemaining:progress?null:Math.max(0,limit-used),attemptLimit:progress?null:attemptLimit,attemptsUsed:attempts,attemptRemaining:progress?null:Math.max(0,attemptLimit-attempts),continuation:Number(state.resumeCount||0)}:null;
   const delegations=q('SELECT r.id,r.bot_id,b.name AS worker_name,r.status,r.started_at,r.ended_at,r.last_error FROM runs r LEFT JOIN bots b ON b.id=r.bot_id WHERE r.parent_run=? ORDER BY r.id').all(run.id);
   const completion=completionStatus(run,state,{bindingPresent:!!q('SELECT 1 FROM required_completion_bindings WHERE run=?').get(run.id),outputCaptureRecorded:!!q('SELECT 1 FROM completion_output_captures WHERE run=?').get(run.id)});
-  return {...visible,reply:reply?.body||null,budget,delegations,completion,questions:questionRouter.pendingForRun(run.id,{descendants:true}),coordinatorQuestions:questionRouter.pendingForCoordinator(run.id),toolRequests:toolDevelopment.list({runId:run.id,limit:20}).requests.map(toolRequestSummary)};
+  return {...visible,reply:reply?.body||null,...(state?.startCheck?.passedBefore?{checkPassedBeforeWork:'The declared check already passed before this task began. Unless an earlier attempt did the work, it does not test it; look at the change itself.'}:{}),budget,delegations,completion,questions:questionRouter.pendingForRun(run.id,{descendants:true}),coordinatorQuestions:questionRouter.pendingForCoordinator(run.id),toolRequests:toolDevelopment.list({runId:run.id,limit:20}).requests.map(toolRequestSummary)};
 }
 export function resumeRun(id,options={},internal={}) {
   scopedDispatch(id);
@@ -735,6 +737,25 @@ async function execute(runId,prompt) {
     const coordinating=bot.template==='orchestrator' && !inspection && !attention && !questionRouter.isHostRecoveryRun(runId);
     const currentExecutionPreflight=(tools=available.tools)=>executionPreflight(tools,config().workers.permissionMode)+(coordinating?'\n'+continuationGuidance:'')+
       (assignment?'\nUse exact paths from the assignment and receipts. Verify similarly named paths before writing. Reuse existing evidence. A different shell command reading the same file is still an inspection. If a prerequisite is missing, call fail_task with the specific blocker.':'');
+    const strict=()=>c.workers.strictChecks!==false; // see runtime/strict-checks.js
+    // The declared check runs once before the work, so the worker starts from what is wrong now.
+    if(assignment&&strict()&&!state.startCheck&&!state.steps&&allowed.has('run_checks')){
+      state.startCheck={ran:false};
+      const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(runId)?.binding||'null')?.contract,outcomes=[];
+      for(const {args} of contract?.version===2?contract.checks.slice(0,3):[]){
+        if(args.runner!=='node_test'||requiresApproval(bot,'run_checks',{...args,command:specialistPolicyCommand('run_checks',args,{workspace:cwd})},config().workers.permissionMode))continue;
+        setStatus(bot.id,'working','Running the check once before the work');
+        try{outcomes.push(checkOutcome(await executeSpecialist('run_checks',args,{workspace:cwd,signal}),contract.outputs));}
+        catch(error){signal.throwIfAborted();event(runId,'assignment.start_check_failed',{error:error.message});}
+      }
+      const note=startNote(outcomes);
+      if(note){
+        const ran=outcomes.filter(o=>o.ran);state.startCheck={ran:true,passedBefore:ran.every(o=>o.passedBefore)};
+        state.messages.push({role:'user',content:redact(note)});
+        event(runId,'assignment.start_check',{passedBefore:state.startCheck.passedBefore,failing:ran.flatMap(o=>o.failing.map(f=>f.name)),waiting:ran.flatMap(o=>o.waiting),passing:ran.flatMap(o=>o.passing)});
+      }
+      save();
+    }
     const continueRoutineWork=()=>{
       if(!coordinating || state.noProgress || state.hostDenied || state.refusal)return false;
       // A project orchestrator working on an assignment recovers its own workers the same way.
@@ -755,6 +776,18 @@ async function execute(runId,prompt) {
       state.messages.pop();reply=null;
       state.messages.push({role:'user',content:'Nimbus host reminder (no new owner message or permission): '+continuationGuidance+' Check whether the next step is already covered. If it is, do it now. Otherwise name the precise missing decision instead of asking for a generic resume.'});
       event(runId,'coordinator.continuing',{reason:'routine_resume',steps:state.steps});
+      save();return true;
+    };
+    // Changed code is finished only when somebody who did not write it has checked its final state.
+    const continueStrictReview=()=>{
+      if(!coordinating||!strict()||state.noProgress||state.hostDenied||state.refusal)return false;
+      const gaps=reviewGaps(q,runId);if(!gaps.length)return false;
+      const key=gaps.map(gap=>gap.key+gap.needsReview+gap.needsFaults).join('|');
+      if(state.strictReview?.key===key&&state.strictReview.count>=2)return false; // said twice; the report names it instead
+      state.strictReview={key,count:(state.strictReview?.key===key?state.strictReview.count:0)+1};
+      state.messages.pop();reply=null;
+      state.messages.push({role:'user',content:gapMessage(gaps,q('SELECT id,name,template FROM bots ORDER BY id').all().filter(worker=>worker.id!==bot.id&&!projectConflict(q,runId,worker.id)))});
+      event(runId,'coordinator.review_missing',{folders:gaps.map(({root,needsReview,needsFaults,proofless})=>({root,needsReview,needsFaults,proofless}))});
       save();return true;
     };
     const continueIncompleteStage=()=>{
@@ -828,7 +861,7 @@ async function execute(runId,prompt) {
           if(target!==path.resolve(inspection.artifact_path))return{error:'An investigation may write only its assigned evidence report.'};
           for(let current=target;current!==path.dirname(current);current=path.dirname(current))if(fs.existsSync(current)&&fs.lstatSync(current).isSymbolicLink())return{error:'Investigation report paths must not follow symbolic links.'};
         }
-        const approvalArgs=name==='run_checks'?{...args,command:specialistPolicyCommand(name,args,{workspace:cwd})}:args;
+        const approvalArgs=['run_checks','try_faults'].includes(name)?{...args,command:specialistPolicyCommand(name,args,{workspace:cwd})}:args;
         await approval(bot,run,name,approvalArgs,signal);
         q("UPDATE runs SET status='running' WHERE id=?").run(runId);
         scopedDispatch(runId);
@@ -1045,7 +1078,7 @@ async function execute(runId,prompt) {
               state.messages.push({role:'assistant',content:reply});
               if(takeContext().length){reply=null;continue;}
               if(await continuePendingQuestions())continue;
-              if(await collectDelegations()||checkDispatch()||continueRoutineWork())continue;
+              if(await collectDelegations()||checkDispatch()||continueRoutineWork()||continueStrictReview())continue;
               if(continueIncompleteStage())continue;
               state.messages.pop();
               if(state.closing){reply=state.closing.reply;state.messages.length=state.closing.at;delete state.closing;break;}
@@ -1092,7 +1125,7 @@ async function execute(runId,prompt) {
           state.messages.push({role:'assistant',content:reply});
           if(takeContext().length){reply=null;continue;}
           if(await continuePendingQuestions())continue;
-          if(await collectDelegations()||checkDispatch()||continueRoutineWork())continue;
+          if(await collectDelegations()||checkDispatch()||continueRoutineWork()||continueStrictReview())continue;
           if(continueIncompleteStage())continue;
           state.messages.pop();break;
           }
@@ -1120,6 +1153,7 @@ async function execute(runId,prompt) {
     }
     if(reply==null)throw Object.assign(new Error('Model attempts exhausted; checkpoint retained.'),{pause:true});
     if(!String(reply).trim())throw Object.assign(new Error('The worker returned an empty result; checkpoint retained.'),{pause:true});
+    if(coordinating&&strict()){const gaps=reviewGaps(q,runId);if(gaps.length)reply+=gapNote(gaps);}
     if(questionRouter.pendingForCoordinator(runId).length)throw Object.assign(new Error('A question arrived at completion; retained coordinator requires continuation'),{pause:true,code:'question_completion_race'});
     state.messages.push({role:'assistant',content:reply});save();
     if(keepConversation)q('INSERT INTO worker_history (bot_id,thread,messages) VALUES (?,?,?) ON CONFLICT(bot_id,thread) DO UPDATE SET messages=excluded.messages,updated_at=unixepoch()').run(bot.id,run.thread,encodeRedacted(withoutThinking(state.messages)));
