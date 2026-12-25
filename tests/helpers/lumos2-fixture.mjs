@@ -20,7 +20,7 @@ export const guid=n=>'aaaaaaaa-bbbb-4ccc-8ddd-'+String(n).padStart(12,'0');
 export const SCHEMA=`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,tools TEXT,template TEXT,model TEXT);
 CREATE TABLE rooms(id INTEGER PRIMARY KEY,name TEXT,lead_bot_id INTEGER,bots_can_talk INTEGER);
 CREATE TABLE room_members(room_id INTEGER,bot_id INTEGER);
-CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT);
+CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT,ended_at INTEGER);
 CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,body TEXT,run_id INTEGER);`;
 // Removed once every test has closed its databases.
 const made=[];after(()=>{for(const dir of made)try{fs.rmSync(dir,{recursive:true,force:true});}catch{}});
