@@ -69,6 +69,8 @@ export class Terminals {
     // Asking "is it done yet" every few seconds costs a model a whole turn each time (task 3202: nine times for one
     // test run). While a command prints nothing new, the answer waits for its end or its next output.
     if(input===undefined&&!args.terminate)for(const until=Date.now()+QUIET_WAIT_MS;session.child&&session.state.status==='running'&&Date.now()<until&&fs.statSync(path.join(this.dir,session.id+'.log')).size<=(Number(args.offset)||0);)await this.wait(session,250);
+    // The last text and the end of a command belong together; without this the end took another turn.
+    if(input===undefined&&!args.terminate&&session.child&&session.state.status==='running')await this.wait(session,750);
     return this.read(owner,args);
   }
   async close() {
