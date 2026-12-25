@@ -112,7 +112,7 @@ test('end to end: the stuck worker is corrected by its coordinator and finishes'
   const thoughts=log.filter(x=>x.tool);assert.ok(thoughts.length>10);for(const x of thoughts)assert.equal(x.thought,'my reason for '+x.tool,'every step still knows why it was made');
 });
 
-for(const how of ['an orderly restart','a power cut'])test('end to end: after '+how+' while the coordinator waits, both tasks go on by themselves',{timeout:120000},async t=>{
+for(const how of ['an orderly restart','a power cut','the end of another task'])test('end to end: after '+how+' while the coordinator waits, '+(how.startsWith('the end')?'it hears of it at once':'both tasks go on by themselves'),{timeout:120000},async t=>{
   let app,model,db;const stop=async()=>{if(app&&app.exitCode===null){app.kill();await new Promise(r=>app.once('exit',r));}};t.after(async()=>{db?.close();await stop();model?.closeAllConnections();model?.close();});
   const repo=fileURLToPath(new URL('..',import.meta.url)),dir=temp(t,'nimbus-wait-'),data=path.join(dir,'data');fs.mkdirSync(data,{recursive:true});
   const port=()=>new Promise(r=>{const s=http.createServer().listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});}),modelPort=await port();let appPort=await port(),workerId,hold=true;
@@ -131,6 +131,14 @@ for(const how of ['an orderly restart','a power cut'])test('end to end: after '+
   await start();const root=await api('POST','/api/templates/orchestrator/add',{}),made=await api('POST','/api/bots',{name:'Maker',role:'Answers'});workerId=made.id;await api('PATCH','/api/bots/'+made.id,{parent_bot_id:root.id});await api('POST','/api/threads/bot:'+root.id+'/messages',{text:'Please ask Maker.'});
   const {DatabaseSync}=await import('node:sqlite');db=new DatabaseSync(path.join(data,'nimbus.db'),{readOnly:true});const until=async(what,check)=>{for(let i=0;i<200;i++){if(check())return;await sleep(100);}throw new Error('waited for '+what+' '+JSON.stringify(db.prepare('SELECT id,status,last_error FROM runs').all())+out.slice(-300));};
   await until('the wait',()=>db.prepare("SELECT 1 FROM tool_calls WHERE name='worker_result' AND state='running'").get()&&db.prepare('SELECT status FROM runs WHERE id=2').get()?.status==='waiting_local');
+  if(how==='the end of another task'){
+    const write=new DatabaseSync(path.join(data,'nimbus.db'));write.exec('PRAGMA busy_timeout=5000');
+    write.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,parent_run,ended_at) VALUES(?,'bot:1','x','done','x',1,unixepoch()-60)").run(workerId);const heard=()=>db.prepare("SELECT result FROM tool_calls WHERE run_id=1 AND name='worker_result' AND state='done'").all().map(x=>JSON.parse(x.result)).filter(x=>x.alsoEnded);
+    await sleep(2500);assert.equal(heard().length,0,'what ended before the wait is not news');
+    write.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,parent_run,ended_at) VALUES(?,'bot:1','x','done','x',1,unixepoch())").run(workerId);write.close();
+    await until('the news',()=>heard().length>0);assert.deepEqual(heard()[0].alsoEnded,[{runId:4,worker:'Maker',status:'done'}]);assert.match(heard()[0].note,/#4\. Collect it with worker_result[\s\S]*wait for #2 again/);
+    hold=false;await until('the end',()=>db.prepare('SELECT status FROM runs WHERE id=1').get().status==='done');assert.equal(heard().length,1,'said once');return;
+  }
   if(how==='a power cut')await stop();else{
     await api('POST','/api/admin/shutdown',{});await new Promise(r=>app.exitCode!==null?r():app.once('exit',r));
     assert.deepEqual(db.prepare('SELECT id,status FROM runs ORDER BY id').all().map(r=>r.id+' '+r.status),['1 interrupted','2 interrupted']);assert.equal(db.prepare("SELECT count(*) n FROM tool_calls WHERE state IN ('running','uncertain')").get().n,0);

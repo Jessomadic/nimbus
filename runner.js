@@ -70,7 +70,7 @@ import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,folderInWork,alreadyDone,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
-import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,lookLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
+import {endedMeanwhile,reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,lookLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {reviews} from './runtime/citations.js';
 import {checkOutcome,startNote,reviewGaps,gapMessage,gapNote} from './runtime/strict-checks.js';
@@ -922,10 +922,12 @@ async function execute(runId,prompt) {
               // task needs a look. Every turn in between costs the worker about 100 seconds, because
               // the shared model has to read its conversation again, so there is no look without a
               // reason before 15 minutes.
-              const until=Date.now()+900000;
+              const until=Date.now()+900000,since=Math.floor(Date.now()/1000);let looked=Date.now();
               while(Date.now()<until){signal.throwIfAborted();const review=pendingReviews.get(runId);
                 if(review?.childId===Number(id)){pendingReviews.delete(runId);return{...taskResult(id),progress:runProgress(id),needsYourReview:reviewAdvice(id,review)};}
                 if(hasRunContext(runId,state))return{...taskResult(id),progress:runProgress(id),newInstruction:'A newer instruction for you has arrived and follows. Read it before you wait again; the task goes on meanwhile.'};
+                if(Date.now()-looked>=1000){looked=Date.now();const others=endedMeanwhile(q,runId,id,since);
+                  if(others.length)return{...taskResult(id),progress:runProgress(id),alsoEnded:others,note:'Another task of yours has ended: '+others.map(o=>'#'+o.runId).join(', ')+'. Collect it with worker_result and give out what can follow it; then wait for #'+id+' again, which goes on meanwhile.'};}
                 const child=taskResult(id),inbox=questionRouter.pendingForCoordinator(runId);if(inbox.length||child.questions.length||['done','error','stopped','paused','interrupted','needs_review','waiting_tool','waiting_input'].includes(child.status))return{...child,coordinatorQuestions:inbox,...(child.status==='done'?{}:{progress:runProgress(id)})};await new Promise(r=>setTimeout(r,100));}
               return{...taskResult(id),progress:runProgress(id)};
             }finally{markTraceWaiting(runId,'worker_result',false);release=await workerSlots.acquire(signal);if(!signal.aborted){state.childSeen={...state.childSeen,[id]:Date.now()};setStatus(bot.id,'working','Collecting delegated results');}}

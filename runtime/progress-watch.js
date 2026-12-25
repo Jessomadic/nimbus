@@ -45,6 +45,12 @@ export function reviewAnswered(state,now=Date.now()){
   state.review={since:now,calls:0,asked:state.review?.asked||0,freshStarts:starts+1};
 }
 
+// Other tasks of the same coordinator that ended while it waited for this one. (Task 3162 waited for a security
+// review; the QA part beside it had ended, and its next part started nine minutes later.)
+export function endedMeanwhile(query,parentId,waitingFor,since){
+  return query("SELECT r.id AS runId,w.name AS worker,r.status FROM runs r JOIN bots w ON w.id=r.bot_id WHERE r.parent_run=? AND r.id<>? AND r.status IN ('done','error','stopped','needs_review') AND r.ended_at>=? ORDER BY r.id").all(Number(parentId),Number(waitingFor),since);
+}
+
 // A pause or restart is not time without a result, and a look asked for before it was lost with it.
 export function reviewResumed(state,now=Date.now()){
   if(state.review)state.review={...state.review,since:now,calls:0,open:false};
