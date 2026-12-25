@@ -22,7 +22,7 @@ registerHooks({load(url,ctx,next){
  return{format:'module',source,shortCircuit:true};
 }});
 const {db,q}=await import('../db.js'),runner=await import('../runner.js');
-const {checkOutcome,startNote,reviewGaps,gapMessage,gapNote}=await import('../runtime/strict-checks.js');
+const {checkOutcome,startNote,reviewGaps,gapMessage,gapNote,testSummary,withoutDumps}=await import('../runtime/strict-checks.js');
 const {localBrief}=await import('../runtime/prompts.js');
 const {buildTools}=await import('../runtime/tools.js');
 test.after(async()=>{await runner.drainRuntime();db.close();try{fs.rmSync(own,{recursive:true,force:true,maxRetries:5,retryDelay:100});}catch{/* temporary */}});
@@ -98,6 +98,38 @@ test('a check that passes before the work is reported to everybody',async()=>{
  plan=[w.ask,{content:'Handed over.'},text=>{first=text;return w.build[0];},...w.build.slice(1),{content:'All finished.'},text=>{gate=text;return{content:'All finished.'};},{content:'All finished.'}];
  const id=start();assert.equal((await settled(id)).status,'done');const child=q('SELECT id FROM runs WHERE parent_run=?').get(id).id;
  assert.match(first,/It passes already\. Either an earlier attempt did this work, or the check does not test it/);assert.match(runner.taskResult(child).checkPassedBeforeWork,/already passed before this task began/);assert.ok(gate.includes(`The check of task #${child} passed before the work began, so it proves nothing about it`));
+});
+test('the report of an earlier review does not count for a new one',async()=>{
+ const w=work('five'),r=review(w,'five-review'),file=path.join(own,'data','bots',String(reviewer),'artifacts','five-review','receipt.json');fs.writeFileSync(file,'{"verdict":"approved"}');const old=Date.now()/1000-3600;fs.utimesSync(file,old,old);
+ const look=r.look,fresh=m=>({...m,tool_calls:m.tool_calls.map(c=>({...c,id:c.id+'-'+Math.random().toString(36).slice(2)}))}),args=()=>fresh(look[2]),read=()=>fresh(look[3]);let first='',told='';
+ plan=[r.ask,{content:'Handed over.'},text=>{first=text;return args();},read,{content:'Approved.'},text=>{told=text;return look[1];},args,read,{content:'Reviewed anew.'},{content:'Finished.'}];
+ const id=start(),end=await settled(id);assert.equal(end.status,'done',end.last_error);const child=q('SELECT id,status FROM runs WHERE parent_run=?').get(id);assert.equal(child.status,'done');
+ assert.match(first,/left from an earlier task: .*receipt\.json/);assert.match(first,/It passes already, because of old reports/);assert.match(told,/written before your task began/);
+ assert.equal(runner.taskResult(child.id).reply,'Reviewed anew.');assert.equal(runner.taskResult(child.id).checkPassedBeforeWork,undefined,'an old report says nothing about the check');assert.ok(fs.statSync(file).mtimeMs>Date.now()-60000);
+ assert.match(startNote([],{oldReports:['a.json']}),/left from an earlier task: a\.json/);
+});
+test('a new instruction reaches a coordinator that waits for a worker, without a restart, and replaces the older notes',async()=>{
+ const {queueExplicitRunContext,hasRunContext}=await import('../runtime/run-context.js');const w=work('six');let seen='',release;const gate=new Promise(r=>release=r);
+ plan=[w.ask,text=>call('worker_result',{runId:q('SELECT max(id) id FROM runs').get().id})];const usual=globalThis.strictProvider;
+ globalThis.strictProvider=async(messages,options)=>{const text=messages.map(m=>m.content||'').join('\n');if(text.includes('Task from Lead')&&!text.includes('You are Lead')){await gate;}return usual(messages,options);};
+ try{
+  const id=start();q("UPDATE runs SET source='lumos' WHERE id=?").run(id);
+  for(let i=0;i<500&&!q("SELECT 1 FROM tool_calls WHERE run_id=? AND name='worker_result' AND state='running'").get(id);i++)await new Promise(r=>setTimeout(r,20));
+  plan=[...w.build,text=>{seen=text;return{content:'All finished.'};},{content:'All finished.'},{content:'All finished.'}];
+  const sent=queueExplicitRunContext(id,{text:'Do it in another order.',requestId:'newer-1',supersede:true});assert.ok(sent.id);assert.equal(queueExplicitRunContext(id,{text:'Do it in another order.',requestId:'newer-1',supersede:true}).replayed,true);
+  await new Promise(r=>setTimeout(r,600));release(); // the wait ended while the worker was still busy
+  const end=await settled(id);assert.equal(end.status,'done',end.last_error);assert.match(seen,/A newer instruction for you has arrived/);assert.match(seen,/replaces the earlier ones\): Do it in another order\./);
+  const state=JSON.parse(end.checkpoint);assert.equal(hasRunContext(id,state),false);
+  assert.throws(()=>queueExplicitRunContext(id,{text:'x',requestId:'y',supersede:'yes'}),/true or false/);assert.throws(()=>queueExplicitRunContext(id,{text:'x',requestId:'y'}),/not eligible/);
+ }finally{release();globalThis.strictProvider=usual;}
+});
+test('the failed tests stand in front of the raw output, and printed files are left out',()=>{
+ const dump='x\n'.repeat(400),stdout=`not ok 1 - long\n  ---\n  error: |-\n    no match /x/. Input:\n${dump}  code: 'E'\n  actual: |-\n${'y\n'.repeat(1200)}  expected: 1\n  ...\nok 2 - fine\n`;
+ const s=testSummary('node_test',{pass:false,stdout});assert.equal(s.passing,1);assert.deepEqual(s.failing.map(f=>f.name),['long']);assert.match(s.failing[0].message,/left out here/);
+ const short=withoutDumps(stdout);assert.ok(short.length<1500,String(short.length));assert.match(short,/characters left out\)\n {2}code/);assert.match(short,/ok 2 - fine/);assert.equal(withoutDumps('ok 1 - a\n'),'ok 1 - a\n');
+ const python='x'.repeat(5)+'\n'+'='.repeat(70)+'\nFAIL: test_a (dev.T.test_a)\n'+'-'.repeat(70)+'\nTraceback\n  line\nAssertionError: 1 != 2\n\n'+'='.repeat(70)+'\nERROR: test_b (dev.T.test_b)\n'+'-'.repeat(70)+'\nKeyError: 3\n\n'+'-'.repeat(70)+'\nRan 12 tests in 1.0s\n\nFAILED (failures=1, errors=1)\n';
+ const p=testSummary('python_unittest',{stderr:python});assert.equal(p.ran,12);assert.deepEqual(p.failing.map(f=>f.name),['test_a (dev.T.test_a)','test_b (dev.T.test_b)']);assert.match(p.failing[0].message,/AssertionError: 1 != 2/);
+ assert.equal(testSummary('python_unittest',{stderr:'crashed'}),null);assert.equal(testSummary('node_test',{stdout:''}),null);
 });
 test('a later change makes the review stale; reports, tests and other folders do not',()=>{
  const run=(botId,parent,prompt,root,status='done')=>{const id=Number(q("INSERT INTO runs(bot_id,thread,prompt,status,source,parent_run,delegation_scope) VALUES(?,'t',?,?,'api',?,'execution')").run(botId,prompt,status,parent).lastInsertRowid);if(root)q('INSERT INTO required_completion_bindings(run,binding) VALUES(?,?)').run(id,JSON.stringify({contract:{outputRoot:root}}));return id;};

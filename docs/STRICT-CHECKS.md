@@ -18,5 +18,10 @@ This applies to every project in which workers change code. Setting: `workers.st
    folder and faults were tried in it, both after the last change. The coordinator is told twice what is missing.
    If it still finishes, the report says "Not checked independently" and why.
 
+4. **An old report is no evidence.** A reviewing role only finishes with reports that were written after its task
+   began; reports left from an earlier round are named at the start.
+5. **`run_checks` shows the failed tests first** (`tests.failing`, each with its reason). Whole files that a failed
+   comparison prints are left out of the output.
+
 Not covered: program files that a worker changes only with a command (not with `write_file` or `apply_patch`), and
 whether a reviewer's judgement is right. The verdict and its evidence stay in the review's own output file.

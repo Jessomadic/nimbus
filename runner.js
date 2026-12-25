@@ -44,7 +44,7 @@ import {executeSpecialist} from './runtime/toolsets/index.js';
 import {observeProgress,taskTimeExceeded} from './runtime/progress-execution.js';
 import {assignmentLimit,assignmentBudget,chargeToolAttempt,toolBudgetFeedback} from './runtime/tool-budget.js';
 import {fitInferenceMessages,withoutThinking} from './runtime/inference-context.js';
-import {consumeRunContext} from './runtime/run-context.js';
+import {consumeRunContext,hasRunContext} from './runtime/run-context.js';
 import {createChildContext} from './runtime/child-context.js';
 import {createChildContextScope} from './runtime/child-context-scope.js';
 import {continuationGuidance,requestsResume,offersRecovery,routineResumeCard,recoverChatLeaders,inspectBlocker,blockerGuidance} from './runtime/coordinator-continuation.js';
@@ -748,11 +748,12 @@ async function execute(runId,prompt) {
         try{outcomes.push(checkOutcome(await executeSpecialist('run_checks',args,{workspace:cwd,signal}),contract.outputs));}
         catch(error){signal.throwIfAborted();event(runId,'assignment.start_check_failed',{error:error.message});}
       }
-      const note=startNote(outcomes);
+      const oldReports=reviews(bot.template)?(contract?.outputs||[]).filter(file=>fs.existsSync(file)):[];
+      const note=startNote(outcomes,{oldReports});
       if(note){
-        const ran=outcomes.filter(o=>o.ran);state.startCheck={ran:true,passedBefore:ran.every(o=>o.passedBefore)};
+        const ran=outcomes.filter(o=>o.ran);state.startCheck={ran:ran.length>0,passedBefore:ran.length>0&&!oldReports.length&&ran.every(o=>o.passedBefore)};
         state.messages.push({role:'user',content:redact(note)});
-        event(runId,'assignment.start_check',{passedBefore:state.startCheck.passedBefore,failing:ran.flatMap(o=>o.failing.map(f=>f.name)),waiting:ran.flatMap(o=>o.waiting),passing:ran.flatMap(o=>o.passing)});
+        event(runId,'assignment.start_check',{passedBefore:state.startCheck.passedBefore,failing:ran.flatMap(o=>o.failing.map(f=>f.name)),waiting:ran.flatMap(o=>o.waiting),passing:ran.flatMap(o=>o.passing),...(oldReports.length?{oldReports}:{})});
       }
       save();
     }
@@ -908,6 +909,7 @@ async function execute(runId,prompt) {
               const until=Date.now()+900000;
               while(Date.now()<until){signal.throwIfAborted();const review=pendingReviews.get(runId);
                 if(review?.childId===Number(id)){pendingReviews.delete(runId);return{...taskResult(id),progress:runProgress(id),needsYourReview:reviewAdvice(id,review)};}
+                if(hasRunContext(runId,state))return{...taskResult(id),progress:runProgress(id),newInstruction:'A newer instruction for you has arrived and follows. Read it before you wait again; the task goes on meanwhile.'};
                 const child=taskResult(id),inbox=questionRouter.pendingForCoordinator(runId);if(inbox.length||child.questions.length||['done','error','stopped','paused','interrupted','needs_review','waiting_tool','waiting_input'].includes(child.status))return{...child,coordinatorQuestions:inbox,...(child.status==='done'?{}:{progress:runProgress(id)})};await new Promise(r=>setTimeout(r,100));}
               return{...taskResult(id),progress:runProgress(id)};
             }finally{markTraceWaiting(runId,'worker_result',false);release=await workerSlots.acquire(signal);if(!signal.aborted){state.childSeen={...state.childSeen,[id]:Date.now()};setStatus(bot.id,'working','Collecting delegated results');}}

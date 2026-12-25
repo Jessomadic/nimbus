@@ -80,6 +80,8 @@ export function inspectDelegatedCompletion({binding,run,rows,signal,requiredComp
     try{
       const stat=fs.lstatSync(output);
       if(!stat.isFile()||stat.isSymbolicLink()||!stat.size||stat.size>256000)throw Error('regular nonempty UTF-8 artifact <=256000 bytes required; split larger reports into separately declared outputs');
+      // Tasks 3219 and 3220: the report of an earlier round passed the check, although the program had changed since.
+      if(checkEvidence&&run.started_at&&stat.mtimeMs<run.started_at*1000-1000)throw Error('this report was written before your task began, so its evidence belongs to an earlier state. Look at every cited place in the present files, write the report again and then run the check');
       const bytes=fs.readFileSync(output),content=bytes.toString('utf8'),sha256=hash(bytes);files.push([output,sha256]);
       const invented=checkEvidence&&/\.(?:json|md|txt)$/i.test(output)?citationProblems(content,citedFolders(run.prompt,binding.contract.outputRoot),rows.filter(r=>r.name==='read_file'&&r.state==='done').map(r=>parse(r.result)?.path).filter(Boolean)):[];
       if(invented.length)missing.push('Evidence that does not exist in '+output+': '+invented.join('; ')+'. Do not guess places. Open the real files with read_file or code_search, look at every place that you cite, correct the report (also the result, if the evidence does not hold), then run the check and read the report back again');

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { capture } from '../process.js';
 import { installedRipgrepBins } from '../ripgrep.js';
 import { tryFaults } from '../fault-trials.js';
+import { testSummary, withoutDumps } from '../strict-checks.js';
 import { redact as baseRedact } from '../../redact.js';
 const redact = value => baseRedact(String(value).replace(/\b(https?:\/\/)[^/\s@]+@/gi, '$1[credentials]@'));
 
@@ -383,8 +384,9 @@ export async function execute(name, args = {}, ctx = {}) {
       executable=process.platform==='win32'?'python.exe':'python3';argv=['-m','unittest','discover','-s',directory,'-v'];
     }else throw new Error('Choose node_test, npm_script or python_unittest');
     const result=await command(ctx,executable,argv,{cwd:root,timeout:bounded(args.timeoutSeconds,120,180)*1000,diagnosticTail:true});
-    return{path:root,runner:args.runner,command:{executable,args:argv},pass:result.exitCode===0&&!result.timedOut&&!result.error&&result.evidence?.outputComplete!==false,exitCode:result.exitCode,durationMs:result.durationMs,
-      stdout:redact(result.stdout).slice(-40000),stderr:redact(result.stderr).slice(-12000),...(result.evidence!==undefined?{evidence:result.evidence}:{}),...(result.error?{error:result.error}:{}),timedOut:!!result.timedOut,truncated:!!result.evidence?.stdoutTruncated||!!result.evidence?.stderrTruncated||result.stdout.length>40000||result.stderr.length>12000};
+    const tests=testSummary(args.runner,result);
+    return{path:root,runner:args.runner,...(tests?{tests}:{}),command:{executable,args:argv},pass:result.exitCode===0&&!result.timedOut&&!result.error&&result.evidence?.outputComplete!==false,exitCode:result.exitCode,durationMs:result.durationMs,
+      stdout:withoutDumps(redact(result.stdout)).slice(-40000),stderr:redact(result.stderr).slice(-12000),...(result.evidence!==undefined?{evidence:result.evidence}:{}),...(result.error?{error:result.error}:{}),timedOut:!!result.timedOut,truncated:!!result.evidence?.stdoutTruncated||!!result.evidence?.stderrTruncated||result.stdout.length>40000||result.stderr.length>12000};
   }
   if(name.startsWith('git_')){
     const root=await gitRoot(args,ctx),state=await headState(root,ctx);

@@ -11,6 +11,23 @@ const parse=x=>{try{return JSON.parse(x);}catch{return null;}};
 const same=p=>path.resolve(String(p)).replaceAll('\\','/').toLowerCase();
 const PROGRAM=/\.(?:[cm]?[jt]sx?|py|ps1|psm1|bat|cmd|sh|html?|css|sql|rs|go|java|cs|cpp|c|h|vue|svelte)$/i;
 
+// ---- the result of a check ----------------------------------------------------------------
+// What failed, in front of the raw output. One failed comparison can print a whole program file (task 3209:
+// 58,000 characters), and then the worker never saw the other tests.
+export function testSummary(runner,result){
+ if(runner==='python_unittest'){
+  const text=String(result?.stderr||'')+'\n'+String(result?.evidence?.stderrTail||''),failing=new Map();
+  for(const block of text.split(/^={20,}$/m).slice(1)){const name=/^(?:FAIL|ERROR): (.+)$/m.exec(block)?.[1];if(name&&!failing.has(name))failing.set(name,(block.split(/^-{20,}$/m)[1]||'').trim().split('\n').slice(-3).join('\n').slice(0,600));}
+  const ran=Number(/^Ran (\d+) tests?/m.exec(text)?.[1]);if(!Number.isFinite(ran))return null;
+  return{ran,failing:[...failing].slice(0,20).map(([name,message])=>({name,message})),...(failing.size>20?{moreFailing:failing.size-20}:{})};
+ }
+ const outcome=checkOutcome(result);if(!outcome.ran)return null;
+ return{passing:outcome.passing.length,failing:outcome.failing.slice(0,20).map(f=>({name:f.name,message:f.message.slice(0,1200)})),...(outcome.failing.length>20?{moreFailing:outcome.failing.length-20}:{}),...(outcome.missing?{note:'The output was too long to show every test.'}:{})};
+}
+export function withoutDumps(text){
+ return String(text).replace(/(\bInput:\n)([\s\S]*?)(?=\n {2}(?:code|name|expected|actual|operator|stack):)/g,(all,head,dump)=>dump.length>600?`${head}    (${dump.length} characters left out)`:all)
+  .replace(/(\n {2}(?:actual|expected): \|-\n)([\s\S]*?)(?=\n {2}\w+:|\n {2}\.\.\.)/g,(all,head,dump)=>dump.length>1500?`${head}${dump.slice(0,700)}\n    (${dump.length-700} characters left out)`:all);
+}
 // ---- before the work ----------------------------------------------------------------------
 // Which tests of a Node check fail now, and which of them only because a declared output does not exist yet.
 export function checkOutcome(result,outputs=[]){
@@ -29,17 +46,18 @@ export function checkOutcome(result,outputs=[]){
  }
  return{ran:parts.length>0,passing,failing,waiting,...(missing?{missing}:{}),passedBefore:!!result?.pass&&parts.length>0};
 }
-export function startNote(outcomes){
- const list=outcomes.filter(o=>o.ran);if(!list.length)return'';
- const failing=list.flatMap(o=>o.failing),waiting=list.flatMap(o=>o.waiting),passing=list.flatMap(o=>o.passing);let room=6000;
+export function startNote(outcomes,{oldReports=[]}={}){
+ const old=oldReports.length?`These reports are left from an earlier task: ${oldReports.join(', ')}. They describe an earlier state and do not count. Review the present files and write them again, also when the check already passes.`:'';
+ const list=outcomes.filter(o=>o.ran);if(!list.length)return old;
+ const add=text=>old?text+'\n'+old:text,failing=list.flatMap(o=>o.failing),waiting=list.flatMap(o=>o.waiting),passing=list.flatMap(o=>o.passing);let room=6000;
  const shown=failing.map(f=>{const line=`- fails now: ${f.name}${f.message?'\n  '+f.message.replaceAll('\n','\n  '):''}`;room-=line.length;return room>0?line:null;}).filter(Boolean);
  const head='Nimbus ran the declared check once before your first step. This is the state before your work; it does not count as your own check.';
- if(list.every(o=>o.passedBefore))return head+' It passes already. Either an earlier attempt did this work, or the check does not test it. Compare the task with the present files first. If the work is missing, do it and say in your result that the check does not notice it.';
- return head+'\n'+[...shown,...(shown.length<failing.length?[`- and ${failing.length-shown.length} more; run the check to see them`]:[]),
+ if(list.every(o=>o.passedBefore))return add(old?head+' It passes already, because of old reports.':head+' It passes already. Either an earlier attempt did this work, or the check does not test it. Compare the task with the present files first. If the work is missing, do it and say in your result that the check does not notice it.');
+ return add(head+'\n'+[...shown,...(shown.length<failing.length?[`- and ${failing.length-shown.length} more; run the check to see them`]:[]),
   ...(list.some(o=>o.missing)?['- the output was too long to show every test; run the check to see the rest']:[]),
   ...(waiting.length?['- waits for a declared output that does not exist yet: '+waiting.join('; ').slice(0,600)]:[]),
   ...(passing.length?['- passes already and must stay so: '+passing.join('; ').slice(0,600)]:[])].join('\n')+
-  '\nStart with what fails. Do not work out in your head what the check would do: change something, run it, read the result.';
+  '\nStart with what fails. Do not work out in your head what the check would do: change something, run it, read the result.');
 }
 
 // ---- before a coordinator reports ----------------------------------------------------------

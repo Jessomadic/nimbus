@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { launch, agentCommand } from './process.js';
 
+const QUIET_WAIT_MS=45000;
 export class Terminals {
   constructor(dataDir) { this.dir=path.join(dataDir,'terminals');this.sessions=new Map(); }
   active() { return [...this.sessions.values()].filter(session=>session.child).map(session=>({...session.state})); }
@@ -63,7 +64,11 @@ export class Terminals {
       await new Promise((resolve,reject)=>session.child.stdin.write(String(args.chars),error=>error?reject(error):resolve()));
     }
     if(args.terminate)this.stop(session);
-    await this.wait(session,args.yieldMs??1000);return this.read(owner,args);
+    await this.wait(session,args.yieldMs??1000);
+    // Asking "is it done yet" every few seconds costs a model a whole turn each time (task 3202: nine times for one
+    // test run). While a command prints nothing new, the answer waits for its end or its next output.
+    if(args.chars===undefined&&!args.terminate)for(const until=Date.now()+QUIET_WAIT_MS;session.child&&session.state.status==='running'&&Date.now()<until&&fs.statSync(path.join(this.dir,session.id+'.log')).size<=(Number(args.offset)||0);)await this.wait(session,250);
+    return this.read(owner,args);
   }
   async close() {
     const active=[...this.sessions.values()].filter(s=>s.child);
