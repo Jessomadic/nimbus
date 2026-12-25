@@ -7,7 +7,7 @@
 // Quotes, comments, here-strings, brackets, "2>&1" and the call operator (& "C:/x.exe") are left alone.
 const STARTS=/(?:^|[;|&({=,\n])\s*$|\b(?:return|throw)\s+$/i;
 export function windowsCommand(command){
-  const text=String(command??'');
+  const text=windowsPipes(String(command??''));
   if(!text.includes('&')||/@['"][ \t]*\r?\n/.test(text))return text;
   const statements=[[]];let quote='',depth=0,start=0,changed=false;
   const cut=(end,next)=>{statements.at(-1).push(text.slice(start,end));start=next;};
@@ -34,6 +34,21 @@ export function windowsCommand(command){
   if(statements.some(parts=>parts.length>1&&parts.some(part=>!part.trim())))return text;
   const plain=part=>part.replace(/^(\s*cd)\s+\/d(?=\s)/i,'$1');
   return statements.map(([first,...rest])=>plain(first)+rest.map(part=>'; if($?){'+plain(part)).join('')+rest.map(()=>'\n}else{$nimbusStop=$true}').join('')).join('\n');
+}
+// "| tail -20" and "| head -5" at the end of a pipe: Windows has neither, so the whole command failed (15 of 9,000
+// commands, one more round each). With a file name behind them they are left alone.
+const PIPE_END=/\|\s*(tail|head)(?:\s+(?:-n\s*|--lines[= ]|-)(\d+))?(?=\s*(?:$|[|;)\r\n]))/y;
+function windowsPipes(text){
+  if(!/\|\s*(?:tail|head)\b/.test(text)||/@['"][ \t]*\r?\n/.test(text))return text;
+  let out='',quote='';
+  for(let i=0;i<text.length;){
+    const c=text[i];
+    if(!quote&&c==='|'&&text[i-1]!=='|'){PIPE_END.lastIndex=i;const m=PIPE_END.exec(text);if(m){out+=`| Select-Object -${m[1]==='tail'?'Last':'First'} ${Number(m[2]??10)}`;i+=m[0].length;continue;}}
+    if(c==='`'&&quote!=="'"){out+=text.slice(i,i+2);i+=2;continue;}
+    if(quote){if(c===quote)quote='';}else if(c==='"'||c==="'")quote=c;
+    out+=c;i++;
+  }
+  return quote?text:out;
 }
 // PowerShell read the command itself and refused it: nothing of it ran. (An error in a script that the
 // command started names that file instead of "line:1".)

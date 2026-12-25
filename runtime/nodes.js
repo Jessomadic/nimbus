@@ -8,6 +8,7 @@ import {DATA_DIR} from './data-dir.js';
 import {Slots,localSlots,LOCAL_HOLD} from './slots.js';
 import {localChat} from './local.js';
 import {localError} from './local-service.js';
+import {THINKING_TOKENS} from './local-cutoff.js';
 import {protectToFile,unprotectWindows} from './credentials.js';
 import {MAIN} from './node-config.js';
 export {MAIN};
@@ -51,16 +52,21 @@ export function chooseNode(c,{session=null,main=false,priority=false,without=new
   const waiting=n=>{const s=nodeSlots(n.id).snapshot();return s.active+s.queued;};
   return ordered.find(free)||last||[...ordered].sort((a,b)=>waiting(a)-waiting(b))[0];
 }
+// The thinking limit of local-cutoff.js is made for 24 tokens a second, where 4,000 take almost three minutes. On a
+// computer that is measured to be twice as fast the same patience is worth more: step 10 of task 3162 was cut off three
+// times within a minute there. The limit stays inside what is reserved for one answer.
+const speeds=new Map(),FAST=48,MOST=7000;
+export const thinkingFor=(id,tokens)=>tokens&&speeds.get(id)>=FAST?Math.min(MOST,tokens*2):tokens;
 const lost=error=>['local_unreachable','local_load_failed','local_auth'].includes(error?.code)||error?.code==='local_http'&&/\(5\d\d\)/.test(error.message);
 // One answer from whichever node fits. A node that does not answer rests for some minutes and another one takes over.
-export async function nodeChat(messages,{c,session=null,main=false,priority=false,onProgress=null,signal,...options},{chat=localChat}={}){
+export async function nodeChat(messages,{c,session=null,main=false,priority=false,onProgress=null,signal,thinkingTokens=THINKING_TOKENS,...options},{chat=localChat}={}){
   const without=new Set();
   for(;;){
     const node=chooseNode(c,{session,main,priority,without});
     if(session)bound.set(session,node.id);
     try{
-      const answer=await chat(messages,{...options,c:node.c,session,signal,priority,slots:nodeSlots(node.id),onProgress:onProgress&&(value=>onProgress({...value,node:node.name}))});
-      down.delete(node.id);
+      const answer=await chat(messages,{...options,thinkingTokens:thinkingFor(node.id,thinkingTokens),c:node.c,session,signal,priority,slots:nodeSlots(node.id),onProgress:onProgress&&(value=>onProgress({...value,node:node.name}))});
+      down.delete(node.id);if(answer.tokensPerSecond)speeds.set(node.id,answer.tokensPerSecond);
       return {...answer,node:node.name};
     }catch(error){
       if(error&&typeof error==='object')error.node=node.name;
@@ -76,7 +82,7 @@ export function releaseNode(session){bound.delete(session);for(const s of slots.
 // A coordinator that is needed gets the next turn on the node where it works.
 export function yieldNode(session){nodeSlots(bound.get(session)||MAIN).yieldTo(session);}
 export function nodeQueues(c){return nodeList(c).map(n=>({id:n.id,name:n.name,...nodeSlots(n.id).snapshot()}));}
-export function forgetNodes(){bound.clear();down.clear();}
+export function forgetNodes(){bound.clear();down.clear();speeds.clear();}
 
 // ---------- a node that Nimbus starts itself
 export function nodeProgram(){return path.join(os.homedir(),'.unsloth','llama.cpp','build','bin','Release',process.platform==='win32'?'llama-server.exe':'llama-server');}
@@ -87,7 +93,7 @@ export function nodeArgs(n,{idleMinutes=5,log=null}={}){
   return ['-m',n.file,'--alias',n.model,'--host','127.0.0.1','--port',String(n.port),'--parallel','1','-c',String(n.contextTokens),'--no-context-shift','--flash-attn','on',
     '--fit','on','--fit-ctx',String(n.contextTokens),'--fit-target',String(n.keepFreeMiB??1536),'--moe-cache-mib','auto','--load-mode','mmap','--lazy-mode','on',
     '--spec-type','draft-mtp','--spec-draft-n-max',String(n.draftTokens??1),'--jinja','--reasoning','on','--chat-template-kwargs','{"preserve_thinking": true}',
-    ...(n.images?['--mmproj',n.images,'--no-mmproj-offload']:[]),'--sleep-idle-seconds',String(Math.round(idleMinutes*60)),'--no-webui',...(log?['--log-file',log]:[])];
+    ...(n.images?['--mmproj',n.images,'--no-mmproj-offload']:[]),'--sleep-idle-seconds',String(Math.round(idleMinutes*60)),'--no-webui','--log-verbosity','2',...(log?['--log-file',log]:[])];
 }
 async function health(n,timeoutMs=2500){
   try{const r=await fetch(nodeUrl(n)+'/health',{redirect:'error',signal:AbortSignal.timeout(timeoutMs)});await r.body?.cancel();return r.ok?'ok':r.status===503?'loading':'odd';}

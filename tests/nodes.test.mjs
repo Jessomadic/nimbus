@@ -106,3 +106,9 @@ test('the settings window lists every computer with its state',()=>{
   assert.equal(s.state,'connected');const html=serverModelRows(s.models);assert.match(html,/Main model · /);assert.match(html,/Works at the same time on Jesse-PC · 64K context/);assert.match(html,/Asleep/);
   assert.match(serverModelRows([{role:'main',name:'M',state:'ready'}]),/Main model for all agents/);
 });
+test('a fast computer may think longer before the thought is ended; a slow one keeps the limit',async()=>{
+  const c=conf([node('pc')]),given=[];const chat=async(m,o)=>{given.push([o.c.local.serverName,o.thinkingTokens]);return{message:{},tokensPerSecond:o.c.local.serverName==='PC'?80:24};};
+  const ask=(session,options)=>N.nodeChat([],{c,session,...options},{chat});
+  await ask('run:1');await ask('run:1');await ask('run:1',{thinkingTokens:2000});await ask('run:2',{main:true});await ask('run:2',{main:true});await ask('run:1',{think:false,thinkingTokens:undefined});
+  assert.deepEqual(given,[['PC',4000],['PC',7000],['PC',4000],['SERVER',4000],['SERVER',4000],['PC',7000]]);for(const s of ['run:1','run:2'])N.releaseNode(s);
+});

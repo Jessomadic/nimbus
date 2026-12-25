@@ -41,3 +41,8 @@ test('a refused command is no success, also with robocopy in it',{skip:process.p
   assert.match(commandHint({},'exec_command',{command:'robocopy a b /E'},{exitCode:1,output:''}).exitCodeNote,/success/);
   assert.equal(neverRan({output:'done\nAt C:/x/build.ps1:3 char:5\n ParserError'}),false,'an error inside a script that ran');
 });
+test('tail and head at the end of a pipe become Select-Object; files, quotes and other words stay',()=>{
+  for(const [from,to] of [['python -m unittest x 2>&1 | tail -20','python -m unittest x 2>&1 | Select-Object -Last 20'],['a | head -n 5','a | Select-Object -First 5'],['a | tail -n5; b | head','a | Select-Object -Last 5; b | Select-Object -First 10'],['a|tail --lines=3','a| Select-Object -Last 3'],['a | head -50 | tail -3','a | Select-Object -First 50 | Select-Object -Last 3'],
+    ['cd C:\\x && npm test 2>&1 | tail -4','cd C:\\x ; if($?){ npm test 2>&1 | Select-Object -Last 4\n}else{$nimbusStop=$true}']])assert.equal(windowsCommand(from),to);
+  for(const same of ['Get-Content x -Tail 5','type a.log | tail -5 b.log','echo "a | tail -5"',"node -e 'x | head -5'",'git log | tailwind -3','a || head -5','rg tail src','a | headers','echo "open | tail -5'])assert.equal(windowsCommand(same),same);
+});
