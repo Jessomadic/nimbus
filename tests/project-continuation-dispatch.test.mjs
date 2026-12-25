@@ -45,3 +45,10 @@ for(const [name,options] of [['successor hold',{held:true}],['active owned leade
  assert.equal(JSON.stringify(f.q('SELECT * FROM runs ORDER BY id').all()),before);
  }finally{f.db.close();}
 });
+test('finished leaders are passed over by their status alone, without the costly hold check',()=>{
+ const f=fixture();try{
+ const asked=[];f.continuation.withheld=id=>{asked.push(id);return false;};
+ for(const status of ['done','error','stopped','running','waiting_input']){f.q('UPDATE runs SET status=? WHERE id=1').run(status);assert.deepEqual(f.continuation.pump(),[]);}
+ assert.deepEqual(asked,[]);f.q("UPDATE runs SET status='paused' WHERE id=1").run();assert.deepEqual(f.continuation.pump(),[1]);assert.ok(asked.includes(1),'a leader that may resume is still checked');
+ }finally{f.db.close();}
+});

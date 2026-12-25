@@ -7,7 +7,7 @@ const fixture=own,report={tests:[],modules:[],fixture,provenance:'Portable repos
 process.env.NIMBUS_DATA=fixture+'/data';process.env.NIMBUS_CONFIG=fixture+'/config.json';
 fs.writeFileSync(process.env.NIMBUS_CONFIG,JSON.stringify({claude:{enabled:false},cloud:{enabled:false},local:{enabled:true,autoStart:false,model:'fixture'},browser:{enabled:false},workers:{maxConcurrent:1,permissionMode:'all'},connectors:[]}));
 const urlFor=rel=>new URL('../'+rel,import.meta.url).href;
-const mocked=new Map(['runtime/local.js','runtime/router.js','runtime/codex.js','runner.js'].map(r=>[urlFor(r),r]));
+const mocked=new Map(['runtime/local.js','runtime/local-pool.js','runtime/router.js','runtime/codex.js','runner.js'].map(r=>[urlFor(r),r]));
 registerHooks({load(url,ctx,next){
  const rel=mocked.get(url);if(!rel)return next(url,ctx);
  let source=fs.readFileSync(fileURLToPath(url),'utf8');
@@ -15,6 +15,7 @@ registerHooks({load(url,ctx,next){
  if(rel==='runtime/local.js')source=source.replace('export async function localAvailability(', 'async function unusedLocalAvailability(')+'\nexport async function localAvailability(){return {available:true,reason:"portable fixture"};}\n';
  if(rel==='runtime/router.js')source=source.replace('export async function chooseRoute(', 'async function unusedChooseRoute(')+'\nexport async function chooseRoute(){return {tier:"local",effort:"low",reason:"portable fixture"};}\n';
  if(rel==='runtime/codex.js')source=source.replace('export async function cloudStatus(', 'async function unusedCloudStatus(')+'\nexport async function cloudStatus(){return {available:false};}\n';
+ if(rel==='runtime/local-pool.js')source=source.replace('request=unslothFetch','request=globalThis.fixtureFast');
  if(rel==='runner.js')source+='\nexport {askFromWorker as fixtureAsk};\n';
  return {format:'module',source,shortCircuit:true};
 }});
@@ -88,6 +89,232 @@ const fresh=()=>JSON.stringify({ok:true,nonce:cryptoRandom()});
 const write=()=>call('write_file',{path:output,content:fresh()},'write');
 const read=()=>call('read_file',{path:output},'read');
 const check=()=>call('run_checks',args,'check');
+await test('a delegated maximum survives progress mode and blocks the rest of a batch before any writes',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ saveConfig({workers:{executionMode:'progress'}});
+ try{
+  const file=root+'/must-never-run.txt';
+  const job={to:target,task:'Review prerequisites. Steps (max 2 actions): inspect the evidence.',executionScope:'execution',completionDescriptor:descriptor};
+  plan=[call('read_file',{path:input},'first'),{content:null,tool_calls:[
+    ...call('read_file',{path:source},'second').tool_calls,
+    ...call('write_file',{path:file,content:'unexpected'},'excess').tool_calls]}];
+  const r=runner.fixtureAsk(owner,parentRow(),job),end=await wait(r.runId);
+  assert.equal(r.maxActions,2);assert.equal(end.status,'error',end.last_error);
+  assert.equal(JSON.parse(end.checkpoint).assignmentFailure.code,'tool_budget_exhausted');
+  assert.equal(rows(r.runId).length,2);assert.equal(fs.existsSync(file),false);
+  assert.equal(runner.taskResult(r.runId).budget.actionRemaining,0);
+  assert.throws(()=>runner.resumeRun(r.runId),/Failed assignment/);
+  assert.throws(()=>q('UPDATE runs SET max_actions=5 WHERE id=?').run(r.runId),/immutable/);
+  assert.equal(runner.fixtureAsk(owner,parentRow(),job).code,'failed_assignment');
+  assert.equal(runner.fixtureAsk(owner,parentRow(),{...job,maxActions:0}).code,'invalid_action_limit');
+  return {id:r.runId};
+ }finally{saveConfig({workers:{executionMode:'bounded'}});}
+});
+await test('a changing inspection loop fails a delegated assignment even without an action cap',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ saveConfig({workers:{executionMode:'progress'}});
+ try{
+   const task='Inspect every byte separately',file=root+'/long.txt';
+   fs.writeFileSync(file,'abcdefghijklmnopqrstuvwxyz0123456789'.repeat(10));
+   plan=Array.from({length:61},(_,i)=>call('read_file',{path:file,offset:i,limit:3},'page'+i));
+   const r=runner.fixtureAsk(owner,parentRow(),{to:target,task,executionScope:'execution',completionDescriptor:descriptor});
+   const end=await wait(r.runId);
+   assert.equal(end.status,'error',end.last_error);
+   assert.equal(JSON.parse(end.checkpoint).assignmentFailure.code,'assignment_stalled');
+   assert.equal(rows(r.runId).length,60);
+   return {id:r.runId};
+ }finally{saveConfig({workers:{executionMode:'bounded'}});}
+});
+await test('a worker can fail immediately and the parent collects the blocker without a success receipt',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ plan=[call('ask_worker',{to:String(target),task:'Check the required source',maxActions:4,executionScope:'execution',completionDescriptor:descriptor},'assign'),
+  {content:'I am waiting.'},call('fail_task',{reason:'Reference has no integration to copy.'},'block'),
+  ()=>({content:providerPrompts.at(-1).includes('Reference has no integration')?'Reported missing integration':'Missing result'})];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Collect the outcome',source:'user'});
+ const end=await wait(id),calls=rows(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(calls.map(c=>c.name),['ask_worker','worker_result']);
+ const result=JSON.parse(calls[1].result);
+ assert.equal(result.status,'error');assert.equal(result.budget.actionLimit,4);
+ assert.match(result.last_error,/Reference has no integration/);
+ assert.equal(runner.taskResult(id).reply,'Reported missing integration');
+ assert.equal(rows(result.id).length,0);
+ return {id,child:result.id};
+});
+await test('a long local read reaches the model as exact passages and every fallback as the whole file',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ const fast={enabled:true,port:18890,model:'fixture-coder'};
+ const file=path.join(path.dirname(source),'long-read.txt');
+ const lines=Array.from({length:600},(_,i)=>i===411?'const uploadRetryLimit = 7; // the answer':'filler line number '+i+' says nothing useful');
+ fs.writeFileSync(file,lines.join('\n'));
+ const answer=yes=>({ok:true,json:async()=>({usage:{prompt_tokens:100,completion_tokens:1},choices:[{logprobs:{content:[{top_logprobs:[{token:yes?'yes':'no',logprob:-0.01},{token:yes?'no':'yes',logprob:-4.6}]}]}}]})});
+ const {events}=await import('../runtime/journal.js');
+ const read=async(args,reply)=>{
+   let calls=0;
+   globalThis.fixtureFast=async(_target,_path,{body})=>{calls++;return reply(body.messages[1].content);};
+   plan=[...args.map((a,i)=>call(a.name||'read_file',{path:file,...a.args},'fast-read-'+i)),{content:'Reviewed.'}];
+   const id=runner.runBot({botId:bot,thread:'bot:'+bot,prompt:'Work on the upload limit.',source:'user'}),end=await wait(id);
+   assert.equal(end.status,'done',end.last_error);
+   return {id,calls,shown:providerPrompts.at(-1),journal:rows(id).map(r=>JSON.parse(r.result)),reads:events(id).filter(e=>e.type==='local.file_read').map(e=>e.data)};
+ };
+ const find=text=>answer(text.includes('uploadRetryLimit = 7')),question='Where is the upload retry limit set?';
+ try{
+   saveConfig({local:{fast}});
+   const hit=await read([{args:{question}}],find);
+   assert.ok(hit.calls>20,'the small model reads every passage');
+   assert.match(hit.shown,/uploadRetryLimit = 7/);assert.doesNotMatch(hit.shown,/filler line number 100 /);
+   assert.equal(hit.journal[0].content,lines.join('\n'));assert.equal(hit.journal[0].passages,undefined);
+   const use=hit.reads[0];assert.equal(use.reader,'fast');assert.equal(use.read,hit.calls);assert.ok(use.tokens>0&&use.shown<use.characters/3&&Number.isFinite(use.ms));
+   // Seeing passages never allows rewriting the file blind; reading it all does.
+   const guarded=await read([{args:{question}},{name:'write_file',args:{content:'gone'}}],find);
+   assert.equal(guarded.journal[1].code,'read_whole_file_first');assert.equal(fs.readFileSync(file,'utf8'),lines.join('\n'));
+   // No way around the fast reader: not with full:true, without a question, or by printing the file.
+   const first=await read([{args:{question,full:true}}],find);
+   assert.equal(first.reads[0].reader,'fast');assert.match(first.shown,/uploadRetryLimit = 7/);assert.doesNotMatch(first.shown,/filler line number 100 /);
+   const silent=await read([{args:{}}],find);
+   assert.equal(silent.reads[0].reader,'none');assert.equal(silent.calls,0);assert.match(silent.shown,/notShown/);assert.doesNotMatch(silent.shown,/filler line number 100 /);
+   q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['read_file','write_file','run_checks','tool_catalog','exec_command']),bot);
+   const print='Get-Content "'+file+'"',printed=await read([{name:'exec_command',args:{command:print,yieldMs:10000}}],find);
+   assert.equal(printed.journal[0].exitCode,0,JSON.stringify(printed.journal[0]).slice(0,300));assert.match(printed.journal[0].output,/filler line number 100 /,'the journal keeps the output');
+   assert.deepEqual([printed.reads[0].tool,printed.reads[0].reader,printed.reads[0].reason],['exec_command','none','printed_file']);
+   assert.match(printed.shown,/notShown/);assert.doesNotMatch(printed.shown,/filler line number 100 /);
+   // A note: passages first, then exact lines and the whole note; until then it cannot be replaced.
+   const {DATA_DIR}=await import('../runtime/data-dir.js'),note=path.join(DATA_DIR,'shared','fixture-spec.md'),spec=lines.slice(200,430).join('\n');
+   fs.mkdirSync(path.dirname(note),{recursive:true});fs.writeFileSync(note,spec);
+   q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['shared_note']),bot);
+   const ask=args=>({name:'shared_note',args:{path:undefined,key:'fixture-spec.md',...args}});
+   const noted=await read([ask({question}),ask({content:'gone'}),ask({question,startLine:20,endLine:21}),ask({question,full:true}),ask({content:'new text'})],find);
+   assert.deepEqual(noted.reads.map(r=>r.tool+' '+r.reader+' '+r.reason),['shared_note fast long_text','shared_note main full']);
+   assert.equal(noted.journal[1].code,'read_whole_file_first');assert.equal(noted.journal[2].content,lines.slice(219,221).join('\n')+'\n');
+   assert.equal(noted.journal[3].content,spec);assert.equal(noted.journal[4].saved,true);assert.equal(fs.readFileSync(note,'utf8'),'new text');
+   q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['read_file','write_file','run_checks','tool_catalog','exec_command']),bot);
+   // Last, because these put other lines in the conversation.
+   const unsure=await read([{args:{question}}],()=>answer(false));
+   assert.equal(unsure.reads[0].reader,'fast');assert.match(unsure.shown,/not sure/);
+   for(const [reason,args,reply] of [
+     ['reader_down',{question},()=>{throw new Error('offline');}],
+     ['reader_unusable',{question},()=>({ok:true,json:async()=>({choices:[{message:{content:'lines 999-1200'}}]})})]
+   ]){
+     const got=await read([{args}],reply);
+     assert.equal(got.reads[0].reader,'main',reason);assert.equal(got.reads[0].reason,reason);
+     assert.match(got.shown,/filler line number 100 /,reason);
+   }
+   // Every line stays reachable for a file that fits, after the fast reader has been through it.
+   fs.writeFileSync(file,lines.slice(200,430).join('\n'));
+   const whole=await read([{args:{question}},{args:{question,full:true}}],find);
+   assert.deepEqual(whole.reads.map(r=>r.reader+' '+r.reason),['fast long_text','main full']);assert.match(whole.shown,/filler line number 210 /);
+   fs.writeFileSync(file,lines.join('\n'));
+   return {id:hit.id};
+ }finally{saveConfig({local:{fast:{enabled:false}}});delete globalThis.fixtureFast;fs.rmSync(file,{force:true});
+  q('UPDATE bots SET tools=? WHERE id=?').run(JSON.stringify(['read_file','write_file','run_checks','tool_catalog']),bot);}
+});
+await test('a failed assignment gets one bounded automatic review before an offer to resume can close the task',async()=>{
+ const {saveConfig}=await import('../runtime/config.js');
+ saveConfig({workers:{autoResolveBlockers:true,maxDelegatedActions:12}});
+ try{
+  const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('automatic lead','local','orchestrator','[\"ask_worker\",\"update_plan\"]')").run().lastInsertRowid);
+  plan=[call('ask_worker',{to:String(target),task:'Investigate missing adapter',executionScope:'execution',completionDescriptor:descriptor},'assign'),
+   {content:'Waiting for the worker.'},call('fail_task',{reason:'The preflight needs a different adapter.'},'block'),
+   {content:"If you want, I can investigate a corrected adapter now."},
+   ()=>providerPrompts.at(-1).includes('Nimbus host recovery for task #')?call('update_plan',{steps:[{step:'Reviewed alternate evidence',status:'completed'}]},'progress'):{content:'No recovery'},
+   {content:'Examined the checkpoint. The adapter requires an external identity.'}];
+  const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Investigate the existing adapter.',source:'user'});
+  const end=await wait(id);
+  assert.equal(end.status,'done',end.last_error);
+  assert.deepEqual(rows(id).map(r=>r.name),['ask_worker','worker_result','update_plan']);
+  assert.equal(JSON.parse(end.checkpoint).blockerReviews.length,1);
+  const children=q('SELECT id,max_actions,status FROM runs WHERE parent_run=?').all(id);
+  assert.equal(children.length,1);assert.equal(children[0].max_actions,12);assert.equal(children[0].status,'error');
+  assert.equal(q("SELECT count(*) n FROM task_questions WHERE run_id=?").get(id).n,0);
+  return {id};
+ }finally{saveConfig({workers:{autoResolveBlockers:false,maxDelegatedActions:null}});}
+});
+await test('conversation-only inspection is collected before finishing even with one worker slot',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('research lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ plan=[call('ask_worker',{to:String(target),task:'Inspect the retained evidence',executionScope:'conversation'},'research'),
+  {content:'I will report back when it finishes.'},{content:'Read-only result: inspection found the missing module.'},
+  ()=>({content:providerPrompts.at(-1).includes('inspection found the missing module')?'Collected the inspection':'Missing evidence'})];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Investigate and report.',source:'user'});
+ const end=await wait(id),calls=rows(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(calls.map(c=>c.name),['ask_worker','worker_result']);
+ assert.equal(JSON.parse(calls[1].result).status,'done');
+ assert.equal(runner.taskResult(id).reply,'Collected the inspection');
+ return {id};
+});
+await test('an owner resume card is redirected without fabricating an answer or suppressing decisions',async()=>{
+ const {routineResumeCard}=await import('../runtime/coordinator-continuation.js');
+ const item={question:'Should I continue?',options:[{label:'Yes',description:'Continue working.'},{label:'No',description:'Pause for now.'}]};
+ for(const extra of [{context:'This will restart the server.'},{question:'Should I continue with deployment?'},{options:[{label:'Yes',description:'Send live messages.'}]}])
+   assert.equal(routineResumeCard({questions:[{...item,...extra}]}),false);
+ assert.equal(routineResumeCard({questions:[item],destination:'host'}),false);
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('resume lead','local','orchestrator','[\"request_user_input\"]')").run().lastInsertRowid);
+ plan=[call('request_user_input',{questions:[item]},'resume-card'),{content:'Verified.'}];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Verify the work.',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.equal(JSON.parse(rows(id)[0].result).status,'not_asked');
+ assert.equal(q('SELECT count(*) n FROM task_questions WHERE run_id=?').get(id).n,0);
+ return {id};
+});
+await test('the coordinator continues past a generic resume prompt without a new user message',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('progress lead','local','orchestrator','[\"update_plan\"]')").run().lastInsertRowid);
+ plan=[{content:'Say “resume” to continue.'},call('update_plan',{steps:[{step:'Verified',status:'completed'}]},'progress'),{content:'Verified.'}];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Do the authorized work.',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.equal(runner.taskResult(id).reply,'Verified.');
+ assert.deepEqual(rows(id).map(r=>r.name),['update_plan']);
+ assert.equal(q("SELECT count(*) n FROM messages WHERE run_id=? AND author='user'").get(id).n,0);
+ return {id};
+});
+await test('a queued execution cannot close its coordinator before the real blocked result is collected',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ // One worker slot. The child cannot even start until the coordinator yields.
+ plan=[call('ask_worker',{to:String(target),task:'Verify the isolated candidate',executionScope:'execution',completionDescriptor:descriptor},'delegate'),
+   {content:'Queued, I will follow up later.'},write(),check(),read(),{content:'BLOCKED_FIXTURE: QA rejected the candidate.'},
+   ()=>({content:providerPrompts.at(-1).includes('BLOCKED_FIXTURE')?'Customer update: QA rejected the candidate.':'Missing result'})];
+ const id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Continue the authorized check.',source:'user'});
+ const end=await wait(id),calls=rows(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(calls.map(c=>c.name),['ask_worker','worker_result']);
+ const child=JSON.parse(calls[0].result).runId,result=JSON.parse(calls[1].result);
+ assert.equal(result.id,child);assert.equal(result.status,'done');assert.match(result.reply,/BLOCKED_FIXTURE/);
+ assert.equal(runner.taskResult(id).reply,'Customer update: QA rejected the candidate.');
+ assert.equal(q('SELECT count(*) n FROM runs WHERE parent_run=?').get(id).n,1);
+ return {id,child};
+});
+await test('explicit collection of a completed assignment is not repeated',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('explicit lead','local','orchestrator','[\"ask_worker\"]')").run().lastInsertRowid);
+ let id;
+ plan=[call('ask_worker',{to:String(target),task:'Verify the isolated candidate',executionScope:'execution',completionDescriptor:descriptor},'delegate'),
+   ()=>call('worker_result',{runId:q('SELECT id FROM runs WHERE parent_run=?').get(id).id},'collect'),
+   write(),check(),read(),{content:'Fixture verified.'},{content:'Already collected.'}];
+ id=runner.runBot({botId:lead,thread:'bot:'+lead,prompt:'Check once.',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.deepEqual(rows(id).map(c=>c.name),['ask_worker','worker_result']);
+ assert.equal(runner.taskResult(id).reply,'Already collected.');
+ return {id};
+});
+await test('a user follow-up corrects a stale dispatch after an isolated API collection without copying the API chat',async()=>{
+ const lead=Number(q("INSERT INTO bots(name,model,template,tools) VALUES('status lead','local','orchestrator','[\"ask_worker\",\"shared_note\"]')").run().lastInsertRowid);
+ const thread='bot:'+lead;
+ const seed=(id,source,parent=null)=>Number(q("INSERT INTO runs(bot_id,thread,prompt,status,source,parent_run,ended_at) VALUES(?,?,'private fixture','done',?,?,100)").run(id,'bot:'+id,source,parent).lastInsertRowid);
+ const prior=seed(lead,'user'),child=seed(target,'lead',prior),collector=seed(lead,'api');
+ q("INSERT INTO tool_calls(id,run_id,name,args,state,result) VALUES('collected',?,'worker_result','{}','done',?)").run(collector,JSON.stringify({id:child,status:'done',ended_at:100,reply:'PRIVATE_FIXTURE'}));
+ q("INSERT INTO worker_history(bot_id,thread,messages) VALUES(?,?,?)").run(lead,thread,JSON.stringify([{role:'assistant',content:'I queued run '+child}]));
+ const before=providerPrompts.length;
+ plan=[{content:'Run #'+child+' is still queued.'},{content:'The task ended and its result was collected.'}];
+ const id=runner.runBot({botId:lead,thread,prompt:'Is that done?',source:'user'});
+ const end=await wait(id);
+ assert.equal(end.status,'done',end.last_error);
+ assert.ok(providerPrompts[before].includes('result collected by #'+collector));
+ assert.ok(!providerPrompts[before].includes('PRIVATE_FIXTURE'));
+ assert.equal(runner.taskResult(id).reply,'The task ended and its result was collected.');
+ assert.equal(rows(id).length,0);
+ return {id,child};
+});
 let active;
 for(const kind of ['nonexecuted-checker','tamper','unknown','refusal','stop','race']){
  await test('fresh delegated negative '+kind,async()=>{

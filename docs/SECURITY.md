@@ -24,9 +24,9 @@ Responses include framing denial, MIME sniffing denial, a restrictive Content Se
 
 `Secure-Nimbus.ps1` restricts this physical checkout to its Windows owner, SYSTEM and local Administrators. It checks descendants, repairs inherited/explicit broad access, saves prior descriptors under `data/verification/windows-acl-*.json`, and refuses to traverse filesystem links. `Setup-Nimbus.ps1` and `Start-Nimbus.ps1` run this step. Newly created files inherit protected permissions. Link targets or data configured outside the checkout require their own permission review.
 
-The Windows owner and administrators remain trusted: they control the process, source, local administration token and DPAPI account. A compromised owner/admin account is outside the web password boundary. Run Nimbus under its intended Windows account; CurrentUser DPAPI credentials are not portable to another account without the encrypted backup/restore process. The per-host authentication key and local administrator token are excluded from portable backups, and restores discard sessions.
+The Windows owner and administrators remain trusted: they control the process, source, local administration token and DPAPI account. A compromised owner/admin account is outside the web password boundary. Run Nimbus under its intended Windows account; CurrentUser DPAPI credentials are not portable to another account without the encrypted backup/restore process. Backups are encrypted with the recovery key and hold everything, including sign-ins, the authentication key and the local administrator token, so that a restore is one to one. Whoever has both a backup and the recovery key has the whole installation; keep them apart.
 
-Before the Server 2025 migration, reapply permissions, restore under the intended service account, validate tunnel forwarding, and repeat the live authentication checks. Hyper-V is not required for this boundary.
+After moving to another PC, reapply permissions, validate tunnel forwarding, and repeat the live authentication checks. Hyper-V is not required for this boundary.
 
 ## Verification
 

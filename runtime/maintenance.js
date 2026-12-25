@@ -15,19 +15,26 @@ function writeJSON(file, value) {
 }
 
 export class Maintenance {
-  constructor({ root, dataDir, requestRestart } = {}) {
+  constructor({ root, dataDir, requestRestart, validationIdleMs = 5 * 60 * 1000 } = {}) {
     this.root = path.resolve(root); this.data = path.resolve(dataDir);
+    this.validationIdleMs = validationIdleMs;
     this.dir = path.join(this.data, 'updates'); this.requestRestart = requestRestart;
     this.busy = false;
   }
   inventory() {
     const files = {};
+    // Something deleted while the list is made (a test's temporary folder, an editor's file) is simply not in it.
+    const unlessGone = (read, fallback) => { try { return read(); } catch (error) { if (error.code === 'ENOENT') return fallback; throw error; } };
     const walk = (dir, nested = false) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) {
+      const list = () => fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of (nested ? unlessGone(list, []) : list()).sort((a,b) => a.name.localeCompare(b.name))) {
         const file = path.join(dir, entry.name), relative = path.relative(this.root, file).replaceAll('\\', '/');
         if (entry.isSymbolicLink()) throw new Error(`Source symlinks are not supported in updates: ${relative}`);
         if (entry.isDirectory()) { if (nested || folders.includes(entry.name)) walk(file, true); }
-        else if (entry.isFile() && (nested || rootFiles.test(entry.name))) files[relative] = digest(fs.readFileSync(file));
+        else if (entry.isFile() && (nested || rootFiles.test(entry.name))) {
+          const content = unlessGone(() => fs.readFileSync(file), null);
+          if (content) files[relative] = digest(content);
+        }
       }
     };
     walk(this.root);
@@ -72,7 +79,13 @@ export class Maintenance {
     const recoveryRuntime=path.join(recovery,'runtime');fs.mkdirSync(recoveryRuntime,{recursive:true});
     // Preserve the runtime layout for process -> diagnostics -> ../redact.
     // Recovery must not import any mutable source from the failed candidate.
-    for (const name of ['maintenance.js','process.js','diagnostics.js']) fs.copyFileSync(new URL('./'+name,import.meta.url),path.join(recoveryRuntime,name));
+    // Every file that the repair needs, found by its imports: a list kept by hand once missed a new one.
+    const needed=new Set(['maintenance.js']);
+    for (const name of needed) {
+      const source=new URL('./'+name,import.meta.url);
+      for (const [,next] of fs.readFileSync(source,'utf8').matchAll(/\bfrom\s*['"]\.\/([\w-]+\.js)['"]/g)) needed.add(next);
+      fs.copyFileSync(source,path.join(recoveryRuntime,name));
+    }
     fs.copyFileSync(new URL('../redact.js',import.meta.url),path.join(recovery,'redact.js'));
     fs.writeFileSync(path.join(recovery,'package.json'),'{"type":"module"}\n');
     const recoveryScript=path.join(recovery,'restore.mjs');
@@ -104,7 +117,9 @@ export class Maintenance {
       // Node propagates this internal flag and otherwise hides child failures.
       const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
       const output = await capture(process.execPath, ['--no-warnings', '--test', '--test-reporter=tap', '--test-concurrency=1', ...tests],
-        { cwd: this.root, timeout: 600000, signal, env, diagnosticTail:true });
+        // No overall limit: the suite keeps growing. It is stopped only when it
+        // stops producing output (a stall), or when the caller cancels it.
+        { cwd: this.root, timeout: null, idleTimeout: this.validationIdleMs, signal, env, diagnosticTail:true });
       receipt.checks.push({ name: 'Nimbus tests', pass: true, output: output.slice(-12000), ...keepOutput(output) });
       signal?.throwIfAborted();
       if (this.inventory().hash !== source.hash) throw new Error('Source changed during validation; validate again');
@@ -119,11 +134,17 @@ export class Maintenance {
     } finally { this.busy = false; }
     return this.save(receipt);
   }
-  apply(id) {
+  apply(id, { skipIfRunning = false } = {}) {
     if (this.busy || this.pending()) throw new Error('Another update operation is in progress');
     const receipt = this.load(id);
     if (receipt.state !== 'validated' || receipt.validatedHash !== this.inventory().hash) throw new Error('Validate the current source before applying');
     if (!this.requestRestart || !this.supervised()) throw new Error('Updates require Start-Nimbus.ps1 and its active supervisor');
+    // A model can request the same release twice while other work is active.
+    // Only the already-booted hash can skip a restart. Explicit supervisor
+    // and handoff updates still require a new process and matching receipt.
+    if (skipIfRunning && this.bootHash === receipt.validatedHash) {
+      return {snapshotId:id,state:'already_running',sourceHash:this.bootHash,pid:process.pid,note:'This exact build is already active. Continue the task without requesting another restart.'};
+    }
     const pending = { snapshotId: id, sourceHash: receipt.validatedHash, oldPid: process.pid, requestedAt: new Date().toISOString() };
     writeJSON(path.join(this.dir, 'pending.json'), pending);
     receipt.state = 'restart_pending'; this.save(receipt);
@@ -141,6 +162,7 @@ export class Maintenance {
     fs.unlinkSync(path.join(this.dir, 'pending.json'));
   }
   confirmBoot(bootHash) {
+    this.bootHash = bootHash;
     const pending = this.pending(); if (!pending || pending.oldPid === process.pid) return;
     if (bootHash !== pending.sourceHash) { this.failPending('Started source does not match the validated update'); return; }
     const receipt = this.load(pending.snapshotId);

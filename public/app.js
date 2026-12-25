@@ -3,9 +3,10 @@ import { createRuntimeUI } from './runtime.js';
 import {renderQuestionCard} from './question-card.js';
 import {installDownloads} from './downloads.js';
 installDownloads({report:message=>toast(message)});
-import {traceWaitingLabel} from './trace-state.js';
+import {chatProgress, milestone, taskCompletion} from './chat-progress.js';
 import {createTraceWorkerLabels} from './trace-workers.js';
-import {describeTraceStep,traceToolName,traceTechnicalDetails} from './trace-activity.js';
+import {traceToolName} from './trace-activity.js';
+import {createStepHistory} from './step-history.js';
 import {followThreadBottom} from './thread-scroll.js';
 import {capabilityRequest,groupToolRequestMessages,renderToolRequestChain} from './tool-request-chain.js';
 import {hierarchyRows} from './team-tree.js';
@@ -86,6 +87,10 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 // ---------- helpers ----------
 const bot = (id) => S.data?.bots.find((b) => b.id === Number(id));
 const room = (id) => S.data?.rooms.find((r) => r.id === Number(id));
+// A chat with a single agent and that agent's name is the agent's own conversation (Lumos over
+// iMessage): it takes the agent's place in the list instead of standing beside it a second time.
+const ownChatAgent = (r) => { const b = r?.members.length === 1 ? bot(r.members[0]) : null; return b && b.name === r.name && !isRootOrchestrator(b) ? b : null; };
+const currentAgent = () => S.current?.type === 'bot' ? bot(S.current.id) : S.current?.type === 'room' ? ownChatAgent(room(S.current.id)) : null;
 const threadKey = () => S.current ? `${S.current.type}:${S.current.id}` : null;
 function describeTool(tool,input={}){
   tool=String(tool||'Tool');input=input&&typeof input==='object'&&!Array.isArray(input)?input:{};
@@ -308,10 +313,10 @@ function revealSidebarThread(key){
   else if(row.bottom>bounds.bottom)list.scrollTop+=row.bottom-bounds.bottom+4;
 }
 function sidebarItems(){
-  const d=S.data;
+  const d=S.data,merged=new Set(d.rooms.map(r=>ownChatAgent(r)?.id).filter(Boolean));
   const items = [
-    ...d.bots.map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
-    ...d.rooms.map((r) => ({ key:'room:'+r.id,parent:null,group:'rooms',name:r.name,av:roomAvatar(r,38),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.members.some(id=>bot(id)?.status.state==='working')?'working':'idle',last:d.last['room:'+r.id],fallback:`${r.members.length} agents`,created:r.created_at }))
+    ...d.bots.filter((b) => !merged.has(b.id)).map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
+    ...d.rooms.map((r) => { const own=ownChatAgent(r);return { key:'room:'+r.id,agent:!!own,parent:own?.parent_bot_id?'bot:'+own.parent_bot_id:null,project:own?.project_id||null,group:own?(own.project_id?'project:'+own.project_id:displayGroup(own)):'rooms',name:r.name,av:roomAvatar(r,38),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.working?'working':'idle',last:d.last['room:'+r.id],fallback:own?own.role:`${r.members.length} agents`,created:r.created_at };})
   ].sort((a,b)=>(b.last?.at||b.created||0)-(a.last?.at||a.created||0));
   // Your own order (from dragging) wins; chats not placed yet stay on top, newest first.
   if(Array.isArray(d.sideOrder)){const pos=new Map(d.sideOrder.map((key,index)=>[key,index]));items.sort((a,b)=>(pos.has(a.key)?pos.get(a.key):-1)-(pos.has(b.key)?pos.get(b.key):-1));}
@@ -324,7 +329,7 @@ function sidebarGroup(group,members,children='',allMembers=members){
   const current=allMembers.find(item=>item.key===key),working=allMembers.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=allMembers.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=allMembers.filter(item=>item.state==='queued').length,unread=allMembers.filter(item=>unreadThread(item.key)).length;
   const ids=new Set(allMembers.map(item=>item.key)),approvals=S.data.approvals.filter(approval=>ids.has(approval.thread)||ids.has('bot:'+approval.bot_id)).length;
   const badges=[current?{kind:'current',text:'Current',label:'Current chat: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread',label:unread+' unread '+(unread===1?'thread':'threads')}:null].filter(Boolean);
-  const unit=allMembers.every(item=>item.key.startsWith('room:'))&&group.id==='rooms'?'group chats':allMembers.some(item=>item.key.startsWith('room:'))?'items':'agents',label=group.label+', '+allMembers.length+' '+unit+(badges.length?', '+badges.map(badge=>badge.label||badge.text).join(', '):'');
+  const unit=allMembers.every(item=>item.key.startsWith('room:'))&&group.id==='rooms'?'group chats':allMembers.some(item=>item.key.startsWith('room:')&&!item.agent)?'items':'agents',label=group.label+', '+allMembers.length+' '+unit+(badges.length?', '+badges.map(badge=>badge.label||badge.text).join(', '):'');
   const rows=hierarchyRows(members).filter(item=>!sideQuery||visible.has(item.key));
   return `<section class="side-display-group ${expanded?'expanded':'collapsed'} ${allMembers.length?'':'empty'}" data-display-section="${esc(group.id)}">
     <button type="button" class="side-group-heading" data-display-group="${esc(group.id)}" aria-expanded="${expanded}" aria-controls="${bodyId}" aria-label="${esc(label)}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':'title="Drag to move. Drop on another heading to nest. Alt + arrow keys also move groups."'}>
@@ -348,8 +353,8 @@ function orchestratorRow(item,{ambiguous=false}={}){
   </button>`;
 }
 function sidebarOrchestrator(rootItem,items,sections){
-  const agents=items.filter(item=>!item.rootCandidate&&item.key.startsWith('bot:')),branch=items.filter(item=>!item.rootCandidate),current=branch.find(item=>item.key===threadKey()),working=agents.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=agents.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=agents.filter(item=>item.state==='queued').length,unread=branch.filter(item=>unreadThread(item.key)).length;
-  const agentKeys=new Set(agents.map(item=>item.key)),roomKeys=new Set(branch.filter(item=>item.group==='rooms').map(item=>item.key)),approvals=S.data.approvals.filter(approval=>agentKeys.has('bot:'+approval.bot_id)||roomKeys.has(approval.thread)).length;
+  const agents=items.filter(item=>!item.rootCandidate&&(item.agent||item.key.startsWith('bot:'))),branch=items.filter(item=>!item.rootCandidate),current=branch.find(item=>item.key===threadKey()),working=agents.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=agents.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=agents.filter(item=>item.state==='queued').length,unread=branch.filter(item=>unreadThread(item.key)).length;
+  const agentKeys=new Set(agents.map(item=>item.key)),roomKeys=new Set(branch.filter(item=>item.key.startsWith('room:')).map(item=>item.key)),approvals=S.data.approvals.filter(approval=>agentKeys.has('bot:'+approval.bot_id)||roomKeys.has(approval.thread)).length;
   const badges=[current?{kind:'current',text:'Current: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread threads'}:null].filter(Boolean),expanded=!!sideQuery||revealedOrchestratorBranch||!sidebarPrefs.rootCollapsed,matches=sideQuery?branch.filter(item=>item.name.toLowerCase().includes(sideQuery)).length:0;
   return `<div class="side-orchestrator" data-orchestrator-root>${orchestratorRow(rootItem)}<button type="button" class="side-orchestrator-toggle" data-orchestrator-toggle aria-expanded="${expanded}" aria-controls="side-orchestrator-team" aria-label="${expanded?'Collapse':'Expand'} subordinate team, ${agents.length} agents${badges.length?', '+badges.map(badge=>badge.text).join(', '):''}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':''}><span class="side-group-label">${ICON.chevron}<span>Team agents</span><span class="side-group-count" aria-hidden="true">${agents.length}</span>${sideQuery?`<small>${matches} ${matches===1?'match':'matches'}</small>`:''}</span>${badges.length?`<span class="side-group-badges" aria-hidden="true">${badges.map(badge=>`<span class="side-group-badge side-badge-${badge.kind}" data-orchestrator-badge="${badge.kind}">${esc(badge.text)}</span>`).join('')}</span>`:''}</button></div>
   <div class="side-orchestrator-branch" id="side-orchestrator-team" data-orchestrator-body ${expanded?'':'hidden'}>${sections||`<div class="side-empty">${sideQuery?'No team agents or group chats match':'No subordinate agents yet'}</div>`}</div>`;
@@ -509,14 +514,14 @@ function renderMain() {
   }
   const isBot = S.current.type === 'bot';
   const b = isBot ? bot(S.current.id) : null;
-  const r = !isBot ? room(S.current.id) : null;
+  const r = !isBot ? room(S.current.id) : null, own = ownChatAgent(r);
   if (!b && !r) { S.current = null; return renderMain(); }
   const nRoutines = isBot ? S.data.routines.filter((x) => x.bot_id === b.id).length : 0;
   const pending = S.data.approvals.length;
   main.innerHTML = `
     <header class="head">
       <button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-      <button class="title" data-act="${isBot ? 'edit-bot' : 'edit-room'}" title="${isBot ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name + (projectsUI.headInfo(b) ? ', ' + (projectsUI.headInfo(b).sub || 'in project ' + projectsUI.headInfo(b).crumb) : '') : r.name)}: ${isBot ? 'agent settings' : 'chat settings'}">
+      <button class="title" data-act="${isBot || own ? 'edit-bot' : 'edit-room'}" title="${isBot || own ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name + (projectsUI.headInfo(b) ? ', ' + (projectsUI.headInfo(b).sub || 'in project ' + projectsUI.headInfo(b).crumb) : '') : r.name)}: ${isBot || own ? 'agent settings' : 'chat settings'}">
         ${isBot ? avatar(b, 24) : roomAvatar(r, 24)}
         ${isBot ? projectsUI.headTitle(b, `<b>${esc(b.name)}</b>`) : `<b>${esc(r.name)}</b>`}
         ${isBot && b.status.state !== 'idle' ? `<span class="status ${b.status.state}">${esc(b.status.label)}</span>` : ''}
@@ -532,13 +537,13 @@ function renderMain() {
           <button class="icon-btn" data-act="plugins" title="Plugins" aria-label="Plugins">${ICON.plug}${b.plugins.length ? `<i class="count">${b.plugins.length}</i>` : ''}</button>
           <button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>
           <button class="icon-btn" data-act="reset" title="New chat (memory is kept)" aria-label="New chat">${ICON.compose}</button>`
-        : ''}
+        : own ? `<button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>` : ''}
         <button class="icon-btn" data-act="panel" title="Activity" aria-label="Activity">${ICON.bell}${pending ? `<i class="count hot">${pending}</i>` : ''}</button>
       </div>
     </header>
     <div class="thread" id="thread"><div class="thread-inner">${renderMessages()}</div></div>
     <div class="composer">
-      <div class="composer-context"><label>Send as <select id="message-mode" aria-label="Message mode"><option value="context">Add context</option><option value="task">New task</option></select></label><span id="context-hint">While a task runs, context joins it at the next model step.</span></div>
+      <div class="composer-context"><label>Send as <select id="message-mode" aria-label="Message mode"><option value="context">Add context</option><option value="task">New task</option></select></label><button type="button" data-latest hidden>↓ Latest</button><span id="context-hint">While a task runs, context joins it at the next model step.</span></div>
       <div class="attach-list" id="attach-list"></div>
       <form id="composer">
         <button type="button" class="plus" data-act="attach" aria-label="Attach files">${ICON.clip}</button>
@@ -552,7 +557,9 @@ function renderMain() {
   attachAutocorrect($('#msg'));
   if (isRecording() || browserStop) micState('recording'); // re-render during dictation
   const th = $('#thread');
-  threadScroll = followThreadBottom(th);
+  const latest = $('[data-latest]');
+  threadScroll = followThreadBottom(th, following => { latest.hidden = following; });
+  latest.addEventListener('click', () => threadScroll.bottom());
   threadScroll.bottom();
   const ta = $('#msg');
   const draft = sessionDraft.get(threadKey());
@@ -568,6 +575,29 @@ function renderMain() {
 }
 const sessionDraft = new Map();
 const sessionModes = new Map(), sessionFiles = new Map(), sessionSendErrors = new Map();
+// A crash can leave a saved progress message running after its worker goes
+// idle. Confirm the outcome without rewriting history or delaying chat load.
+function checkIdleProgress(messages) {
+  const lookups = new Map();
+  for (const m of messages) {
+    if (m.kind !== 'trace' || !m.run_id || bot(m.author)?.status?.state !== 'idle') continue;
+    const trace = JSON.parse(m.body);
+    if (trace.status !== 'running') continue;
+    if (!lookups.has(m.run_id)) lookups.set(m.run_id, api('/api/runs/' + m.run_id));
+    lookups.get(m.run_id).then(run => {
+      if (!run.ended_at || !['done','stopped','interrupted','error','paused','needs_review'].includes(run.status)) return;
+      const i = S.messages.indexOf(m);
+      if (i === -1 || m.thread !== threadKey()) return; // Replaced by a live update or a different chat.
+      trace.status = run.status;
+      trace.ended = run.ended_at * 1000;
+      const updated = S.messages[i] = {...m, body:JSON.stringify(trace)};
+      const el = document.querySelector(`[data-mid="${m.id}"]`);
+      if (el) el.outerHTML = renderMessage(updated,S.messages[i-1]);
+      if (threadScroll?.following) threadScroll.bottom();
+    }).catch(() => {}); // A missing record is not evidence that work ended.
+  }
+}
+
 let threadLoadSeq = 0;
 async function refreshThreadMessages(key) {
   const seq = ++threadLoadSeq;
@@ -588,6 +618,7 @@ async function refreshThreadMessages(key) {
     if (followLatest) threadScroll.bottom();
     else th.scrollTop = previousTop;
   }
+  checkIdleProgress(S.messages);
   // A load answered before the live stream opened can miss what was posted in between.
   // Only within one server run: after a restart the next hello decides.
   if (S.helloSeq && S.threadSeq && S.helloSeq.split(':')[0] === S.threadSeq.split(':')[0] && missedEvents(S.threadSeq, S.helloSeq)) refreshThreadMessages(key).catch(e => toast(e.message));
@@ -832,6 +863,9 @@ function clearAttachments() {
   attachments = []; drawAttachments();
 }
 
+const questionDrafts=new Map();
+const sendingQuestions=new Set();
+
 function renderMessage(m, prev) {
   if (m.author === 'user') return `<div class="msg user" data-mid="${m.id}">${renderFiles(m)}${m.body ? `<div class="bubble">${esc(m.body)}</div>` : ''}
     ${m.body ? `<div class="msg-actions"><button data-copy="${m.id}" title="Copy">Copy</button><button data-edit="${m.id}" title="Edit and resend">Edit</button><button data-retry="${m.id}" title="Send again">Retry</button></div>` : ''}</div>`;
@@ -844,20 +878,16 @@ function renderMessage(m, prev) {
     return renderToolRequestChain(m,{open:openCapabilityHistories.has(threadKey()+':'+capabilityRequest(m)?.requestId)});
   }
   if (m.kind === 'question') {
-    return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m,prev)}${renderQuestionCard(JSON.parse(m.body))}</div>`;
+    const question=JSON.parse(m.body),id=Number(question.questionId||question.id),version=Number(question.version||1);
+    const draft=questionDrafts.get(id);
+    if(draft&&(question.status!=='pending'||draft.version!==version))questionDrafts.delete(id);
+    return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m,prev)}${renderQuestionCard(question,{messageId:m.id,draft:questionDrafts.get(id)?.items,sending:sendingQuestions.has(`${id}:${version}`)})}</div>`;
   }
   return `<div class="msg bot ${m.kind === 'error' ? 'error' : ''}" data-mid="${m.id}" title="${clock(m.created_at)}">${speakerLabel(m, prev)}<div class="bubble md">${md(m.body)}</div>
     <div class="msg-actions"><button data-copy="${m.id}">Copy</button>${m.kind === 'error' ? '<button data-continue="1">Try again</button>' : `<button data-speak="${m.id}">▶ Read aloud</button><button data-continue="1">Continue</button>`}</div></div>`;
 }
 
-// While a bot works, the label cycles through cloud-themed phrases. The phrase is picked from the
-// elapsed time, so re-renders never make it jump, and every live trace stays in step.
-const WORK_PHRASES = ['Thinking', 'Gathering clouds', 'Connecting the dots', 'Drifting through ideas', 'Brewing a plan',
-  'Reading the sky', 'Condensing thoughts', 'Tinkering', 'Chasing a hunch', 'Weaving it together', 'Polishing', 'Almost there, probably'];
-const PHRASE_MS = 3500;
-// Clamped at 0: the server's clock can be ahead of this device's, which made the index negative ("undefined").
 const elapsedMs = (started) => Math.max(0, Date.now() - (Number(started) || Date.now()));
-const workPhrase = (started) => WORK_PHRASES[Math.floor(elapsedMs(started) / PHRASE_MS) % WORK_PHRASES.length];
 const fmtDur = (secs) => (secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s` : `${secs}s`);
 const LOADER = '<span class="loader" aria-hidden="true"><i></i><i></i><i></i></span>';
 
@@ -866,8 +896,9 @@ const fmtTok = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.r
 function traceStats(t) {
   const bits = [];
   if(t.model) bits.push(`<span>${esc(t.model)}</span>`);
-  if (t.tokens && typeof t.tokens==='object') bits.push(`<span title="Tokens read / written this run (including cached context)">${fmtTok(t.tokens.in)} in · ${fmtTok(t.tokens.out)} out</span>`);
+  if (t.tokens && typeof t.tokens==='object') bits.push(`<span title="Tokens read / written this run. Cached input was served from the model's prompt cache instead of being processed again.">${fmtTok(t.tokens.in)} in${t.tokens.cached?` (${fmtTok(t.tokens.cached)} cached)`:''} · ${fmtTok(t.tokens.out)} out</span>`);
   else if(typeof t.tokens==='number')bits.push(`<span>${fmtTok(t.tokens)} tokens</span>`);
+  if (t.tokens && Number.isFinite(t.tokens.tps)) bits.push(`<span title="Speed of the latest local model step. Writing the answer and reading new input are measured separately.">${t.tokens.tps} tok/s written${Number.isFinite(t.tokens.readTps)?` · ${t.tokens.readTps} tok/s read`:''}</span>`);
   if (t.context && t.contextWindow) {
     const win = t.contextWindow, pc = Math.min(100, Math.round((t.context / win) * 100));
     bits.push(`<span class="ctx ${pc >= 80 ? 'hot' : pc >= 60 ? 'warm' : ''}" title="Context in use: ${t.context.toLocaleString()} of ${win.toLocaleString()} tokens. Near full, start a New chat (memory is kept).">ctx ${pc}%</span>`);
@@ -896,53 +927,232 @@ const traceWorkerLabel=createTraceWorkerLabels({
       const message=S.messages.find(message=>String(message.id)===span.dataset.traceWorker);
       if(!message)continue;
       const step=JSON.parse(message.body).steps[Number(span.dataset.traceStep)];
-      if(step)span.textContent=' (worker: '+traceWorkerLabel(step,message)+')';
+      if(step)span.textContent=traceWorkerLabel(step,message);
     }
   }
 });
+const tracePages = new Map(); // End of the page being read, or null to follow the latest steps.
+const pageSize = 12;
+const openTraceExtras = new Set();
+const stepHistory = createStepHistory({
+  load: id => api(`/api/runs/${id}/events?view=purposes`),
+  changed: runId => {
+    // Only update rows still on screen. A different page, thread or live
+    // trace may have replaced the one that requested the descriptions.
+    for (const message of S.messages) {
+      if (message.kind !== 'trace' || message.run_id !== runId || !tracePages.has(message.id)) continue;
+      const steps = JSON.parse(message.body).steps;
+      for (const item of document.querySelectorAll(`#history-${message.id} [data-purpose-index]`)) {
+        const step = steps[Number(item.dataset.purposeIndex)];
+        if (step) item.textContent = stepHistory(step,runId);
+      }
+    }
+  }
+});
+
+// What a running task's model does at this moment, sent about once a second (see showLive in runner.js).
+const liveWork = new Map();
+const LIVE_MAX = 200;
+function liveStats(t, live) {
+  const full = String(live?.model || t.model || ''), model = full.replace(/^unsloth\//i, '').replace(/-GGUF$/i, '').replace(/-00001-of-\d+$/, ''), place = live ? live.node : t.node;
+  const per = value => Number.isFinite(value) ? ` · ${value} tok/s` : '';
+  let text = Number.isFinite(t.tokens?.tps) ? t.tokens.tps + ' tok/s' : '', title = 'Writing speed of the latest local model step, without the time it spent reading';
+  if (live?.phase === 'waiting') { text = 'waiting for its turn'; title = 'Another task is using this model right now'; }
+  else if (live?.phase === 'starting') { text = 'getting ready'; title = 'The model is being woken up if it was asleep'; }
+  else if (live?.phase === 'searching') { text = 'searching a file'; title = 'The small, fast model looks for the relevant passages'; }
+  else if (live?.phase === 'reading') { const share = live.total > 0 ? Math.min(100, Math.floor(live.processed / live.total * 100)) : null; text = 'processing input' + (share === null ? '' : ` ${share}%`) + per(live.tps); title = live.total > 0 ? `${live.processed.toLocaleString()} of ${live.total.toLocaleString()} input tokens, ${(live.cached || 0).toLocaleString()} of them from the cache` : 'The model takes in its instructions and the results so far, before it can answer'; }
+  else if (live?.phase === 'writing') { text = 'writing' + per(live.tps); title = `${(live.tokens || 0).toLocaleString()} tokens written in this step`; }
+  return `${model ? `<span class="assignment-model" title="${esc(full)}${place ? ' on ' + esc(place) : ''}">${esc(model)}${place ? ' · ' + esc(place) : ''}</span>` : ''}${text ? `<span class="assignment-speed" title="${esc(title)}">${esc(text)}</span>` : ''}`;
+}
+function showLiveWork(value) {
+  liveWork.delete(value.messageId); liveWork.set(value.messageId, value);
+  if (liveWork.size > LIVE_MAX) liveWork.delete(liveWork.keys().next().value);
+  const box = document.querySelector(`[data-mid="${Number(value.messageId)}"] .assignment-live`), message = box && S.messages.find(m => m.id === value.messageId);
+  if (message) { const t = JSON.parse(message.body); if (t.status === 'running') box.innerHTML = liveStats(t, value); }
+}
+function assignmentStats(t, live = null) {
+  const {percent,reason} = taskCompletion(t);
+  const known = percent !== null;
+  return `<div class="assignment-stats">
+    <span class="assignment-live">${liveStats(t, live)}</span>
+    <span class="${known ? 'assignment-percent' : 'assignment-estimate'}" title="${esc(reason)}">${known ? percent+'% done' : 'No estimate'}</span>
+  </div>${known && t.status !== 'done' ? `<progress class="assignment-meter" value="${percent}" max="100" aria-label="Estimated progress on this worker’s assignment" aria-valuetext="${percent}% done. ${esc(reason)}"></progress>` : ''}`;
+}
+
+function renderTraceDetails(m, t) {
+  const mark = {done:'✓', waiting:'⏸', error:'✗', rejected:'✗', stopped:'■', skipped:'–'};
+  const total = t.steps.length;
+  const end = Math.min(tracePages.get(m.id) ?? total, total);
+  const start = Math.max(0, end - pageSize);
+  const pager = total > pageSize ? `<div class="trace-pages">
+    <button data-trace-page="${start}" ${start ? '' : 'disabled'}>Earlier</button>
+    <span>${start + 1}–${end} of ${total}</span>
+    <button data-trace-page="${end + pageSize}" ${end === total ? 'disabled' : ''}>Newer</button>
+  </div>` : '';
+  const rows = t.steps.slice(start,end).map((s,offset) => {
+    const index = start + offset;
+    const worker = ['ask_worker','worker_result'].includes(traceToolName(s))
+      ? ` <span class="trace-worker" data-trace-worker="${m.id}" data-trace-step="${index}">${esc(traceWorkerLabel(s,m))}</span>` : '';
+    const text = stepHistory(s,m.run_id);
+    return `<div class="step"><span class="mark ${esc(s.state)}" aria-label="${esc(s.state)}">${Object.hasOwn(mark,s.state) ? mark[s.state] : ''}</span>
+      <div class="step-purpose"><span data-purpose-index="${index}">${esc(text)}</span>${worker}</div></div>`;
+  }).join('');
+  const extra = (name, label, content) => {
+    const key = m.id + ':' + name;
+    return `<details class="trace-extra ${name}" data-trace-extra="${key}" ${openTraceExtras.has(key)?'open':''}><summary>${label}</summary>${content}</details>`;
+  };
+  const plan = (t.plan?.steps || []).map(s => {
+    const label = milestone(s.step);
+    return label ? `<li>${s.status==='completed'?'✓ ':s.status==='in_progress'?'→ ':''}${esc(label)}</li>` : '';
+  }).join('');
+  const stats = traceStats(t).replace(/^ · /,'');
+  return `<div class="trace-history" id="history-${m.id}">${pager}
+    <p class="assignment-basis">${esc(taskCompletion(t).reason)}</p>
+    <div class="steps">${rows || 'No steps recorded yet.'}</div>
+    ${plan ? extra('task-plan','Work plan',`<ol>${plan}</ol>`) : ''}
+    ${stats ? extra('usage','Model usage',`<div class="sp">${stats}</div>`) : ''}
+  </div>`;
+}
+
 function renderTrace(m, prev) {
   const t = JSON.parse(m.body);
   const running = t.status === 'running';
   if (t.status === 'done' && !t.steps.length && !t.model) return `<div data-mid="${m.id}" hidden></div>`;
   const secs = Math.round((t.ended ? Math.max(0, t.ended - t.started) : elapsedMs(t.started)) / 1000);
-  const dur = fmtDur(secs);
-  const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
-  const waitingLabel = running ? traceWaitingLabel(t.steps) : null;
-  const waiting = !!waitingLabel;
-  const label = running ? (waitingLabel || (t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : `<span class="shimmer" data-phrase>${workPhrase(t.started)}</span>`)) :
-    t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'waiting_tool'?'Waiting for a new tool':t.status === 'stopped' ? 'Stopped' : t.status === 'interrupted' ? 'Interrupted' : t.status === 'paused' ? 'Task paused' : t.status === 'needs_review' ? 'Action needs review' : 'Run failed';
-  const open = running || openTraces.has(m.id);
-  return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<details class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" ${open ? 'open' : ''} data-started="${t.started}">
-    <summary>${running ? LOADER : ICON.chevron}<span>${label}</span><span class="sp"><span data-dur>${dur}</span>${traceStats(t)}</span>${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}</summary>
-    <div class="steps">
-      ${t.plan?`<div class="task-plan">${t.plan.explanation?`<p>${esc(t.plan.explanation)}</p>`:''}<ol>${t.plan.steps.map(s=>`<li>${s.status==='completed'?'✓ ':s.status==='in_progress'?'→ ':''}${esc(s.step)}</li>`).join('')}</ol></div>`:''}
-      ${t.steps.map((s,index) => {
-        const text=`${esc(describeTraceStep(s))}<span class="trace-worker" data-trace-worker="${m.id}" data-trace-step="${index}"> (worker: ${esc(traceWorkerLabel(s,m))})</span>`;
-        const key=m.id+':'+(s.id??index);
-        return `<div class="step"><span class="mark ${s.state}">${mark[s.state] ?? ''}</span>${traceToolName(s)?`<details class="trace-call" data-trace-call="${esc(key)}" ${openTraceCalls.has(key)?'open':''}><summary title="Show tool details">${text}</summary><pre aria-label="Tool details">${esc(traceTechnicalDetails(s))}</pre></details>`:`<span>${text}</span>`}</div>`;
-      }).join('')}
-      ${running && t.lastThought ? `<div class="thought">${esc(t.lastThought)}</div>` : ''}
-    </div>
-  </details></div>`;
+  const {title,rows,waiting} = chatProgress(t);
+  const open = tracePages.has(m.id);
+  const milestones = rows.map(row => {
+    const [state,icon] = row.status === 'completed' ? ['Done','✓'] : row.status === 'in_progress' ? ['Current','●'] : ['Next','○'];
+    return `<li class="milestone-${state}"><span aria-hidden="true">${icon}</span><span class="sr">${state}</span>${esc(row.label)}</li>`;
+  }).join('');
+  return `<div class="msg bot progress-message ${running ? 'active-progress' : ''}" data-mid="${m.id}">${speakerLabel(m,running ? null : prev)}
+    <section class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" aria-label="Task progress" data-started="${t.started}">
+      <div class="progress-heading">${running ? LOADER : ''}
+        <strong>${esc(title)}</strong><span data-dur>${fmtDur(secs)}</span>
+        ${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}
+      </div>
+      ${assignmentStats(t, running ? liveWork.get(m.id) : null)}
+      ${milestones ? `<ul class="milestones" aria-label="Milestones">${milestones}</ul>` : ''}
+      <button class="trace-toggle" data-trace-toggle aria-expanded="${open}" ${open ? `aria-controls="history-${m.id}"` : ''}>Details ${ICON.chevron}</button>
+      ${open ? renderTraceDetails(m,t) : ''}
+    </section></div>`;
 }
-const openTraces = new Set();
-const openTraceCalls = new Set();
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-trace-toggle],[data-trace-page]');
+  if (!button) return;
+  const container = button.closest('[data-mid]');
+  const id = Number(container.dataset.mid);
+  const message = S.messages.find(m => m.id === id);
+  if (!message) return;
+  const trace = $('.trace',container);
+  const pager = button.hasAttribute('data-trace-page');
+  const earlier = button.matches(':first-child');
+  const open = pager || !tracePages.has(id);
+  const toggle = $('[data-trace-toggle]',trace);
+  const previousY = toggle.getBoundingClientRect().top;
+  const t = JSON.parse(message.body);
+  const end = Number(button.dataset.tracePage);
+  if (open) tracePages.set(id, pager && end < t.steps.length ? end : null);
+  else tracePages.delete(id);
+  toggle.setAttribute('aria-expanded',String(open));
+  $('.trace-history',trace)?.remove();
+  if (open) {
+    trace.insertAdjacentHTML('beforeend',renderTraceDetails(message,t));
+    toggle.setAttribute('aria-controls','history-' + id);
+    if (pager) {
+      const which = earlier ? 'first-child' : 'last-child';
+      ($('.trace-pages button:' + which + ':enabled',trace) || $('.trace-pages button:enabled',trace) || toggle).focus({preventScroll:true});
+    }
+    // Expanding a log at the bottom must not scroll past its first screen.
+    const th = $('#thread');
+    th.scrollTop += toggle.getBoundingClientRect().top - previousY;
+    threadScroll.sync();
+  } else toggle.removeAttribute('aria-controls');
+});
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-tool-development]');if(!button)return;
   try{await runtimeUI.toolRequest(button.dataset.toolDevelopment);}catch(error){toast(error.message);}
 });
-document.addEventListener('change',e=>{
-  if(!e.target.matches('[data-question-choice]'))return;
-  const box=e.target.closest('[data-question-id]');box.querySelector(`[data-question-answer="${e.target.dataset.questionChoice}"]`).value=e.target.value;
+function readQuestionChoices(form){
+  return [...form.querySelectorAll('[data-question-choices]')].map(group=>{
+    const selected=group.querySelector('[data-question-choice]:checked');
+    const custom=group.querySelector('[data-question-answer]');
+    return {choice:selected?.value??null,custom:custom.value};
+  });
+}
+function saveQuestionDraft(form){
+  const card=form.closest('[data-question-id]');
+  questionDrafts.set(Number(card.dataset.questionId),{version:Number(card.dataset.questionVersion),items:readQuestionChoices(form)});
+  form.querySelector('[data-question-error]').textContent='';
+}
+function setQuestionSending(form,sending){
+  if(sending)form.setAttribute('aria-busy','true');
+  else form.removeAttribute('aria-busy');
+  for(const fieldset of form.querySelectorAll('[data-question-choices]'))fieldset.disabled=sending;
+  form.querySelector('[data-answer-question]').disabled=sending;
+}
+function showCustomQuestionAnswer(choice,visible){
+  const custom=choice.closest('[data-question-choices]').querySelector('[data-question-answer]');
+  custom.closest('label').hidden=!visible;
+  custom.disabled=!visible;
+  return custom;
+}
+const tappedQuestionGroups=new WeakSet();
+document.addEventListener('pointerdown',event=>{
+  const group=event.target.closest('.question-choice')?.closest('[data-question-choices]');
+  if(group)tappedQuestionGroups.add(group);
 });
-document.addEventListener('click',async e=>{
-  const button=e.target.closest('[data-answer-question]');if(!button)return;
-  const box=button.closest('[data-question-id]'),answers=[...box.querySelectorAll('[data-question-answer]')].map(f=>f.value.trim());
-  if(answers.some(a=>!a))return toast('Answer each question before submitting');
-  button.disabled=true;
-  try{await api(`/api/questions/${box.dataset.questionId}/answer`,{method:'POST',body:{answers,expectedVersion:Number(box.dataset.questionVersion),idempotencyKey:`question:${box.dataset.questionId}:${box.dataset.questionVersion}:human`}});toast('Answers sent');}
-  catch(error){button.disabled=false;toast(error.message);}
+document.addEventListener('keydown',event=>{
+  if(event.target.matches('[data-question-choice]'))tappedQuestionGroups.delete(event.target.closest('[data-question-choices]'));
 });
+document.addEventListener('change',event=>{
+  const choice=event.target;if(!choice.matches('[data-question-choice]'))return;
+  const other=choice.hasAttribute('data-question-other');
+  const custom=showCustomQuestionAnswer(choice,other);
+  // A tap can open the editor immediately. Arrow keys should keep focus in the radio group.
+  if(tappedQuestionGroups.delete(choice.closest('[data-question-choices]'))&&other)custom.focus();
+  saveQuestionDraft(choice.form);
+});
+document.addEventListener('input',event=>{
+  if(event.target.matches('[data-question-answer]'))saveQuestionDraft(event.target.form);
+});
+async function sendQuestionAnswer(form){
+  const card=form.closest('[data-question-id]');
+  const submittedThread=threadKey(), submittedScroll=threadScroll;
+  const {questionId,questionVersion}=card.dataset,key=`${questionId}:${questionVersion}`;
+  if(sendingQuestions.has(key))return;
+  const answers=readQuestionChoices(form).map(({choice,custom})=>choice===''?custom.trim():choice);
+  const missing=answers.findIndex(answer=>!answer);
+  const failure=form.querySelector('[data-question-error]');
+  if(missing>=0){
+    const group=form.querySelector(`[data-question-choices="${missing}"]`);
+    const custom=group.querySelector('[data-question-answer]:enabled');
+    failure.textContent=custom?'Enter your answer for Other.':'Choose an answer before sending.';
+    (custom||group.querySelector('[data-question-choice]'))?.focus();
+    return;
+  }
+  failure.textContent='';
+  sendingQuestions.add(key);
+  setQuestionSending(form,true);
+  try{
+    await api(`/api/questions/${questionId}/answer`,{method:'POST',body:{answers,expectedVersion:Number(questionVersion),idempotencyKey:`question:${key}:human`}});
+    questionDrafts.delete(Number(questionId));
+    // A live update may already have replaced the card. Only follow this submission
+    // in the same open chat, never after a failed answer or a switch to another chat.
+    if(threadKey()===submittedThread && threadScroll===submittedScroll){
+      threadScroll.bottom();
+      if(card.isConnected)refreshThreadMessages(submittedThread).catch(()=>{});
+    }
+    toast(answers.length===1?'Answer sent':'Answers sent');
+  }catch(error){
+    const currentForm=document.querySelector(`[data-question-id="${questionId}"][data-question-version="${questionVersion}"] [data-question-form]`);
+    if(currentForm){
+      setQuestionSending(currentForm,false);
+      currentForm.querySelector('[data-question-error]').textContent=error.message;
+    }else toast(error.message);
+  }finally{sendingQuestions.delete(key);}
+}
 
 function renderApproval(m, b, prev) {
   const a = JSON.parse(m.body);
@@ -973,7 +1183,7 @@ async function openThread(key) {
   if (prev) { sessionDraft.set(prev, $('#msg')?.value || ''); sessionModes.set(prev, $('#message-mode')?.value || 'context'); sessionFiles.set(prev, attachments); }
   attachments = sessionFiles.get(key) || [];
   S.current = { type, id: Number(id) };
-  sidebarPreferences();sideQuery='';const target=type==='bot'?bot(id):null;if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
+  sidebarPreferences();sideQuery='';const target=currentAgent();if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'&&!target?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
   history.replaceState(null, '', '#' + key);
   S.loadingThread = true; S.messages = [];
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
@@ -1030,6 +1240,7 @@ function connect() {
     const m = JSON.parse(e.data);
     const i = S.messages.findIndex((x) => x.id === m.id);
     if (i < 0) return;
+    if(m.kind==='question'&&S.messages[i].body===m.body)return;
     S.messages[i] = m;
     if(capabilityRequest(m)){
       const th=$('#thread'),nearBottom=th&&threadScroll.following;
@@ -1039,10 +1250,25 @@ function connect() {
     if (el) {
       const th = $('#thread');
       const nearBottom = threadScroll.following;
+      const active = el.contains(document.activeElement) ? document.activeElement : null;
+      const extraKey = active?.closest('[data-trace-extra]')?.dataset.traceExtra;
+      const control = active?.matches('[data-trace-toggle],[data-stop],[data-trace-page]') ? active : null;
+      const offset = el.querySelector('.trace-history')?.scrollTop;
       el.outerHTML = renderMessage(m, S.messages[i - 1]);
+      if (m.kind === 'trace' && (extraKey || control || offset)) {
+        const fresh = document.querySelector(`[data-mid="${m.id}"]`);
+        const log = fresh.querySelector('.trace-history');
+        if (log && offset) log.scrollTop = offset;
+        const target = extraKey ? [...fresh.querySelectorAll('[data-trace-extra]')].find(item => item.dataset.traceExtra === extraKey)?.querySelector('summary')
+          : control?.matches('[data-stop]') ? fresh.querySelector('[data-stop]')
+          : control?.matches('[data-trace-page]') ? [...fresh.querySelectorAll('[data-trace-page]')].find(item => item.textContent===control.textContent)
+          : control && fresh.querySelector('[data-trace-toggle]');
+        target?.focus({preventScroll:true});
+      }
       if (nearBottom) threadScroll.bottom();
     }
   });
+  es.addEventListener('trace_live', (e) => showLiveWork(JSON.parse(e.data)));
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
@@ -1070,16 +1296,11 @@ function updateHeaderBits() {
   const bell = $('.head [data-act="panel"]');
   if (bell) bell.innerHTML = ICON.bell + (S.data.approvals.length ? `<i class="count hot">${S.data.approvals.length}</i>` : '');
 }
-setInterval(() => { // tick live timers and rotate phrases in place, so animations don't restart
-  document.querySelectorAll('details.trace.live').forEach((el) => {
+setInterval(() => { // Keep the elapsed time independent of progress updates.
+  document.querySelectorAll('.trace.live').forEach((el) => {
     const started = Number(el.dataset.started);
     const dur = $('[data-dur]', el);
     if (dur) dur.textContent = fmtDur(Math.round(elapsedMs(started) / 1000));
-    const ph = $('[data-phrase]', el), next = workPhrase(started);
-    if (ph && ph.textContent !== next) {
-      ph.classList.add('out');
-      setTimeout(() => { ph.textContent = next; ph.classList.remove('out'); }, 250);
-    }
   });
 }, 1000);
 
@@ -1304,7 +1525,7 @@ function botModal(b, opts = {}) {
 const WATERFALL_TIERS = ['claude-haiku', 'claude-sonnet', 'claude-opus', 'claude-fable', 'luna', 'terra', 'sol', 'astra', 'local'];
 function modelOrderEditor(host, b) {
   const body = $('.mo-body', host);
-  let info = null, list = [], useDefault = false, edited = false, plan = null, paid = !!Number(b.allow_paid_usage), paidInitial = paid;
+  let info = null, server = '', list = [], useDefault = false, edited = false, plan = null, paid = !!Number(b.allow_paid_usage), paidInitial = paid;
   const statusOf = (t) => info?.status?.find((x) => x.tier === t);
   const inPlan = (t) => !plan || t === 'local' || (WATERFALL_TIERS.indexOf(t) < 4 ? plan.claude.has(t) : plan.openai.has(t));
   const touch = () => { edited = true; useDefault = false; draw(); };
@@ -1314,7 +1535,7 @@ function modelOrderEditor(host, b) {
       const st = statusOf(t), ok = !st || st.available;
       return `<li class="mo-row" draggable="false" data-tier="${t}" data-i="${i}">
         <span class="mo-handle" draggable="true" title="Drag to reorder" aria-hidden="true">⋮⋮</span><span class="mo-num">${i + 1}.</span>
-        <span class="mo-name">${esc(TIER_NAME[t] || t)}<small>${t === 'local' ? 'Unsloth (local)' : WATERFALL_TIERS.indexOf(t) < 4 ? 'Claude' : 'OpenAI'}</small></span>
+        <span class="mo-name">${esc(TIER_NAME[t] || t)}<small>${t === 'local' ? (server ? 'Runs on ' + esc(server) : 'Unsloth (local)') : WATERFALL_TIERS.indexOf(t) < 4 ? 'Claude' : 'OpenAI'}</small></span>
         <span class="mo-state ${ok ? 'ok' : 'warn'}" title="${esc(st?.reason || '')}"><i class="mo-dot"></i>${ok ? 'Available' : esc(st?.reason || 'Unavailable')}</span>
         <button type="button" class="icon-btn" data-mo="up" aria-label="Move ${esc(TIER_NAME[t] || t)} up" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button type="button" class="icon-btn" data-mo="down" aria-label="Move ${esc(TIER_NAME[t] || t)} down" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
@@ -1352,6 +1573,7 @@ function modelOrderEditor(host, b) {
     api(`/api/bots/${b.id}/waterfall`).then((r) => ({ r }), (err) => ({ err })),
     api('/api/runtime').catch(() => null),
   ]).then(([res, rt]) => {
+    server = rt?.server?.name || '';
     if (rt) plan = { openai: new Set(rt.cloud?.ok ? rt.cloud.tiers || [] : []), claude: new Set(rt.claude?.ok ? rt.claude.allowedTiers || [] : []) };
     if (res.err) {
       body.innerHTML = res.err.status === 404
@@ -1828,7 +2050,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (t.closest('#modal-root')) return;
-  const cur = S.current?.type === 'bot' ? bot(S.current.id) : null;
+  const cur = currentAgent();
   if(projectsUI.click(t,e))return;
   if(t.hasAttribute('data-orchestrator-toggle')){
     if(sideQuery)return;
@@ -1916,9 +2138,8 @@ document.addEventListener('change', async (e) => {
   if (e.target.id === 'file-pick') { addFiles(e.target.files); e.target.value = ''; return; }
 });
 document.addEventListener('toggle', (e) => {
-  if(e.target.matches?.('details[data-trace-call]')){const key=e.target.dataset.traceCall;e.target.open?openTraceCalls.add(key):openTraceCalls.delete(key);}
+  if(e.target.matches?.('details[data-trace-extra]')){const key=e.target.dataset.traceExtra;e.target.open?openTraceExtras.add(key):openTraceExtras.delete(key);}
   if(e.target.matches?.('details[data-capability-history]')){const key=threadKey()+':'+e.target.dataset.capabilityHistory;e.target.open?openCapabilityHistories.add(key):openCapabilityHistories.delete(key);}
-  if (e.target.matches?.('details.trace')) { const id = Number(e.target.closest('[data-mid]').dataset.mid); e.target.open ? openTraces.add(id) : openTraces.delete(id); }
 }, true);
 document.addEventListener('input', (e) => {
   if (e.target.id === 'msg') { autosize(e.target); slashHint(e.target.value); }
@@ -1948,6 +2169,10 @@ document.addEventListener('keydown', (e) => {
   }
 });
 document.addEventListener('submit', async (e) => {
+  if(e.target.matches('[data-question-form]')){
+    e.preventDefault();
+    return sendQuestionAnswer(e.target);
+  }
   if (e.target.id !== 'composer') return;
   e.preventDefault();
   const ta = $('#msg'); const text = ta.value.trim();

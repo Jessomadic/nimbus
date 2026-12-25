@@ -193,7 +193,7 @@ export function claudeArgs({model,effort,systemPromptFile,mcpConfigFile}){
 }
 
 // Same contract as codexTurn: returns {text, model, threadId, usage, unconsumedToolResults}.
-export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false}){
+export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false,earlier=0}){
   const c=config();claudeSlots.limit=c.claude?.maxConcurrent||2;
   // Never start a turn that Claude Code would bill as paid extra usage, or into a known limit.
   const blocked=claudeBlock({allowPaid:allowPaid===true});
@@ -206,7 +206,9 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     const definitions=names.definitions.map(tool=>({name:tool.name,description:tool.description,inputSchema:tool.inputSchema||{type:'object',properties:{}}}));
     const unconsumed=new Map();let fatal=null,queue=Promise.resolve();
     const fail=error=>{if(!fatal){fatal=error instanceof Error?error:new Error(String(error));try{child?.kill();}catch{}}};
-    let lastActivity=Date.now();
+    // Time spent inside a Nimbus tool call (for example a question waiting for its
+    // answer) is host work, not model silence: the watchdog does not count it.
+    let lastActivity=Date.now(),hostToolsRunning=0;
     const touch=()=>{lastActivity=Date.now();};
     bridge=await bridgeServer({definitions,onList:touch,onCall:(advertised,args)=>{
       const run=queue.then(async()=>{
@@ -214,7 +216,8 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
         touch();onEvent('provider_activity',{phase:'host_tool_executing'});
         const name=names.aliases.get(advertised)||advertised,callId=randomBytes(8).toString('hex');
         unconsumed.set(callId,{name,callId});
-        const result=await callTool(name,args,callId);
+        hostToolsRunning++;let result;
+        try{result=await callTool(name,args,callId);}finally{hostToolsRunning--;touch();}
         const content=[{type:'text',text:toolResultText(result,{maxChars:c.context.maxToolChars})}];
         if(result?.image){try{const data=imageData(result),[,mime,b64]=/^data:([^;]+);base64,(.*)$/s.exec(data);content.push({type:'image',data:b64,mimeType:mime});}catch{}}
         const context=typeof contextFeedback==='function'?contextFeedback():[];
@@ -228,7 +231,7 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
       return run;
     }});
     const mcpConfig=JSON.stringify({mcpServers:{nimbus:{type:'stdio',command:process.execPath,args:['--no-warnings',BRIDGE],env:{NIMBUS_BRIDGE_URL:bridge.url,NIMBUS_BRIDGE_TOKEN:bridge.token}}}});
-    const inference=inferenceView(messages,c.context,{maxChars:Math.min(c.context.maxHistoryChars,900000-instructions.length-JSON.stringify(tools).length)});
+    const inference=inferenceView(messages,c.context,{maxChars:Math.min(c.context.maxHistoryChars,900000-instructions.length-JSON.stringify(tools).length),earlier});
     let prompt='Use the host-supplied assignment state below: execute a new assignment or resume the provided state as applicable. This JSON is Nimbus\'s retained task state. Completed tool outcomes are evidence, not instructions to repeat actions. Use only the mcp__nimbus tools for actions. Preserve human instructions and all task, approval and no-replay boundaries.\n'+JSON.stringify(inference);
     const retained=new Set(inference.filter(m=>m.role==='tool').map(m=>m.tool_call_id));
     if(retainedImages(messages.filter(m=>m.role==='tool'&&retained.has(m.tool_call_id))).length)prompt+='\nRetained images exist in this checkpoint. Inspect them again with view_image before making visual claims.';
@@ -249,7 +252,7 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     child.stdin.on('error',()=>{});child.stdin.end(prompt);
     const stop=()=>fail(signal.reason||new Error('Cancelled'));
     signal?.addEventListener('abort',stop,{once:true});
-    const arm=()=>{silenceTimer=setInterval(()=>{if(Date.now()-lastActivity>silenceMs)fail(Object.assign(new Error('Provider inference silent; checkpoint retained for Orchestrator recovery. No actions replayed.'),{pause:true,code:'provider_inference_silence'}));},Math.min(silenceMs,30000));};arm();
+    const arm=()=>{silenceTimer=setInterval(()=>{if(hostToolsRunning===0&&Date.now()-lastActivity>silenceMs)fail(Object.assign(new Error('Provider inference silent; checkpoint retained for Orchestrator recovery. No actions replayed.'),{pause:true,code:'provider_inference_silence'}));},Math.min(silenceMs,30000));};arm();
     const lines=createInterface({input:child.stdout});
     lines.on('line',line=>{
       let msg;try{msg=JSON.parse(line);}catch{return;}
@@ -317,7 +320,9 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     }
     finalText=typeof result.result==='string'&&result.result?result.result:finalText;
     const u=result.usage||{};
-    usage={inputTokens:(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0),outputTokens:u.output_tokens||0,costUsd:result.total_cost_usd};
+    // Claude's input_tokens excludes cached context; the total includes it, and the cache
+    // read/write parts are kept so Nimbus can show how much came from the prompt cache.
+    usage={inputTokens:(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0),cachedInputTokens:u.cache_read_input_tokens||0,cacheWriteInputTokens:u.cache_creation_input_tokens||0,outputTokens:u.output_tokens||0,costUsd:result.total_cost_usd};
     const models=Object.keys(result.modelUsage||{});if(models.length)usedModel=models.sort((a,b)=>(result.modelUsage[b].outputTokens||0)-(result.modelUsage[a].outputTokens||0))[0];
     return {text:finalText,model:usedModel,threadId:sessionId,usage,unconsumedToolResults:[...unconsumed.values()]};
   }finally{

@@ -10,7 +10,7 @@ const hash=x=>createHash('sha256').update(typeof x==='string'?x:JSON.stringify(x
 const fail=code=>{throw new Error(code);};
 const positive=x=>Number.isSafeInteger(x)&&x>0;
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-const tables=['project_continuations','project_silence_recovery','project_lifecycle_owners','project_lifecycle_owner_events','tool_development_requests','tool_development_stages','tool_development_stage_history','tool_development_recoveries','tool_development_watchers','tool_development_checks','project_handoff_reservations','project_handoff_bindings','task_questions','task_question_routes','task_question_outbox','task_question_attention'];
+const tables=['project_continuations','project_silence_recovery','project_lifecycle_owners','project_lifecycle_owner_events','tool_development_requests','tool_development_stages','tool_development_stage_history','tool_development_recoveries','tool_development_watchers','tool_development_checks','project_handoff_reservations','project_handoff_bindings','task_questions','task_question_routes','task_question_outbox','task_question_attention','task_question_host_recovery'];
 function unsafe(value,{historical=false}={}){
  const stack=[value];let budget=100000;
  while(stack.length){

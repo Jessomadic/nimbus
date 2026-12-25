@@ -3,6 +3,23 @@
 const MAX_COUNTER = Number.MAX_SAFE_INTEGER;
 const COLLECTION_TOOLS = new Set(['worker_result', 'tool_request_status']);
 
+// Only the dispatching worker's task field is eligible for legacy limits.
+// Never scan quoted context, results, completion metadata or user chat.
+export function assignmentLimit(task, maxActions) {
+  const limits = maxActions === undefined ? [] : [maxActions];
+  for (const m of String(task).matchAll(/\b(?:max(?:imum)?\.?(?:\s+of)?|at most|no more than)\s+(\d+)\s+(?:tool\s+)?actions?\b/gi)) limits.push(Number(m[1]));
+  if (limits.some(n => !Number.isSafeInteger(n) || n < 1 || n > 1000000))
+    throw new Error('maxActions must be an integer between 1 and 1000000');
+  return limits.length ? Math.min(...limits) : null;
+}
+
+// A task-specific ceiling does not turn on a global timeout or relax a
+// bounded installation's smaller limit. Collection remains available.
+export function assignmentBudget(workers, limit) {
+  if (limit == null) return workers;
+  return {...workers,executionMode:'bounded',maxSteps:workers.executionMode==='progress' ? limit : Math.min(workers.maxSteps,limit)};
+}
+
 function budgetLimits(options) {
   const maxSteps = options?.maxSteps;
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > Math.floor((MAX_COUNTER - 1) / 4)) {

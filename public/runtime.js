@@ -108,10 +108,10 @@ export function createRuntimeUI(ctx) {
         const recentRequests=[...attentionRequests,...activeRequests,...requests.filter(terminalRequest)].slice(0,6);
         const loaded=r.local.models.filter(m=>m.loaded),gpu=r.hardware.gpu?.[0];
         replaceProgress(el.querySelector('[data-runtime-body]'),`<div class="runtime-resources">
-          <section><h3>Shared local model</h3><b>${esc(loaded.map(m=>m.id).join(', ')||'Loads on demand')}</b><p class="muted">${r.queues.local.active} inference active · ${r.queues.local.queued} waiting · ${r.configuration.resourceCeiling}% resource ceiling</p>
-            <div class="runtime-meter"><span>GPU memory</span><b>${gpu?Math.round(gpu.percent)+'%':'Unknown'}</b></div><progress max="100" value="${gpu?.percent||0}" aria-label="GPU memory used"></progress>
-            <div class="runtime-meter"><span>System memory</span><b>${Math.round(r.hardware.ram.percent)}%</b></div><progress max="100" value="${r.hardware.ram.percent}" aria-label="System memory used"></progress>
-            ${r.local.error?`<p class="runtime-warning">${esc(r.local.error)}</p>`:''}</section>
+          <section>${r.server?`<h3>Local models on ${esc(r.server.name)}<span class="svc-status ${esc(r.server.state)}">${esc(r.server.label)}</span></h3><p class="muted">${esc(r.server.detail)}</p>${serverModelRows(r.server.models,esc)}`:`<h3>Shared local model</h3><b>${esc(loaded.map(m=>m.id).join(', ')||'Loads on demand')}</b>`}<p class="muted">${r.queues.local.active} inference active · ${r.queues.local.queued} waiting${r.server?'':` · ${r.configuration.resourceCeiling}% resource ceiling`}</p>
+            <div class="runtime-meter"><span>GPU memory${r.server?' on this PC':''}</span><b>${gpu?Math.round(gpu.percent)+'%':'Unknown'}</b></div><progress max="100" value="${gpu?.percent||0}" aria-label="GPU memory used"></progress>
+            <div class="runtime-meter"><span>System memory${r.server?' on this PC':''}</span><b>${Math.round(r.hardware.ram.percent)}%</b></div><progress max="100" value="${r.hardware.ram.percent}" aria-label="System memory used"></progress>
+            ${r.local.error&&!r.server?`<p class="runtime-warning">${esc(r.local.error)}</p>`:''}</section>
           <section><h3>OpenAI subscription</h3><b>${r.cloud.subscription?'Connected through Codex':'Sign-in required'}</b><p class="muted">${r.queues.cloud.active} tasks active · ${r.queues.cloud.queued} waiting</p><div class="runtime-models">${r.cloud.models.filter(m=>/luna|terra|sol|astra/.test(m.id)).map(m=>`<span>${esc(m.id)}</span>`).join('')}</div>
             <p class="muted">Each agent tries its model order top to bottom; see the agent’s Model order.</p>${r.cloud.error?`<p class="runtime-warning">${esc(r.cloud.error)}</p>`:''}</section>
           <section><h3>Claude subscription</h3><b>${!r.claude?.enabled?'Disabled':r.claude.limited?'Usage limit reached':r.claude.ok?(r.claude.mode==='token'?'Connected with a Claude token':'Connected through Claude Code'):'Connect Claude in Settings'}</b><div class="runtime-models">${(r.claude?.models||[]).map(m=>`<span>${esc(m.name)}</span>`).join('')}</div>
@@ -128,9 +128,9 @@ export function createRuntimeUI(ctx) {
   }
   // The Unsloth models to pick from: loaded ones first, and the saved model kept even when
   // Unsloth does not list it (not running, or the model was removed).
-  function localModelOptions(models,current){
+  function localModelOptions(models,current,external=false){
     const listed=[...models].sort((a,b)=>(b.loaded===true)-(a.loaded===true));
-    const all=current&&!listed.some(m=>m.id===current)?[{id:current,missing:true},...listed]:listed;
+    const all=current&&!listed.some(m=>m.id===current)?[{id:current,missing:!external||listed.length>0},...listed]:listed;
     if(!all.length)return '<option value="">No models found</option>';
     return all.map(m=>`<option value="${esc(m.id)}" ${m.id===current?'selected':''}>${esc(m.id)}${m.loaded?' · loaded':m.missing?' · not listed by Unsloth':''}</option>`).join('');
   }
@@ -138,12 +138,13 @@ export function createRuntimeUI(ctx) {
     // Only the saved settings are needed to open the window. Plan details and the Unsloth model
     // list come from /api/runtime, which can take a second or more, and are filled in when ready.
     const [c,s]=await Promise.all([api('/api/runtime/config'),api('/api/settings')]);
+    const external=c.local.external===true;
     const el=modal(`<div class="modal-head"><h2>Nimbus settings</h2><button class="icon-btn" data-close aria-label="Close">×</button></div>
       <h3>Workers and permissions</h3><label class="field">Maximum simultaneous workers<input id="rt-workers" type="number" min="1" max="32" value="${c.workers.maxConcurrent}"></label><label class="field">Permission mode<select id="rt-permissions"><option value="rules" ${c.workers.permissionMode!=='all'?'selected':''}>Approval rules</option><option value="all" ${c.workers.permissionMode==='all'?'selected':''}>All permissions</option></select><span class="hint">All permissions lets every worker use its enabled tools without approval prompts, including changes and connector actions. Applies immediately to the whole team and approves actions currently waiting for permission. Switching back restores each worker’s saved approval rules.</span></label>
-      <h3>Local models (Unsloth)<span class="svc-status" data-svc="local" role="status">Checking…</span></h3><p class="muted" data-svc-detail="local"></p><label class="toggle-row"><span>Use local models</span><input id="rt-local-enabled" role="switch" type="checkbox" ${c.local.enabled?'checked':''}></label><p class="muted" id="rt-local-status" role="status">Changes save immediately.</p><label class="field">Unsloth API address<input id="rt-url" value="${esc(c.local.baseUrl)}"></label><label class="field">Model<select id="rt-model">${localModelOptions([],c.local.model)}</select><span class="hint" data-local-models role="status">Loading the models in Unsloth…</span></label>
-      <p class="muted">Local inference is shared and serialized. A model already loaded in Unsloth Studio is reused when it is approved or can use tools.</p>
-      <p class="muted" data-local-key-status role="status">Unsloth API key: checking…</p><label class="field">Unsloth API key<input id="rt-local-key" type="password" autocomplete="off" placeholder="sk-unsloth-…"><span class="hint">Create a key in Unsloth Studio → Settings → API. It’s encrypted for this Windows account.</span></label>
-      <div class="two"><button class="btn" data-local-key-save>Save key</button><button class="btn" data-local-key-remove>Remove key</button></div>
+      <h3>Local models (${external?esc(c.local.serverName||'server'):'Unsloth'})<span class="svc-status" data-svc="local" role="status">Checking…</span></h3><p class="muted" data-svc-detail="local"></p><label class="toggle-row"><span>Use local models</span><input id="rt-local-enabled" role="switch" type="checkbox" ${c.local.enabled?'checked':''}></label><p class="muted" id="rt-local-status" role="status">Changes save immediately.</p>${external?`<div class="server-models" data-server-models></div>${(c.local.nodes||[]).map(n=>`<label class="toggle-row"><span>Also use ${esc(n.name)}</span><input data-node="${esc(n.id)}" role="switch" type="checkbox" ${n.enabled?'checked':''}></label>`).join('')}${(c.local.nodes||[]).length?'<p class="muted" data-node-status role="status">Each computer works on its own task at the same time. A computer that is off or busy is skipped.</p>':''}${c.local.serverIdleMinutes?`<label class="field">Sleep after idle minutes<input id="rt-server-idle" type="number" min="1" max="1440" value="${c.local.serverIdleMinutes}"></label>`:''}<details class="server-connection"><summary>Connection</summary>`:''}<label class="field">Unsloth API address<input id="rt-url" value="${esc(c.local.baseUrl)}"></label><label class="field">Model<select id="rt-model">${localModelOptions([],c.local.model,external)}</select><span class="hint" data-local-models role="status">Loading the models in Unsloth…</span></label>
+      <p class="muted">${external?((c.local.nodes||[]).length?'Each computer answers one request at a time.':'All agents share the main model, one request at a time.')+' Nimbus reaches it through a private connection on this PC, so the address stays local. The server loads its own model: choose the one it runs.':'Local inference is shared and serialized. A model already loaded in Unsloth Studio is reused when it is approved or can use tools.'}</p>
+      <p class="muted" data-local-key-status role="status">Unsloth API key: checking…</p><label class="field">Unsloth API key<input id="rt-local-key" type="password" autocomplete="off" placeholder="sk-unsloth-…"><span class="hint">Create a key in Unsloth Studio${external?' on '+esc(c.local.serverName||'the server'):''} → Settings → API. It’s encrypted for this Windows account.</span></label>
+      <div class="two"><button class="btn" data-local-key-save>Save key</button><button class="btn" data-local-key-remove>Remove key</button></div>${external?'</details>':''}
       <h3>OpenAI subscription<span class="svc-status" data-svc="openai" role="status">Checking…</span></h3><div data-openai-info><p class="muted" data-openai-status>Checking…</p></div><label class="field">Maximum OpenAI tasks<input id="rt-cloud" type="number" min="1" max="16" value="${c.cloud.maxConcurrent}"></label><button class="btn" data-login>Sign in with ChatGPT</button><p class="muted">Nimbus uses Codex’s native sign-in. You can also run <code>codex login</code> on this Windows account.</p>
       <h3>Claude subscription<span class="svc-status" data-svc="claude" role="status">Checking…</span></h3><p class="muted" data-claude-status>Checking…</p><div data-claude-plan></div><label class="field">Maximum Claude tasks<input id="rt-claude-max" type="number" min="1" max="16" value="${c.claude?.maxConcurrent??2}"></label><label class="field">Claude token<input id="rt-claude-token" type="password" autocomplete="off" placeholder="sk-ant-oat…"><span class="hint">Run <code>claude setup-token</code> in a terminal, sign in with your Claude account, and paste the token here. It is encrypted for this Windows account and used by every worker. Without a token Nimbus uses this machine’s <code>claude</code> login. Your OpenAI sign-in is unchanged.</span></label>
       <div class="two"><button class="btn" data-claude-connect>Connect Claude</button><button class="btn" data-claude-disconnect>Remove token</button></div>
@@ -152,8 +153,16 @@ export function createRuntimeUI(ctx) {
       <div class="two"><label class="field">Maximum history characters<input id="rt-context-history" type="number" min="24000" max="900000" step="1000" value="${c.context?.maxHistoryChars??240000}"></label><label class="field">Tool result preview characters<input id="rt-context-tool" type="number" min="256" max="32000" value="${c.context?.maxToolChars??12000}"></label></div>
       <p class="muted">The loaded model’s capacity may lower this budget. Full canonical history and action evidence stay in storage. Use <code>/compact</code> in a paused or idle worker chat to archive and compact its context now. User instructions and durable memory are kept.</p>
       <h3>Browser groups</h3><label class="toggle-row"><span>Run worker browsers in the background</span><input id="rt-headless" type="checkbox" ${c.browser.headless?'checked':''}></label><p class="muted">Changing browser mode takes effect after a Nimbus restart. Group cookies and sign-ins are saved for this Windows account.</p>
-      <h3>Backups</h3><label class="field">Additional local or UNC backup folder<input id="rt-backup-target" value="${esc(s.backup_target||'')}" placeholder="Optional"></label><button class="btn" data-backup>Back up now</button><p class="muted" data-backup-status>Encrypted backups include tasks, artifacts, worker memory, and configuration. Keep the recovery key separately for migration.</p>
+      <h3>Backups</h3><label class="field">Backup folder<input id="rt-backup-target" value="${esc(s.backup_target||'')}" placeholder="\\\\server\\share\\folder"></label><button class="btn" data-backup>Back up now</button><p class="muted" data-backup-status>Loading…</p><div class="backup-list" data-backup-list></div><p class="muted">Nimbus saves everything each night: itself, Lumos, the programs and sign-ins they use, and the Windows tasks and services. Backups are encrypted. Keep the recovery key away from this PC; without it nothing can be restored. For a new PC, open the restore folder inside the backup folder.</p>
       <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save changes</button></div>`,{wide:true});
+    const backupLine=el.querySelector('[data-backup-status]'),backupList=el.querySelector('[data-backup-list]');
+    let backups={list:[]},backupAsk=null;
+    const drawBackups=()=>{backupLine.textContent=backupText(backups);el.querySelector('[data-backup]').disabled=!!backups.running;backupList.innerHTML=backupRows(backups.list,{ask:backupAsk,running:backups.running,esc});};
+    const showBackups=async first=>{if(!el.isConnected)return;
+      try{backups=await api('/api/backup');drawBackups();if(first&&!backups.running){backups=await api('/api/backup/list',{method:'POST'});drawBackups();}}
+      catch(error){backupLine.textContent=backups.job==='restore'?'Restoring. Nimbus is off for a moment.':'The backups could not be listed: '+error.message;}
+      if(backups.running)setTimeout(showBackups,3000);};
+    showBackups(true);
     const localSwitch=el.querySelector('#rt-local-enabled'),localStatus=el.querySelector('#rt-local-status'),saveButton=el.querySelector('[data-save]');
     api('/api/runtime').then(rt=>{
       if(!document.body.contains(el))return;
@@ -162,12 +171,21 @@ export function createRuntimeUI(ctx) {
       if(openai?.ok&&openai?.subscription)el.querySelector('[data-login]').textContent='Sign in again';
       el.querySelector('[data-claude-plan]').innerHTML=claudeInfo?.plan?`<p class="muted">Plan: ${esc(planName(claudeInfo.plan))}</p><p class="muted">Included: ${esc((claudeInfo.allowedTiers||[]).map(tierName).join(', ')||'none')}${(claudeInfo.excludedTiers||[]).length?` · Not included: ${esc(claudeInfo.excludedTiers.map(tierName).join(', '))}`:''}</p>`:'';
       const models=Array.isArray(rt?.local?.models)?rt.local.models:[],select=el.querySelector('#rt-model'),hint=el.querySelector('[data-local-models]');
-      select.innerHTML=localModelOptions(models,select.value||c.local.model);
-      hint.textContent=models.length?`${models.length} model${models.length===1?'':'s'} in Unsloth.`:'Unsloth listed no models'+(rt?.local?.error?': '+rt.local.error:'.')+' The saved model is kept.';
+      select.innerHTML=localModelOptions(models,select.value||c.local.model,external);
+      hint.textContent=models.length?`${models.length} model${models.length===1?'':'s'} in Unsloth.`:external&&rt?.local?.code!=='local_auth'?'The list appears when the main model is awake. The saved model is kept.':'Unsloth listed no models'+(rt?.local?.error?': '+rt.local.error:'.')+' The saved model is kept.';
     }).catch(error=>{
       if(!document.body.contains(el))return;
       el.querySelector('[data-openai-status]').textContent='Status unavailable.';
       el.querySelector('[data-local-models]').textContent='Could not list the Unsloth models: '+error.message+'. The saved model is kept.';
+    });
+    for(const box of el.querySelectorAll('[data-node]'))box.addEventListener('change',async()=>{
+      const line=el.querySelector('[data-node-status]'),wanted=box.checked;box.disabled=true;line.textContent='Saving…';
+      try{
+        const fresh=await api('/api/runtime/config'),saved=await api('/api/runtime/config',{method:'PUT',body:{local:{nodes:(fresh.local.nodes||[]).map(n=>n.id===box.dataset.node?{...n,enabled:wanted}:n)}}});
+        const node=(saved.local.nodes||[]).find(n=>n.id===box.dataset.node);box.checked=node?.enabled===true;
+        line.textContent=node?.enabled?node.name+' is used from the next step on.':(node?.name||'This computer')+' is not used any more. A step that is running there is finished first.';showServices();
+      }catch(error){box.checked=!wanted;line.textContent='Could not save: '+error.message;}
+      finally{box.disabled=false;}
     });
     let localSaved=c.local.enabled;
     localSwitch.addEventListener('change',async()=>{
@@ -187,6 +205,7 @@ export function createRuntimeUI(ctx) {
         const pill=el.querySelector('[data-svc="'+svc.id+'"]');if(!pill)continue;
         pill.className='svc-status '+svc.state;pill.textContent=svc.label;pill.title=svc.detail+(svc.plan?' · '+planName(svc.plan):'');
         const detail=el.querySelector('[data-svc-detail="'+svc.id+'"]');if(detail)detail.textContent=svc.detail;
+        const rows=svc.id==='local'&&el.querySelector('[data-server-models]');if(rows)rows.innerHTML=serverModelRows(svc.models,esc);
       }
     }).catch(error=>{for(const pill of el.querySelectorAll('[data-svc]')){pill.className='svc-status error';pill.textContent='Status unavailable';pill.title=error.message;}});
     showServices();
@@ -203,12 +222,49 @@ export function createRuntimeUI(ctx) {
       if(t.hasAttribute('data-claude-connect')){const input=el.querySelector('#rt-claude-token');t.disabled=true;try{showClaude(await api('/api/claude/token',{method:'POST',body:{token:input.value.trim()}}));input.value='';showServices();}finally{t.disabled=false;}return;}
       if(t.hasAttribute('data-claude-disconnect')){showClaude(await api('/api/claude/token',{method:'DELETE'}));showServices();return;}
       if(t.hasAttribute('data-login')){const r=await api('/api/openai/login',{method:'POST'});if(r.authUrl)window.open(r.authUrl,'_blank','noopener');return;}
-      if(t.hasAttribute('data-backup')){t.disabled=true;const r=await api('/api/backup',{method:'POST'});el.querySelector('[data-backup-status]').textContent=r.ok?'Backup saved: '+r.file:'Backup failed: '+r.error;t.disabled=false;return;}
+      if(t.hasAttribute('data-backup')){t.disabled=true;try{await api('/api/backup',{method:'POST'});}finally{t.disabled=false;}showBackups();return;}
+      if(t.dataset.backupAsk){backupAsk={run:t.dataset.run,action:t.dataset.backupAsk};drawBackups();return;}
+      if(t.hasAttribute('data-backup-no')){backupAsk=null;drawBackups();return;}
+      if(t.dataset.backupDo){const {run,backupDo}=t.dataset;backupAsk=null;t.disabled=true;
+        if(backupDo==='restore'){backups=await api('/api/backup/restore',{method:'POST',body:{run,incomplete:t.dataset.incomplete==='1'}});drawBackups();setTimeout(showBackups,3000);}
+        else{backupLine.textContent='Deleting. This can take a few minutes.';backups=await api('/api/backup/delete',{method:'POST',body:{run}});drawBackups();}
+        return;}
       if(t.hasAttribute('data-save')){
-        await api('/api/runtime/config',{method:'PUT',body:{context:{automaticCompression:el.querySelector('#rt-context-auto').checked,maxHistoryChars:Number(el.querySelector('#rt-context-history').value),maxToolChars:Number(el.querySelector('#rt-context-tool').value)},local:{baseUrl:el.querySelector('#rt-url').value,model:el.querySelector('#rt-model').value},workers:{maxConcurrent:Number(el.querySelector('#rt-workers').value),permissionMode:el.querySelector('#rt-permissions').value},cloud:{maxConcurrent:Number(el.querySelector('#rt-cloud').value)},claude:{maxConcurrent:Number(el.querySelector('#rt-claude-max').value)},billing:{allowPaidUsage:el.querySelector('#rt-paid').checked},browser:{headless:el.querySelector('#rt-headless').checked}}});
+        await api('/api/runtime/config',{method:'PUT',body:{context:{automaticCompression:el.querySelector('#rt-context-auto').checked,maxHistoryChars:Number(el.querySelector('#rt-context-history').value),maxToolChars:Number(el.querySelector('#rt-context-tool').value)},local:{baseUrl:el.querySelector('#rt-url').value,model:el.querySelector('#rt-model').value||c.local.model,...(el.querySelector('#rt-server-idle')?{serverIdleMinutes:Number(el.querySelector('#rt-server-idle').value)}:{})},workers:{maxConcurrent:Number(el.querySelector('#rt-workers').value),permissionMode:el.querySelector('#rt-permissions').value},cloud:{maxConcurrent:Number(el.querySelector('#rt-cloud').value)},claude:{maxConcurrent:Number(el.querySelector('#rt-claude-max').value)},billing:{allowPaidUsage:el.querySelector('#rt-paid').checked},browser:{headless:el.querySelector('#rt-headless').checked}}});
         await api('/api/settings',{method:'PUT',body:{backup_target:el.querySelector('#rt-backup-target').value}});closeModal();await refreshState();toast('Nimbus settings saved');
       }
     }catch(err){toast(err.message);}});
   }
   return{overview,task,group,settings,toolRequest};
+}
+// The models on the model server, one row each, for the settings window.
+export function serverModelRows(models,esc=s=>String(s)){
+  const states={ready:['connected','Ready'],asleep:['off','Asleep'],waking:['warning','Waking up'],loading:['warning','Loading'],off:['error','Off']};
+  return (models||[]).map(m=>{const [css,label]=states[m.state]||states.off,size=m.contextTokens?' · '+Math.round(m.contextTokens/1024)+'K context':'';
+    return '<div class="server-model"><div><b>'+esc(m.name)+'</b><br><span class="muted">'+(m.role==='main'?(models.some(x=>x.role==='node')?'Main model':'Main model for all agents'):m.role==='node'?'Works at the same time on '+esc(m.place):'Helper that reviews files')+size+(m.reason?'<br>'+esc(m.reason):'')+'</span></div><span class="svc-status '+css+'">'+label+'</span></div>';}).join('');
+}
+const backupSize=n=>n>=1e9?(n/1e9).toFixed(1)+' GB':Math.max(1,Math.round((n||0)/1e6))+' MB';
+const backupPhases={scan:'Looking for files',databases:'Copying databases',copy:'Copying files',check:'Checking',trial:'Trying a restore',cleanup:'Removing old backups',repair:'Repairing',restore:'Restoring files','safety backup':'Saving the current state first',stop:'Stopping Nimbus',start:'Starting Nimbus','put back':'Putting the old state back'};
+// One line about the backups, and the list of them, for the settings window.
+export function backupText(b){
+  const when=t=>new Date(t).toLocaleString();
+  if(b.running){
+    const p=b.progress||{},of=p.totalFiles?' of '+p.totalFiles.toLocaleString():'';
+    return ({backup:'Backing up. ',restore:'Restoring. ',delete:'Deleting. ',list:'Reading the list. '}[b.job]||'')+(backupPhases[p.phase]||'Starting')+(p.files?': '+p.files.toLocaleString()+of+' files, '+backupSize(p.bytes):p.total?': '+p.done+' of '+p.total:'')+'.';
+  }
+  const l=b.last,good=b.lastSuccessAt?' The last good backup is from '+when(b.lastSuccessAt)+'.':' There is no good backup yet.';
+  if(!l)return 'No backup has been made yet.';
+  if(!l.ok)return l.run?'The last backup was saved but is not complete: '+(l.problems||[]).join('. ')+'.'+good:'The last backup failed: '+l.error+'.'+good;
+  return 'Last backup: '+when(l.at)+', '+Number(l.files||0).toLocaleString()+' files, '+backupSize(l.bytes)+', of which '+backupSize(l.newBytes)+' new. Everything passed its check.';
+}
+export function backupRows(list,{ask=null,running=false,esc=s=>String(s)}={}){
+  if(!list?.length)return '';
+  const types={nightly:'Nightly',manual:'Manual','before-restore':'Before a restore'},states={good:['connected','Good'],incomplete:['warning','Not complete'],unfinished:['error','Unfinished']},off=running?' disabled':'';
+  return list.map(b=>{
+    const [css,label]=states[b.state]||states.unfinished,asked=ask?.run===b.run?ask.action:null,run=esc(b.run);
+    const text=asked==='delete'?'Delete this backup for good?':asked?'Nimbus first saves its current state. Then its folder goes back to this backup, and Nimbus restarts. Newer chats and files are replaced.'+(b.state==='good'?'':' This backup is not complete.'):'';
+    return '<div class="backup-row"><div><b>'+esc(new Date(b.at).toLocaleString())+'</b><span class="svc-status '+css+'">'+label+'</span><br><span class="muted">'+(types[b.type]||'Other')+(b.files?' · '+Number(b.files).toLocaleString()+' files · '+backupSize(b.bytes)+' ('+backupSize(b.newBytes)+' new)':'')+'</span></div>'+
+      (asked?'<p>'+text+'</p><div class="two"><button class="btn small'+(asked==='delete'?' danger':' primary')+'" data-backup-do="'+asked+'" data-run="'+run+'" data-incomplete="'+(b.state==='good'?0:1)+'"'+off+'>'+(asked==='delete'?'Delete':'Restore')+'</button><button class="btn small" data-backup-no>Cancel</button></div>'
+      :'<div class="two">'+(b.state==='unfinished'?'':'<button class="btn small" data-backup-ask="restore" data-run="'+run+'"'+off+'>Restore</button>')+'<button class="btn small danger" data-backup-ask="delete" data-run="'+run+'"'+off+'>Delete</button></div>')+'</div>';
+  }).join('');
 }

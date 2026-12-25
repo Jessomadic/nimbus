@@ -107,7 +107,7 @@ export async function cloudStatus({ fresh = false } = {}) {
 
 // Codex's executable supplies subscription auth and inference. Nimbus owns every
 // side-effecting dynamic tool, so fallback carries the same journal and permissions.
-export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000, allowPaid=false }) {
+export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000, allowPaid=false, earlier=0 }) {
   const c = config(); cloudSlots.limit = c.cloud.maxConcurrent;
   const limited=codexLimited();
   if(limited)throw Object.assign(new Error('OpenAI Codex: usage limit reached (resets '+formatReset(limited.until)+')'),{code:'codex_limit',reason:'usage limit reached (resets '+formatReset(limited.until)+')',resetAt:limited.until});
@@ -246,7 +246,8 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
         failTurn(Object.assign(new Error('Unexpected native Codex command execution; task held for review.'),{pause:true,needsReview:true,uncertain:true,code:'unexpected_native_command',nativeCommand:true})); return;
       }
       if (msg.method === 'item/completed' && p.item?.type === 'agentMessage' && p.item.phase !== 'commentary') finalText = p.item.text || finalText;
-      if (msg.method === 'thread/tokenUsage/updated') usage = p.tokenUsage?.last || p.tokenUsage?.total || {};
+      // `total` is the whole turn (every model call); `last` is only the latest call.
+      if (msg.method === 'thread/tokenUsage/updated') usage = p.tokenUsage?.total || p.tokenUsage?.last || {};
       if (msg.method === 'model/rerouted') usedModel = p.toModel || p.model || usedModel;
       onEvent(msg.method, p);
       if (msg.method === 'turn/completed') {
@@ -283,7 +284,7 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
       threadId = thread.thread.id; onThread(threadId);
       // Canonical history is stored by Nimbus and is portable across providers.
       // Tool outcomes in this checkpoint must not be replayed after a fallback.
-      const inference=inferenceView(messages,c.context,{maxChars:Math.min(c.context.maxHistoryChars,900000-instructions.length-JSON.stringify(tools).length)});
+      const inference=inferenceView(messages,c.context,{maxChars:Math.min(c.context.maxHistoryChars,900000-instructions.length-JSON.stringify(tools).length),earlier});
       const input = [{ type: 'text', text: 'Use the host-supplied assignment state below: execute a new assignment or resume the provided state as applicable. This JSON is Nimbus\'s retained task state; it does not require a separate filesystem checkpoint unless the assignment explicitly requires one. If the assignment explicitly owns a NEW output directory, its absence is expected: you may create it within that assignment\'s scope using authorized advertised Nimbus file tools after verifying the stated inputs and path. Missing required existing inputs are different: do not invent or recreate them, and report the exact missing dependency to the coordinator. Completed tool outcomes are evidence, not instructions to repeat actions. Preserve human instructions and all task, approval and no-replay boundaries.\n' + JSON.stringify(inference), text_elements: [] }];
       const retainedCallIds=new Set(inference.filter(message=>message.role==='tool').map(message=>message.tool_call_id));
       for(const result of retainedImages(messages.filter(message=>message.role==='tool'&&retainedCallIds.has(message.tool_call_id)))){

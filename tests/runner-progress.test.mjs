@@ -130,6 +130,16 @@ test('real runner: forty actions beyond elapsed cap and bounded control',async()
  }catch(error){retainFailure(id,'elapsed '+mode+': '+String(error.stack||error));throw error;}finally{Date.now=now;saveConfig({workers:{executionMode:'bounded',maxSteps:2}});}
  }
 });
+test('a worker keeps its own milestone plan when continuing a saved assignment',async()=>{
+ const b=worker('Resume with plan','child');
+ const id=runBot({botId:b,thread:'bot:'+b,prompt:'Resume the assignment',source:'api'});
+ const plan={steps:[{step:'Read request',status:'completed'},{step:'Review answer',status:'in_progress'}]};
+ const state={messages:[{role:'user',content:'Resume the assignment'}],instructions:'Continue the saved work.',steps:2,plan};
+ q('UPDATE runs SET checkpoint=? WHERE id=?').run(JSON.stringify(state),id);
+ await waitFor(id,'done');
+ const row=q("SELECT body FROM messages WHERE kind='trace' AND run_id=? ORDER BY id DESC LIMIT 1").get(id);
+ assert.deepEqual(JSON.parse(row.body).plan,plan);
+});
 test('real runner loop stops',async()=>{
  saveConfig({workers:{executionMode:'progress'}});
  try{const b=worker('Loop','poll_loop'),id=runBot({botId:b,thread:'bot:'+b,prompt:'No progress',source:'api'});await waitFor(id,'paused');assert.equal(calls(id).length,16);assert.equal(checkpoint(id).noProgress,true);}
@@ -390,4 +400,25 @@ test('actual runner automatically recovers provider silence once without replayi
   }finally{t.mock.timers.reset();saveConfig({workers:{executionMode:'bounded'}});}
 });
 
+test('on boot only a fresh safe owner coordinator checkpoint resumes once',async()=>{
+ const {recoverRuns}=await import('../runner.js');
+ const seed=(name,status='running',extra={})=>{
+   const b=worker(name,'finish',{template:'orchestrator'});
+   const state={messages:[{role:'user',content:'Continue approved work'}],steps:1,...extra};
+   return Number(q("INSERT INTO runs(bot_id,thread,prompt,status,source,checkpoint) VALUES(?,?,?,?,'user',?)").run(b,'bot:'+b,name,status,JSON.stringify(state)).lastInsertRowid);
+ };
+ const safe=seed('safe handoff'),shutdown=seed('orderly shutdown','interrupted',{resumeAtBoot:true});
+ const stopped=seed('stopped job','stopped'),old=seed('older checkpoint','interrupted'),blocked=seed('loop','running',{noProgress:true}),uncertain=seed('pending write'),question=seed('owner decision','waiting_input');
+ q("INSERT INTO tool_calls(id,run_id,name,args,state) VALUES(?,?,'write_file','{}','running')").run(uncertain+':write',uncertain);
+ recoverRuns();
+ for(const id of [safe,shutdown]){
+   await waitFor(id,'done');
+   assert.equal(eventRows(id,'coordinator.recovered').length,1);
+   assert.equal(projectContinuation.get(id),null);
+ }
+ recoverRuns();
+ for(const id of [safe,shutdown])assert.equal(eventRows(id,'coordinator.recovered').length,1);
+ for(const id of [old,uncertain,blocked,question,stopped])assert.equal(eventRows(id,'coordinator.recovered').length,0);
+ assert.equal(calls(uncertain)[0].state,'uncertain');
+});
 test.after(async()=>{await drainRuntime();db.close();process.chdir(previous.cwd);for(const [k,v]of [['NIMBUS_DATA',previous.data],['NIMBUS_CONFIG',previous.config]]){if(v===undefined)delete process.env[k];else process.env[k]=v;}if(!retainedFailure)fs.rmSync(root,{recursive:true,force:true});else console.error('Retained runner fixture: '+root);});

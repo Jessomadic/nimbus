@@ -77,3 +77,25 @@ test.after(()=>{
  const relative=path.relative(path.resolve(os.tmpdir()),path.resolve(root));
  assert.ok(relative&&!relative.startsWith('..')&&!path.isAbsolute(relative));fs.rmSync(root,{recursive:true,force:true});
 });
+
+// A local model added "timeoutSeconds":120 to the required check. Exact argument matching
+// turned every passing run into an unknown execution that invalidated the last accepted
+// one, and the feedback never said why: task 2936 tried to finish 19 times.
+test('a required check run with only an extra timeout is the required check',()=>{
+ const withTimeout={...checked,id:'71:check-timeout',args:JSON.stringify({...args,timeoutSeconds:120})};
+ assert.equal(inspectDelegatedCompletion(input([withTimeout,first,second,third])).complete,true);
+ assert.equal(inspectDelegatedCompletion(input([checked,withTimeout,first,second,third])).complete,true,'a later passing run of the same check is not a change that invalidates it');
+});
+test('a stale or missing check is reported with the exact arguments to run',()=>{
+ const mutated={run_id:71,id:'71:shell',name:'shell',state:'done',args:'{}',result:'{}'};
+ const stale=inspectDelegatedCompletion(input([checked,mutated,first,second,third])).feedback;
+ assert.match(stale,/Fresh checks required/);assert.ok(stale.includes('run_checks '+JSON.stringify(args)),stale);assert.match(stale,/shell/);
+ const missing=inspectDelegatedCompletion(input([first,second,third])).feedback;
+ assert.ok(missing.includes('run_checks '+JSON.stringify(args)),missing);
+});
+test('a different check, or a failed run of the required one, still needs a fresh passing run',()=>{
+ const other={...checked,id:'71:other',args:JSON.stringify({...args,files:['other.test.mjs']})};
+ assert.equal(inspectDelegatedCompletion(input([checked,other,first,second,third])).complete,false);
+ const failed={...checked,id:'71:failed',result:JSON.stringify({pass:false,exitCode:1,command:{executable:'node'}})};
+ assert.equal(inspectDelegatedCompletion(input([checked,failed,first,second,third])).complete,false);
+});

@@ -24,7 +24,7 @@ export function conversationToolDefinitions(tools){
    const {completionDescriptor,...properties}=tool.function.parameters.properties;
    return {...tool,function:{...tool.function,description:'Request another read-only planning conversation. Execution and artifact work require the coordinating parent to issue a separate execution assignment.',parameters:{...tool.function.parameters,properties:{...properties,executionScope:{type:'string',enum:['conversation']}}}}};
   }
-  if(tool.function.name==='shared_note')return {...tool,function:{...tool.function,description:'Read existing shared project knowledge with its full-file SHA-256. This conversation cannot write notes.',parameters:{...tool.function.parameters,properties:{key:tool.function.parameters.properties.key},required:['key']}}};
+  if(tool.function.name==='shared_note')return {...tool,function:{...tool.function,description:'Read existing shared project knowledge with its full-file SHA-256. This conversation cannot write notes.',parameters:{...tool.function.parameters,properties:(({content,...reading})=>reading)(tool.function.parameters.properties),required:['key']}}};
   if(tool.function.name==='self_update')return {...tool,function:{...tool.function,description:'Inspect current update status only. This conversation cannot snapshot, validate or apply changes.',parameters:{...tool.function.parameters,properties:{...tool.function.parameters.properties,action:{type:'string',enum:['status']}}}}};
   return tool;
  });

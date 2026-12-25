@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { capture } from '../process.js';
 import { installedRipgrepBins } from '../ripgrep.js';
+import { tryFaults } from '../fault-trials.js';
+import { testSummary, withoutDumps } from '../strict-checks.js';
 import { redact as baseRedact } from '../../redact.js';
 const redact = value => baseRedact(String(value).replace(/\b(https?:\/\/)[^/\s@]+@/gi, '$1[credentials]@'));
 
@@ -25,6 +27,9 @@ export const tools = [
     { path: text, maxFiles: count(1, 2000) }),
   spec('run_checks', 'Execute a structured repository check through Node test, a named existing npm script, or Python unittest discovery. This runs repository code and may have its side effects; use only within task authority. Returns the real command, exit code, output, timeout/failure evidence and duration. Does not install dependencies or invoke arbitrary shell strings.',
     { path: text, runner: { type: 'string', enum: ['node_test', 'npm_script', 'python_unittest'] }, script: text, files: paths, testDirectory: text, timeoutSeconds: count(1, 180) }, ['runner']),
+  spec('try_faults', 'Find out whether the tests of finished code would notice a mistake. Builds one deliberate fault at a time into temporary COPIES of the program (a condition that never holds, a changed comparison, a missing "not", a limit off by one) and runs the given tests there. The project is never changed. Returns the faults that no test noticed, with file and line. Use it when code is finished and its tests pass, before anybody calls the work done. Set base to "git" or to the folder of the version before the change to try only changed lines. nextOffset continues with the remaining faults.',
+    { path: text, sources: paths, testFiles: paths, base: text, python: text, limit: count(1, 30), offset: count(0, 100000), timeoutSeconds: count(5, 600),
+      faults: { type: 'array', maxItems: 20, items: { type: 'object', properties: { name: text, file: text, find: text, replace: text }, required: ['file', 'find', 'replace'], additionalProperties: false } } }, ['path', 'sources', 'testFiles']),
   spec('security_scan', 'Scan bounded text source for exposed-secret patterns and risky execution/TLS/configuration constructs. Findings contain rule, path and line, never matched secret values. Heuristic candidates require review; this is not a complete security audit or a vulnerability database lookup.',
     { path: text, maxFiles: count(1, 2000), paths }, []),
   spec('git_inspect', 'Read repository identity, branch/HEAD, upstream tracking, dirty paths, recent commits, worktrees and sanitized remote URLs. No fetch, checkout, staging, commit, push or file changes.',
@@ -45,9 +50,9 @@ export const tools = [
 
 export const roleTools = {
   builder: ['code_search', 'project_map', 'run_checks', 'dependency_graph'],
-  reviewer: ['git_diff', 'change_impact', 'security_scan', 'code_search'],
+  reviewer: ['git_diff', 'change_impact', 'security_scan', 'code_search', 'try_faults'],
   architect: ['project_map', 'dependency_graph', 'change_impact'],
-  'qa-engineer': ['test_discover', 'run_checks', 'change_impact'],
+  'qa-engineer': ['test_discover', 'run_checks', 'change_impact', 'try_faults'],
   'security-reviewer': ['security_scan', 'dependency_graph', 'git_diff'],
   'github-coordinator': ['git_inspect', 'github_pr_inspect', 'github_actions_inspect'],
   'github-sync': ['git_sync_plan', 'git_inspect'],
@@ -133,8 +138,10 @@ function validateCheckScript(name, lifecycle) {
 // The host can apply existing shell approval rules to the actual configured
 // script body as well as the normalized invocation, before this tool executes.
 export function policyCommand(name, args = {}, ctx = {}) {
-  if(name!=='run_checks')return null;
+  if(!['run_checks','try_faults'].includes(name))return null;
   const root=at(ctx,args.path);
+  // The tests of the project run in a temporary copy; the approval rules see the same kind of command.
+  if(name==='try_faults')return `node --test (temporary copy with a deliberate fault) ${(Array.isArray(args.testFiles)?args.testFiles:[]).slice(0,100).map(file=>path.resolve(root,String(file))).join(' ')}`;
   if(args.runner==='npm_script'){
     // Decisions use raw configured bodies. The host redacts their display and
     // journal serialization after matching permissions, not before matching.
@@ -357,6 +364,7 @@ export async function execute(name, args = {}, ctx = {}) {
   }
   if(name==='test_discover')return discover(at(ctx,args.path),args);
   if(name==='security_scan')return scan(at(ctx,args.path),args);
+  if(name==='try_faults')return tryFaults({...args,root:at(ctx,args.path),signal:ctx.signal,environment:environment()});
   if(name==='run_checks'){
     const root=at(ctx,args.path);let executable,argv;
     if(args.runner==='node_test'){
@@ -376,8 +384,9 @@ export async function execute(name, args = {}, ctx = {}) {
       executable=process.platform==='win32'?'python.exe':'python3';argv=['-m','unittest','discover','-s',directory,'-v'];
     }else throw new Error('Choose node_test, npm_script or python_unittest');
     const result=await command(ctx,executable,argv,{cwd:root,timeout:bounded(args.timeoutSeconds,120,180)*1000,diagnosticTail:true});
-    return{path:root,runner:args.runner,command:{executable,args:argv},pass:result.exitCode===0&&!result.timedOut&&!result.error&&result.evidence?.outputComplete!==false,exitCode:result.exitCode,durationMs:result.durationMs,
-      stdout:redact(result.stdout).slice(-40000),stderr:redact(result.stderr).slice(-12000),...(result.evidence!==undefined?{evidence:result.evidence}:{}),...(result.error?{error:result.error}:{}),timedOut:!!result.timedOut,truncated:!!result.evidence?.stdoutTruncated||!!result.evidence?.stderrTruncated||result.stdout.length>40000||result.stderr.length>12000};
+    const tests=testSummary(args.runner,result);
+    return{path:root,runner:args.runner,...(tests?{tests}:{}),command:{executable,args:argv},pass:result.exitCode===0&&!result.timedOut&&!result.error&&result.evidence?.outputComplete!==false,exitCode:result.exitCode,durationMs:result.durationMs,
+      stdout:withoutDumps(redact(result.stdout)).slice(-40000),stderr:redact(result.stderr).slice(-12000),...(result.evidence!==undefined?{evidence:result.evidence}:{}),...(result.error?{error:result.error}:{}),timedOut:!!result.timedOut,truncated:!!result.evidence?.stdoutTruncated||!!result.evidence?.stderrTruncated||result.stdout.length>40000||result.stderr.length>12000};
   }
   if(name.startsWith('git_')){
     const root=await gitRoot(args,ctx),state=await headState(root,ctx);

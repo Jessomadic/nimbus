@@ -3,7 +3,7 @@ import {validateWaterfall,tierLabel,WATERFALL_TIERS} from '../provider-catalog.j
 // secrets and approval contents are deliberately outside this inventory.
 const active=['queued','routing','running','waiting_local','waiting_cloud','waiting_approval','waiting_input','waiting_tool'];
 export const tools=[{type:'function',function:{name:'team_status',description:'Inspect the live Nimbus roster, enabled tool names, organizational/display relationships and bounded task-status metadata before assigning work. No tasks are dispatched or changed; private prompts, results and credentials are omitted.',parameters:{type:'object',properties:{query:{type:'string',maxLength:500},limit:{type:'integer',minimum:1,maximum:100},runLimit:{type:'integer',minimum:1,maximum:100},includeRecent:{type:'boolean'}},required:[],additionalProperties:false}}},
-{type:'function',function:{name:'set_model_waterfall',description:'Set the ordered list of model sources a worker tries (first available, then the next on failure), or clear it with an empty list to return to the default evidence-ranked order. It orders existing subscription sources only; it cannot enable paid usage.',parameters:{type:'object',properties:{botId:{type:'integer',minimum:1},waterfall:{type:'array',maxItems:12,items:{type:'string',enum:WATERFALL_TIERS}}},required:['botId','waterfall'],additionalProperties:false}}}];
+{type:'function',function:{name:'set_model_waterfall',description:'Set the ordered list of model sources a worker tries (first available, then the next on failure), or clear it with an empty list to return to the default evidence-ranked order. It orders existing subscription sources only; it cannot enable paid usage, and a worker the owner keeps on local models only cannot be changed.',parameters:{type:'object',properties:{botId:{type:'integer',minimum:1},waterfall:{type:'array',maxItems:12,items:{type:'string',enum:WATERFALL_TIERS}}},required:['botId','waterfall'],additionalProperties:false}}}];
 export const roleTools={orchestrator:['team_status','set_model_waterfall']};
 function bound(value,fallback){if(value===undefined)return fallback;if(!Number.isInteger(value)||value<1||value>100)throw new Error('Team inventory limits must be integers from 1 to 100');return value;}
 export function execute(name,args={},ctx={}){
@@ -36,6 +36,10 @@ function setModelWaterfall(args,ctx){
   if(!own&&ctx.bot?.template!=='orchestrator')throw new Error('Only the coordinator may set the model waterfall of another worker');
   if(!ctx.query('SELECT id FROM bots WHERE id=?').get(args.botId))throw new Error('Unknown worker');
   const list=validateWaterfall(args.waterfall);
+  // Local only is the owner's choice. A blocked task is no reason to move the worker off it.
+  const row=ctx.query('SELECT model_waterfall FROM bots WHERE id=?').get(args.botId);
+  let kept=null;try{kept=JSON.parse(row?.model_waterfall||'null');}catch{}
+  if(kept?.length===1&&kept[0]==='local'&&!(list?.length===1&&list[0]==='local'))throw new Error('This worker is kept on local models only; just the owner can change that. Nothing was changed. Fix the reason the task stopped instead.');
   ctx.query('UPDATE bots SET model_waterfall=? WHERE id=?').run(list?JSON.stringify(list):null,args.botId);
   return{botId:args.botId,waterfall:list,default:!list,summary:list?list.map(tierLabel).join(' > '):'default evidence-ranked order, local last'};
 }

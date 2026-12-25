@@ -3,6 +3,11 @@ $ErrorActionPreference='Stop'
 $nimbusRoot=$PSScriptRoot
 $nimbusData=Join-Path $nimbusRoot 'data'
 $stopMarker=Join-Path $nimbusData 'stop.request'
+# A restore writes 'restore <process number>'. If that program is gone (a power cut), nobody else would start Nimbus again.
+if($Automatic -and (Test-Path -LiteralPath $stopMarker) -and (Get-Content -LiteralPath $stopMarker -Raw) -match '^restore (\d+)'){
+  $nimbusRestore=Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+  if(-not $nimbusRestore -or $nimbusRestore.ProcessName -ne 'node' -or $nimbusRestore.StartTime -gt (Get-Item -LiteralPath $stopMarker).LastWriteTime){Remove-Item -LiteralPath $stopMarker}
+}
 # Automatic recovery must not undo an intentional Stop-Nimbus.ps1 request.
 if($Automatic -and (Test-Path -LiteralPath $stopMarker)){Write-Output 'Nimbus automatic start is suspended by its stop request. Run Start-Nimbus.ps1 to resume.';exit 0}
 if($Automatic){

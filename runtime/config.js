@@ -2,14 +2,17 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import {validateMcpScopes,policyHash,policyView} from './mcp-scope.js';
 import path from 'node:path';
+import {validateNodes} from './node-config.js';
 import { fileURLToPath } from 'node:url';
+// Stands alone on purpose: this file is also used without the rest of the program.
+const LUMOS_FOLDER = path.resolve(process.env.NIMBUS_DATA || './data', 'hermes');
 // Lumos (iMessage) connection settings; file-only (see runtime/lumos-config.js).
 export const LUMOS_DEFAULTS={
   enabled:false,
   ingressPort:8646,
   bridgeUrl:'http://127.0.0.1:12345',
-  bridgeConfigPath:'F:/Projects/Lumos/OpenBubblesResearch/bridge/config.json',
-  ownerConfigPath:'F:/Projects/Lumos/HermesPilot/route.json',
+  bridgeConfigPath:path.join(LUMOS_FOLDER,'OpenBubblesResearch','bridge','config.json'),
+  ownerConfigPath:path.join(LUMOS_FOLDER,'HermesPilot','route.json'),
   completeUrl:'http://127.0.0.1:12436/complete',
   botId:null,
   homeDir:'',
@@ -18,6 +21,11 @@ export const LUMOS_DEFAULTS={
   schedulesEnabled:false,
   python:'',
   topicTimeoutSeconds:12,
+  // Lumos 2.0. oneChat: one lasting conversation. oneChatDatabaseContext: look up earlier messages.
+  // batchMessages: messages sent together become one request with one reply.
+  oneChat:false,
+  oneChatDatabaseContext:false,
+  batchMessages:false,
   reviewerBotId:null,
   validatorBotId:null,
   reviewEvery:3,
@@ -30,6 +38,7 @@ const loopback=(value,label)=>{
 };
 export function validateLumosConfig(l){
   if(typeof l?.enabled!=='boolean'||typeof l.schedulesEnabled!=='boolean')throw new Error('Lumos enabled and schedulesEnabled must be booleans');
+  for(const key of ['oneChat','oneChatDatabaseContext','batchMessages'])if(typeof l[key]!=='boolean')throw new Error(`Lumos ${key} must be true or false`);
   if(!Number.isInteger(l.ingressPort)||l.ingressPort<1024||l.ingressPort>65535)throw new Error('Invalid Lumos ingress port');
   loopback(l.bridgeUrl,'bridge URL');loopback(l.completeUrl,'completion URL');
   if(l.botId!==null&&(!Number.isSafeInteger(l.botId)||l.botId<1))throw new Error('Invalid Lumos worker id');
@@ -66,10 +75,12 @@ export const defaults = {
   // Unsloth API server and load `model` itself; unknown legacy keys under it are ignored.
   local: { enabled: true, baseUrl: 'http://127.0.0.1:8888/v1', model: 'lmstudio-community/gemma-4-E4B-it-GGUF',
     approvedModels: ['lmstudio-community/gemma-4-E4B-it-GGUF'], reuseLoaded:true,
-    managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:32768,idleUnloadMinutes:15},
+    managed:{enabled:true,unslothBin:'auto',autoStart:true,startTimeoutSeconds:120,loadTimeoutSeconds:300,loadContextTokens:131072,idleUnloadMinutes:0},
     contextTokens: 131072, maxConcurrent: 1, resourceCeiling: 90, timeoutSeconds: 240,
     tokenEnv: 'NIMBUS_LOCAL_TOKEN', tokenDpapiFile: '', healthUrl: 'http://127.0.0.1:8888/api/health' },
-  routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {} },
+  // cloudBotIds: the only agents that may use ChatGPT and Claude; every other agent stays on local
+  // models. null means every agent may.
+  routing: { routerModel: '', cloudFallbackTier:'luna', maxAttempts: 4, localWaitSeconds: 300, providerRanking: {}, cloudBotIds: null },
   // Paid usage (Claude extra usage, purchased Codex credits) is never used unless the owner turns it on,
   // here for every agent or per agent with the allow_paid_usage setting.
   billing: { allowPaidUsage: false },
@@ -77,6 +88,10 @@ export const defaults = {
   toolDevelopment: { maxAutomaticContinuations: 3, maxAutomaticRepairs: 2 },
   context: { automaticCompression: true, maxHistoryChars: 240000, maxToolChars: 12000 },
   browser: { enabled: true, headless: true, channel: '', maxGroups: 12, maxTabsPerGroup: 8 },
+  // Backups. keep: good backups that stay, per day, week and month. lumosFolder: the folder of Lumos, used by the whole program (runtime/lumos-folder.js).
+  // extraFolders: more folders to save, [{name, path}]. leftOut: paths never saved. optional: paths of other
+  // projects; when one of them cannot be saved, the backup only mentions it.
+  backup: { keep: { daily: 14, weekly: 8, monthly: 12 }, lumosFolder: '', extraFolders: [], leftOut: [], optional: [] },
   mcpServers: {},
   mcpScopeGroups: {},
 };
@@ -94,6 +109,20 @@ export function validateConfig(c) {
   if(typeof c.context.automaticCompression!=='boolean')throw new Error('Automatic context compression must be a boolean');
   for(const [key,min,max] of [['maxHistoryChars',24000,900000],['maxToolChars',256,32000]])if(!Number.isSafeInteger(c.context[key])||c.context[key]<min||c.context[key]>max)throw new Error(`Invalid context ${key}`);
   for(const value of [c.toolDevelopment.maxAutomaticContinuations,c.toolDevelopment.maxAutomaticRepairs])if(!Number.isInteger(value)||value<0||value>10)throw new Error('Automatic tool recovery limits must be integers from 0 to 10');
+  if(c.local.serverIdleMinutes!=null && (!c.local.external||!Number.isInteger(c.local.serverIdleMinutes)||c.local.serverIdleMinutes<1||c.local.serverIdleMinutes>1440))throw new Error('Invalid server model idle timeout');
+  if(c.local.serverName!=null && (typeof c.local.serverName!=='string'||c.local.serverName.length>60))throw new Error('Invalid model server name');
+  if(c.local.agentTemperature!=null && (!Number.isFinite(c.local.agentTemperature)||c.local.agentTemperature<0||c.local.agentTemperature>2))throw new Error('Invalid local agent temperature');
+  for(const field of ['maxDelegatedActions','inspectionLimit']){
+    const n=c.workers[field];
+    if(n!=null && (!Number.isSafeInteger(n)||n<1||n>1000000))throw new Error('Invalid worker '+field);
+  }
+  if(c.workers.strictChecks!=null && typeof c.workers.strictChecks!=='boolean')throw new Error('Invalid strict check setting');
+  if(c.workers.autoResolveBlockers!=null && typeof c.workers.autoResolveBlockers!=='boolean')throw new Error('Invalid blocker recovery setting');
+  if(c.local.external && (c.local.managed.enabled || c.local.managed.autoStart))throw new Error('An external inference server cannot auto-start on this PC');
+  const fast=c.local.fast;
+  if(fast!=null && (typeof fast.enabled!=='boolean'||fast.enabled&&(!Number.isInteger(fast.port)||fast.port<1024||fast.port>65535||
+     typeof fast.model!=='string'||!fast.model.trim()||Number(new URL(c.local.baseUrl).port)===fast.port)))throw new Error('Invalid fast model endpoint');
+  validateNodes(c);
   validateMcpScopes(c);
   validateLumosConfig(c.lumos);
   if (!['bounded','progress'].includes(c.workers.executionMode)) throw new Error('Invalid execution mode');
@@ -112,7 +141,13 @@ export function validateConfig(c) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid local inference URL');
   if (!Object.keys(c.cloud.models).every(k => ['luna', 'terra', 'sol', 'astra'].includes(k))) throw new Error('Unknown model tier');
   if(!['luna','terra','sol','astra'].includes(c.routing.cloudFallbackTier))throw new Error('Invalid cloud fallback tier');
+  if(c.routing.cloudBotIds!==null&&(!Array.isArray(c.routing.cloudBotIds)||c.routing.cloudBotIds.some(id=>!Number.isSafeInteger(id)||id<1)))throw new Error('routing.cloudBotIds must be null or a list of agent ids');
   if(typeof c.claude?.enabled!=='boolean')throw new Error('Claude enabled must be a boolean');
+  {const b=c.backup,full=p=>typeof p==='string'&&path.isAbsolute(p);
+    for(const k of ['daily','weekly','monthly'])if(!Number.isSafeInteger(b?.keep?.[k])||b.keep[k]<1||b.keep[k]>366)throw new Error(`backup.keep.${k} must be a whole number from 1 to 366`);
+    if(b.lumosFolder!==''&&!full(b.lumosFolder))throw new Error('backup.lumosFolder must be empty or a full path');
+    for(const k of ['leftOut','optional'])if(!Array.isArray(b[k])||!b[k].every(full))throw new Error(`backup.${k} must list full paths`);
+    if(!Array.isArray(b.extraFolders)||b.extraFolders.some(f=>!/^[\w-]{1,40}$/.test(f?.name||'')||!full(f.path)))throw new Error('backup.extraFolders must list folders with a name and a full path');}
   if(!Number.isInteger(c.claude.maxConcurrent)||c.claude.maxConcurrent<1||c.claude.maxConcurrent>16)throw new Error('Invalid Claude concurrency');
   const claudeTiers=['claude-haiku','claude-sonnet','claude-opus','claude-fable'];
   if(!Object.keys(c.claude.models||{}).every(k=>claudeTiers.includes(k))||!Array.isArray(c.claude.disabledTiers)||c.claude.disabledTiers.some(t=>!claudeTiers.includes(t)))throw new Error('Unknown Claude model tier');

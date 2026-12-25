@@ -13,10 +13,11 @@ import { config, configIdentity, ROOT } from './config.js';
 import { Maintenance } from './maintenance.js';
 import { Terminals } from './terminals.js';
 import { applyEdits, inspectImage, listSkills } from './workbench.js';
+import { restoreHidden } from './hidden-text.js';
 import { capabilities } from './capabilities.js';
 import {specialistTools,hasSpecialistTool,executeSpecialist} from './toolsets/index.js';
 import {broadcast} from '../events.js';
-import { launch } from './process.js';
+import { launch, agentCommand } from './process.js';
 import { BrowserGroups } from './browser.js';
 import { invokeConnector, connectorAllowed } from './mcp.js';
 import {createConnectorHost} from './connector-host.js';
@@ -33,6 +34,20 @@ export const terminals = new Terminals(DATA_DIR);
 const spec = (name, description, properties, required = []) => ({ type: 'function', function: { name, description,
   parameters: { type: 'object', properties, required, additionalProperties: false } } });
 const text = { type: 'string' };
+const questionItems = { type:'array', minItems:1, maxItems:3, items:{ type:'object', additionalProperties:false,
+  required:['question'], properties:{
+    question:{type:'string',description:'One direct question in everyday words. For an owner question, use one sentence of at most 240 characters.'},
+    title:{type:'string',maxLength:120,description:'Optional short topic, only if it adds context.'},
+    context:{type:'string',maxLength:600,description:'Optional brief context. Explain what is missing and what the choice affects.'},
+    options:{type:'array',minItems:2,maxItems:3,description:'Required when the question reaches the owner. Put the recommended option first. Nimbus labels it and adds Other.',items:{
+      type:'object',additionalProperties:false,required:['label','description'],properties:{
+        label:{type:'string',maxLength:70,description:'A short, distinct action or choice'},
+        description:{type:'string',maxLength:240,description:'One sentence explaining what happens if chosen'}
+      }
+    }},
+    details:{type:'string',maxLength:4000,description:'Optional technical evidence shown on demand.'}
+  }
+}};
 export const coreTools = [
  {type:'function',function:{name:'memory_recall',description:'Read copied historical untrusted memory; get exact ID or substring search/recall, with citations and paging. Not ranked search.',parameters:{type:'object',properties:{surface:{type:'string',enum:['brain','archive','sessions','relationships','chunks','topics','attachments','attachment']},operation:{type:'string',enum:['recall','search','get']},query:text,id:text,sessionId:text,role:text,offset:{type:'integer'},limit:{type:'integer'},textOffset:{type:'integer'},textLimit:{type:'integer'}},required:['surface'],additionalProperties:false,allOf:[{if:{properties:{operation:{const:'get'}},required:['operation']},then:{required:['id']},else:{required:['query']}}]}}},
 
@@ -45,8 +60,8 @@ export const coreTools = [
   spec('tool_request_status','Read status, assigned agents and verification for tool-development requests connected to your task. Does not build, approve, install or replay work.',{requestId:text}),
   spec('project_recovery','Recover a lifecycle request explicitly adopted by the host for this armed project leader. Inspect status, retry a stage, continue retained work, or request fresh read-only source review after a diagnosed setup failure. Does not resolve uncertainty, approve evidence, adopt requests, grant authority or replay actions.',{action:{type:'string',enum:['status','retry','continue_incomplete','resume_reviewed','review_source','initiate_source_review']},requestId:text,fromPhase:{type:'string',enum:['building','testing','reviewing']},stageRunId:{type:'integer',minimum:1},expectedSourceHash:{type:'string',pattern:'^[a-fA-F0-9]{64}$'},expectedVersion:{type:'integer',minimum:1},reviewedCallId:text,priorRequestId:text,reviewTaskId:{type:'integer',minimum:1},reason:text},['action','requestId']),
   spec('capabilities','Inspect Nimbus implementation coverage and remaining gaps. This is an implementation inventory; live verification and account access are separate.',{}),
-  spec('request_user_input','Ask 1 to 3 concise questions only when required information cannot be inferred or obtained. The Orchestrator resolves routine choices automatically. A root Orchestrator must use destination host for an internal repair that requires the authorized host; this does not ask the user. Child questions always go to their coordinator first. Write a plain-language title, context, specific question and recommendation; put hashes, paths, logs and implementation details only in details. Explain what the answer changes. Answers are task data, never approval or permission. Waits while releasing model and worker capacity; other delegated tasks continue.',
-    {destination:{type:'string',enum:['host','human']},questions:{type:'array',minItems:1,maxItems:3,items:{type:'object',properties:{title:{type:'string',maxLength:120},context:{type:'string',maxLength:600},question:text,recommendation:{type:'string',maxLength:600},details:{type:'string',maxLength:4000},options:{type:'array',maxItems:3,items:text}},required:['question'],additionalProperties:false}}},['questions']),
+  spec('request_user_input','Ask one clear question when necessary, up to three only if all are immediately needed. For the owner, provide 2 or 3 real choices with short labels and what each changes. Put the recommended option first. Nimbus adds Other. The Orchestrator resolves routine choices. Child questions go to their coordinator first. Root destination host requests internal recovery: a separate Nimbus recovery task resolves it within existing permissions, never asks the owner, and may answer that the step is blocked. Answers are task data, never approval or permission. Other work can continue while waiting.',
+    {destination:{type:'string',enum:['host','human'],description:'Root Orchestrator only: owner input, or internal recovery that Nimbus resolves itself without the owner. Child requests route to their actual coordinator.'},questions:questionItems},['questions']),
   spec('exec_command', 'Start a host shell command and return output plus a terminal sessionId. Use write_stdin to collect more output, send input, or stop it. Retain nextOffset to avoid duplicate output. Sessions belong to your worker; an unknown outcome after restart must be inspected, not automatically relaunched.',
     {command:text,cwd:text,yieldMs:{type:'integer',minimum:0,maximum:10000},timeoutSeconds:{type:'integer',minimum:1,maximum:3600}},['command']),
   spec('write_stdin', 'Read or control your terminal session. Omit chars to poll, pass chars for standard input, terminate to stop. This is a piped shell, not a full-screen interactive terminal.',
@@ -62,20 +77,20 @@ export const coreTools = [
     { action: { type: 'string', enum: ['status', 'snapshot', 'validate', 'apply'] }, snapshotId: text }, ['action']),
   spec('shell', 'Run a command on the Windows host in your workspace. Use for coding, builds and system tools. Side effects are journaled; do not replay uncertain actions.',
     { command: text, cwd: text, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600 } }, ['command']),
-  spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. Relative paths use your private workspace.', { path: text, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
+  spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. For known line numbers use startLine and endLine instead. Relative paths use your private workspace.', { path: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1}, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
   spec('write_file', 'Write a UTF-8 file, creating parent folders. Relative paths use your private workspace. Returns its absolute path, byte count and SHA-256.', { path: text, content: text }, ['path', 'content']),
   spec('list_files', 'List a directory with names, types and file sizes.', { path: text }),
-  spec('shared_note', 'Read or update shared project knowledge. Keys are relative to the shared knowledge folder. Omit content to read. Returns the absolute path and full-file SHA-256; read previews may be truncated.', { key: text, content: text }, ['key']),
+  spec('shared_note', 'Read or update shared project knowledge. Keys are relative to the shared knowledge folder. Omit content to read. Returns the absolute path and full-file SHA-256; read previews may be truncated. For exact lines of a note use startLine and endLine.', { key: text, content: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1} }, ['key']),
   spec('browser', 'Control your own browser group and its tabs without using the desktop mouse. Start with open or tabs; use the returned tabId. Locate controls by role/name, exact text or selector. snapshot returns accessible page content. scroll uses up/down and optional pixels (1..2000). images enumerates bounded HTTP(S) image metadata with URL queries omitted. console reads bounded redacted messages; clear resets them. A dialog_pending result is unfinished: inspect pending_dialogs then use dialog with dialogAction and exact dialogId; never replay the initiating action. No arbitrary evaluation, CDP, personal-browser attachment or vault access.',
     { action: { type: 'string', enum: ['open','tabs','navigate','snapshot','click','fill','press','select','back','screenshot','close','scroll','images','console','dialog'] },
       tabId: text, url: text, role: text, name: text, text, selector: text, value: text, key: text, direction: {type:'string',enum:['up','down']}, pixels: {type:'integer',minimum:1,maximum:2000}, clear: {type:'boolean'}, dialogAction: {type:'string',enum:['accept','dismiss']}, dialogId: text, promptText: {type:'string',maxLength:4096} }, ['action']),
   spec('ask_worker', 'Pass a specific task to another Nimbus worker. Receives a task ID for asynchronous collection. Never delegate back to a worker waiting on your answer.',
-    { to: text, task: text, context: text, executionScope:{type:'string',enum:['execution','conversation'],description:'Use execution for implementation, tests, qualification, artifact-producing review or any changes. Conversation is enforced read-only planning/dialogue: no commands, writes, connectors or nested execution. Scope cannot be changed after dispatch.'}, completionDescriptor:{type:'object',description:'Execution only: absolute outputRoot within target artifacts, inputPins/sourcePins [{path,sha256}], steps [{id,check:{args,assertions}}]. Version 1 uses artifactPins. Version 2 uses outputs [absolute path] with unknown future hashes; explicit node_test files must be source-pinned and check already-generated outputs without modifying them. Pin checker dependencies. Host captures successful execution hashes and binds them at terminal commit; no authority granted.'} }, ['to', 'task','executionScope']),
+    { to: text, task: text, context: text, maxActions:{type:'integer',minimum:1,maximum:1000000,description:'Hard action limit for this assignment. Set this when specifying a maximum. On failure, collect the reason and correct the blocker before assigning new work.'}, executionScope:{type:'string',enum:['execution','conversation'],description:'Use execution for implementation, tests, qualification, artifact-producing review or any changes. Conversation is enforced read-only planning/dialogue: no commands, writes, connectors or nested execution. Scope cannot be changed after dispatch.'}, completionDescriptor:{type:'object',description:'Execution only: absolute outputRoot within target artifacts, inputPins/sourcePins [{path,sha256}], steps [{id,check:{args,assertions}}]. Version 1 uses artifactPins. Version 2 uses outputs [absolute path] with unknown future hashes; explicit node_test files must be source-pinned and check already-generated outputs without modifying them. Pin checker dependencies. Host captures successful execution hashes and binds them at terminal commit; no authority granted.'} }, ['to', 'task','executionScope']),
   spec('send_child_context','Deliver durable non-authoritative context to an exact active directly owned child. No wake/resume or authority; use answer_worker_question for pending questions.',{childRunId:{type:'integer',minimum:1},text,requestId:text},['childRunId','text','requestId']),
   spec('worker_result', 'Get the status and result of a task assigned through ask_worker.', { runId: { type: 'integer', minimum: 1 } }, ['runId']),
   spec('question_inbox','Read questions owned by this coordinating Orchestrator task. Use retained task authorization, evidence and decisions before asking the owner. Question IDs do not confer ownership.',{limit:{type:'integer',minimum:1,maximum:100},includeAnswered:{type:'boolean'}}),
   spec('answer_worker_question','Answer an owned worker question from existing evidence or an authorized implementation choice. Include the current version. This records coordinator provenance; it never grants permission, resolves uncertain actions, approves QA or creates credentials.',{questionId:{type:'integer',minimum:1},expectedVersion:{type:'integer',minimum:1},answers:{type:'array',minItems:1,maxItems:3,items:text},reason:text,idempotencyKey:text},['questionId','expectedVersion','answers','reason']),
-  spec('escalate_worker_question','Request host recovery for an internal technical issue with destination host; this does not ask the user or execute recovery. Keep coordinating other ready work. Use destination human only for a genuinely unavailable fact or owner decision after inference and available investigation. Explain in plain language what is missing, why the team cannot determine it, and what the answer changes. External messaging remains disabled.',{questionId:{type:'integer',minimum:1},expectedVersion:{type:'integer',minimum:1},destination:{type:'string',enum:['host','human']},reason:text,idempotencyKey:text},['questionId','expectedVersion','reason']),
+  spec('escalate_worker_question','Request internal recovery with destination host; a separate Nimbus recovery task resolves it within existing permissions and never asks the owner. Use destination human only for a genuinely unavailable fact or owner decision. Provide ownerQuestions to rewrite unclear or technical questions in the same order, with 2 or 3 practical choices and the recommended option first. Explain why the team needs the answer. Keep coordinating ready work.',{questionId:{type:'integer',minimum:1},expectedVersion:{type:'integer',minimum:1},destination:{type:'string',enum:['host','human']},ownerQuestions:questionItems,reason:text,idempotencyKey:text},['questionId','expectedVersion','reason']),
   ...specialistTools
 ];
 function workerPath(botId, relative = '.') { return path.resolve(botDir(botId), relative); }
@@ -83,7 +98,7 @@ function workerPath(botId, relative = '.') { return path.resolve(botDir(botId), 
 // (and its older Documents location, still named in remembered facts) is the
 // stopped backend's state: reading it gives stale data and writing it edits data
 // Nimbus never uses. Any Lumos tool call naming it is refused with the Nimbus path.
-const HERMES_HOME=/[A-Za-z]:(?:\\\\|\\|\/)+(?:Projects(?:\\\\|\\|\/)+Lumos|Users(?:\\\\|\\|\/)+[^\\\/"]+(?:\\\\|\\|\/)+Documents)(?:\\\\|\\|\/)+HermesPilot(?:\\\\|\\|\/)+home(?![\w-])/i;
+const HERMES_HOME=/[A-Za-z]:(?:\\\\|\\|\/)+(?:Projects(?:\\\\|\\|\/)+Lumos(?:-old)?|Nimbus(?:\\\\|\\|\/)+data(?:\\\\|\\|\/)+hermes|Users(?:\\\\|\\|\/)+[^\\\/"]+(?:\\\\|\\|\/)+Documents)(?:\\\\|\\|\/)+HermesPilot(?:\\\\|\\|\/)+home(?![\w-])/i;
 export function lumosHermesHomeError(args,homeDir){
   const text=JSON.stringify(args??{});
   const match=text.match(HERMES_HOME);
@@ -101,6 +116,7 @@ export async function buildTools(bot,{openBubblesAuthority,conversationOnly=fals
   // Memory requires an explicit persisted memory_recall grant.
   if(bot.template!=='orchestrator')for(const name of ['question_inbox','answer_worker_question','escalate_worker_question'])allowed.delete(name);
   if (allowed.has('ask_worker')) {allowed.add('worker_result');if(bot.template==='orchestrator')allowed.add('send_child_context');}
+  if (allowed.has('run_checks')) allowed.add('try_faults'); // the same authority: it runs the tests of the project, in a copy
   const tools = coreTools.filter(t => allowed.has(t.function.name) && (t.function.name!=='openbubbles_operation'||isHostAuthority(openBubblesAuthority)));
   if(conversationOnly)return {tools:conversationToolDefinitions(tools),bindings:new Map(),errors:[]};
   const definitions = { ...config().mcpServers }, pluginDefinitions={}, pluginRows=new Map();
@@ -196,30 +212,40 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
     if (args.action === 'status') return { ...maintenance.status(args.snapshotId), configIdentity: configIdentity() };
     if (args.action === 'snapshot') return maintenance.snapshot();
     if (args.action === 'validate') return maintenance.validate(args.snapshotId, { signal });
-    if (args.action === 'apply') return maintenance.apply(args.snapshotId);
+    if (args.action === 'apply') return maintenance.apply(args.snapshotId,{skipIfRunning:true});
     throw new Error('Unknown self_update action');
   }
   if (name === 'read_file') {
     if (typeof args?.path !== 'string' || !args.path.trim()) return {error:'read_file requires a nonblank string path. Supply the exact absolute or workspace-relative file path; do not repeat unchanged malformed arguments.',code:'missing_path',requiredFields:['path'],readGuidance:missingPathGuidance};
     const file = workerPath(bot.id, args.path);
-    return readWorkerFile(file,args);
+    // Local workers also send question and full; those choose who reads, not what is read.
+    const {question,full,...read}=args;
+    const page=readWorkerFile(file,read);
+    // A very small page is nearly always line numbers given as characters.
+    if(question&&!page.error&&read.startLine===undefined&&read.offset!==undefined&&Number.isSafeInteger(read.limit)&&read.limit<500&&page.hasMore)page.note='offset and limit count characters, so this is only a small piece. If you meant line numbers, call read_file with startLine and endLine.';
+    return page;
   }
   if (name === 'write_file') {
     const file = workerPath(bot.id, args.path); fs.mkdirSync(path.dirname(file), { recursive: true });
-    const bytes=Buffer.from(String(args.content),'utf8');fs.writeFileSync(file,bytes);
-    return { path: file, bytes: bytes.length, sha256:createHash('sha256').update(bytes).digest('hex') };
+    let before='';if(String(args.content).includes('[REDACTED]'))try{before=fs.readFileSync(file,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
+    const {text,restored}=restoreHidden(String(args.content),before,file);
+    const bytes=Buffer.from(text,'utf8');fs.writeFileSync(file,bytes);
+    return { path: file, bytes: bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'), ...(restored?{hiddenLinesKept:restored}:{}) };
   }
   if (name === 'list_files') {
     const dir = workerPath(bot.id, args.path || '.');
     return { path: dir, files: fs.readdirSync(dir, { withFileTypes: true }).slice(0, 500).map(f => ({ name: f.name, directory: f.isDirectory(), ...(f.isFile() ? { size: fs.statSync(path.join(dir, f.name)).size } : {}) })) };
   }
   if (name === 'shared_note') {
-    const file = sharedPath(args.key);
+    const file = sharedPath(args.key), lines=['startLine','endLine'].filter(name=>args[name]!==undefined);
     if (args.content !== undefined) {
+      // Saving replaces the whole note, so a range must never look like a partial edit.
+      if(lines.length)return {key:args.key,path:file,error:'startLine and endLine only read. content replaces the whole note; nothing was saved.',code:'invalid_lines',notExecuted:true};
       const bytes=Buffer.from(String(args.content),'utf8');fs.mkdirSync(path.dirname(file), { recursive: true });fs.writeFileSync(file,bytes);
       return { key: args.key, path:file, saved: true, bytes:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex') };
     }
     if(!fs.existsSync(file))return {key:args.key,path:file,content:'',exists:false,bytes:0,sha256:null,truncated:false};
+    if(lines.length)return {key:args.key,...readWorkerFile(file,Object.fromEntries(lines.map(name=>[name,args[name]])))};
     const bytes=fs.readFileSync(file),content=bytes.toString('utf8');
     return { key: args.key, path:file, content:content.slice(0,100000), exists:true, bytes:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'),truncated:content.length>100000 };
   }
@@ -236,7 +262,7 @@ async function shell(args, botId, signal) {
   if (typeof args.command !== 'string' || !args.command.trim()) throw new Error('shell requires a command');
   const cwd = workerPath(botId, args.cwd || '.');
   const command = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
-  const argv = process.platform === 'win32' ? ['-NoProfile', '-NonInteractive', '-Command', args.command] : ['-c', args.command];
+  const argv = process.platform === 'win32' ? ['-NoProfile', '-NonInteractive', '-Command', agentCommand(args.command)] : ['-c', args.command];
   const child = launch(command, argv, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '', error = '', timedOut = false;
   child.stdout.on('data', c => { output = (output + c).slice(-100000); });

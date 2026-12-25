@@ -10,7 +10,7 @@ async function fixture(t,override){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-identity-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  fs.mkdirSync(path.join(root,'runtime'));
- for(const name of ['config.js','mcp-scope.js'])fs.copyFileSync(new URL(name,runtime),path.join(root,'runtime',name));
+ for(const name of ['config.js','mcp-scope.js','node-config.js'])fs.copyFileSync(new URL(name,runtime),path.join(root,'runtime',name));
  fs.writeFileSync(path.join(root,'package.json'),'{"type":"module"}');
  const old=process.env.NIMBUS_CONFIG;
  t.after(()=>{if(old===undefined)delete process.env.NIMBUS_CONFIG;else process.env.NIMBUS_CONFIG=old;});

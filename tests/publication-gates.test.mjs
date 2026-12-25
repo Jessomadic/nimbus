@@ -59,7 +59,7 @@ test('enabled loopback HTTP routes execute real supported companion CLI on isola
  const companion=path.join(root,'companion');
  fs.cpSync(path.resolve('integration/lumos-brain/knowledge_tools/kb'),path.join(companion,'kb'),{recursive:true,filter:p=>!p.split(path.sep).includes('__pycache__')});
  t.after(()=>{assert.equal(fs.existsSync(path.join(companion,'kb','__pycache__')),false,'adapter child must not write bytecode');});
- const adapter=createPythonPublicationAdapter({python:'F:\\Projects\\Lumos\\HermesPilot\\integrations\\knowledge_tools\\.venv\\Scripts\\python.exe',cwd:companion,db:path.join(root,'knowledge.sqlite3'),inputRoot,archiveRoot});
+ const adapter=createPythonPublicationAdapter({python:'F:\\Nimbus\\data\\hermes\\HermesPilot\\integrations\\knowledge_tools\\.venv\\Scripts\\python.exe',cwd:companion,db:path.join(root,'knowledge.sqlite3'),inputRoot,archiveRoot});
  const routes=new Map();registerPublicationRoutes({db,documents,adapter,route:(m,p,h)=>routes.set(m+' '+p,h),owner:req=>req.headers['x-fixture-owner'],body:async req=>{let b='';for await(const x of req)b+=x;return JSON.parse(b);},json:(res,status,data)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(data));}});
  const server=http.createServer(async(req,res)=>{try{
  if(!req.headers['x-fixture-owner']){res.writeHead(401);res.end();return;}
