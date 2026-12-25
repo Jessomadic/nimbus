@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {projectConflict,folderInWork,alreadyDone,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff} from '../runtime/delegation-rules.js';
+import {projectConflict,folderInWork,alreadyDone,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from '../runtime/delegation-rules.js';
 
 function fixture(){
   const db=new DatabaseSync(':memory:');
@@ -101,4 +101,18 @@ test('an assignment that is already completed is shown once with its result, and
   assert.equal(alreadyDone(query,1,contract('a'),'Task a, but look at the new part'),null,'another text is another assignment');
   // The second round is a result of its own.
   done(14,30,'a',500);assert.equal(alreadyDone(query,1,contract('a'),'Task '+'a').completedRun,14);
+});
+test('only the agents on the list may use ChatGPT and Claude, whatever else the settings say',()=>{
+  const c={cloud:{enabled:true,x:1},claude:{enabled:true,y:2},local:{enabled:true},routing:{cloudBotIds:[45]}},before=JSON.stringify(c);
+  for(const id of [1,2,22,46,'2']){
+    const own=agentSettings(id,c);
+    for(const tier of ['sol','luna','terra'])assert.match(providerOff(tier,own),/ChatGPT is turned off/,id+' '+tier);
+    for(const tier of ['claude-opus','claude-sonnet','claude-haiku'])assert.match(providerOff(tier,own),/Claude is turned off/,id+' '+tier);
+    assert.equal(providerOff('local',own),'');assert.equal(own.cloud.x,1);assert.equal(own.claude.y,2);
+  }
+  for(const id of [45,'45'])for(const tier of ['sol','claude-sonnet','local'])assert.equal(providerOff(tier,agentSettings(id,c)),'',id+' '+tier);
+  assert.equal(JSON.stringify(c),before,'the settings themselves stay as they are');
+  // An empty list means nobody; without a list the switches of the providers decide.
+  assert.match(providerOff('sol',agentSettings(45,{...c,routing:{cloudBotIds:[]}})),/turned off/);assert.equal(providerOff('sol',agentSettings(2,{...c,routing:{cloudBotIds:null}})),'');
+  assert.match(providerOff('sol',agentSettings(45,{...c,cloud:{enabled:false}})),/turned off/,'being on the list does not switch a provider on');
 });
