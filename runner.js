@@ -286,7 +286,7 @@ export const projectSuccessorHandoffs=new HandoffReservations({db,dataDir:DATA_D
 // Tasks that Nimbus stopped itself go on by themselves. While data/hold.json exists, the owner has
 // paused all work and nothing is taken up again.
 export const selfRecovery=createSelfRecovery({db,q,event,resume:(id,options)=>resumeRun(id,options),armed:id=>!!projectContinuation.get(id),
- withheld:id=>projectContinuation.withheld(id),held:()=>fs.existsSync(path.join(DATA_DIR,'hold.json')),
+ messages:run=>run.source==='lumos'&&run.bot_id===config().lumos?.botId,withheld:id=>projectContinuation.withheld(id),held:()=>fs.existsSync(path.join(DATA_DIR,'hold.json')),
  sourceReady:async botId=>{
   const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));if(!bot)return false;
   const snap=await providerSnapshot(agentSettings(bot.id,config()));
@@ -478,7 +478,8 @@ export function recoverRuns() {
   // Waits owned by the previous process, whether it stopped cleanly or was cut off.
   const reattach=[...parkedQuestionRuns(),...parkedQuestionRuns(['needs_review','interrupted']).filter(id=>q("SELECT json_extract(checkpoint,'$.reattachAtBoot') AS n FROM runs WHERE id=?").get(id)?.n===1)];
   const cutOff=active.filter(r=>!['waiting_input','waiting_approval'].includes(r.status)).map(r=>r.id);
-  for(const row of q("SELECT id FROM runs WHERE status='interrupted' AND json_valid(checkpoint) AND json_extract(checkpoint,'$.resumeAtBoot')=1").all()){
+  // While the owner has paused all work the marks stay, for the first start after that.
+  if(!selfRecovery.held())for(const row of q("SELECT id FROM runs WHERE status='interrupted' AND json_valid(checkpoint) AND json_extract(checkpoint,'$.resumeAtBoot')=1").all()){
     q("UPDATE runs SET checkpoint=json_remove(checkpoint,'$.resumeAtBoot') WHERE id=?").run(row.id);
     cutOff.push(row.id);
   }

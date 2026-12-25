@@ -455,6 +455,20 @@ test('a pause of handed-off work is no end: no message for a short one, one for 
   own=true;const three=start();rest(three,'paused',7*3600);f.lumos.checkHandoffs();assert.equal(told().length,4);assert.match(told()[3].prompt,/goes on by itself as soon as it can; they do not have to do anything/);
 });
 
+test('several tasks that end in the same moment are all reported',async t=>{
+  const f=await fixture(t);f.post(f.webhook(1,'do five things'));await settle(f);const origin=f.db.prepare('SELECT * FROM runs').get();
+  f.db.prepare("INSERT INTO bots(id,name,tools,template,model) VALUES(22,'Orchestrator','[]','orchestrator','auto')").run();
+  const real=Date.now;t.after(()=>{Date.now=real;});
+  const ids=[1,2,3,4,5].map(n=>f.lumos.handoff({id:7},{task:'Thing '+n},origin.id).runId);for(const id of ids)f.finishRun(id,'done','Finished '+id);
+  const at=real();Date.now=()=>at;f.lumos.checkHandoffs();Date.now=real;
+  assert.equal(f.db.prepare("SELECT count(*) n FROM runs WHERE origin_request_id LIKE 'lumos-handoff-result:%'").get().n,5);
+  assert.deepEqual(f.lumos.handoff({id:7},{action:'list'},origin.id).handoffs.map(x=>x.state),Array(5).fill('reported'));
+  // Nimbus ended between the claim and the report.
+  const six=f.lumos.handoff({id:7},{task:'Thing 6'},origin.id).runId;f.finishRun(six,'done','Finished 6');f.db.prepare("UPDATE lumos_handoffs SET state='reporting' WHERE child_run=?").run(six);
+  f.lumos.checkHandoffs();assert.equal(f.db.prepare('SELECT state FROM lumos_handoffs WHERE child_run=?').get(six).state,'reporting');
+  await f.lumos.stop();await f.lumos.start();f.lumos.checkHandoffs();assert.equal(f.db.prepare('SELECT state FROM lumos_handoffs WHERE child_run=?').get(six).state,'reported');
+});
+
 test('handoffs from a Nimbus chat report back into that chat, not over iMessage',async t=>{
   const f=await fixture(t);
   f.db.prepare("INSERT INTO bots VALUES(22,'Orchestrator','[]','orchestrator','auto')").run();

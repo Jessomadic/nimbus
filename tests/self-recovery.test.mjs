@@ -8,7 +8,7 @@ function fixture(extra={}){
   db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,template TEXT);
     CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,source TEXT,status TEXT,parent_run INTEGER,checkpoint TEXT,last_error TEXT);
     CREATE TABLE tool_calls(id INTEGER PRIMARY KEY,run_id INTEGER,name TEXT,state TEXT,result TEXT);
-    CREATE TABLE task_questions(run_id INTEGER,status TEXT);CREATE TABLE approvals(run_id INTEGER,status TEXT);CREATE TABLE ob_outbox(run_id INTEGER,state TEXT);
+    CREATE TABLE task_events(run_id INTEGER,type TEXT,created_at INTEGER);CREATE TABLE task_questions(run_id INTEGER,status TEXT);CREATE TABLE approvals(run_id INTEGER,status TEXT);CREATE TABLE ob_outbox(run_id INTEGER,state TEXT);
     INSERT INTO bots VALUES(22,'orchestrator'),(2,'builder'),(45,'')`);
   const f={db,resumed:[],events:[],time:1e12,ready:true};
   const q=sql=>db.prepare(sql);
@@ -102,4 +102,16 @@ test('other pauses are not touched, and the word of the owner counts',async()=>{
 test('two passes never overlap',async()=>{
   let open;const f=fixture({sourceReady:()=>new Promise(r=>{open=()=>r(true);})});f.run(1,{status:'paused'});f.r.paused(1,'waterfall_exhausted');f.time+=WAITS[0];
   const first=f.r.tick(),second=f.r.tick();assert.equal(first,second);open();await first;assert.deepEqual(f.ids(),[1]);
+});
+test('a message to Lumos goes on too: after a restart when it is fresh, and when a model is there again; a loop is told',async()=>{
+  const f=fixture({messages:run=>run.bot_id===45&&run.source==='lumos'}),sign=(id,ago)=>f.db.prepare('INSERT INTO task_events VALUES(?,?,?)').run(id,'model.started',f.time/1000-ago);
+  f.run(1,{bot:45,thread:'room:27'});sign(1,300);f.run(2,{bot:45,thread:'room:27'});sign(2,9*3600);f.db.prepare("INSERT INTO task_events VALUES(2,'task.interrupted',?)").run(f.time/1000);
+  f.run(3,{bot:45,source:'schedule',thread:'room:27'});sign(3,300);
+  assert.deepEqual(f.r.continueAfterRestart([1,2,3]),[1],'nine hours old: he is told instead');
+  f.set(1,'paused');assert.equal(f.r.paused(1,'waterfall_exhausted'),true);assert.equal(f.r.goesOn(1),true);f.time+=WAITS[1];assert.deepEqual(await f.r.tick(),[1]);
+  f.set(1,'paused');assert.equal(f.r.paused(1,'no_progress'),false);
+});
+test('a task cut off by an orderly stop counts as going on until the start has looked at it, except while all work is paused',()=>{
+  const f=fixture();f.run(1,{state:{resumeAtBoot:true}});f.run(2);assert.equal(f.r.goesOn(1),true);assert.equal(f.r.goesOn(2),false);
+  const h=fixture({held:()=>true});h.run(1,{state:{resumeAtBoot:true}});assert.equal(h.r.goesOn(1),false);assert.equal(h.r.held(),true);
 });

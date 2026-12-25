@@ -19,13 +19,13 @@ const guid=n=>`cccccccc-bbbb-4ccc-8ddd-${String(n).padStart(12,'0')}`;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function listen(handler){const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));return {url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(r=>server.close(r))};}
 
-async function fixture(t){
+async function fixture(t,{goesOn}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lumos-cont-'));
   const db=new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,tools TEXT,template TEXT,model TEXT);
 CREATE TABLE rooms(id INTEGER PRIMARY KEY,name TEXT,lead_bot_id INTEGER,bots_can_talk INTEGER);
 CREATE TABLE room_members(room_id INTEGER,bot_id INTEGER);
-CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT,checkpoint TEXT);
+CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT,checkpoint TEXT,ended_at INTEGER);
 CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,body TEXT,run_id INTEGER);
 CREATE TABLE tool_calls(id TEXT PRIMARY KEY,run_id INTEGER,name TEXT,args TEXT,state TEXT,result TEXT,started_at INTEGER,ended_at INTEGER);
 CREATE TABLE worker_history(bot_id INTEGER,thread TEXT,messages TEXT,updated_at INTEGER,PRIMARY KEY(bot_id,thread));`);
@@ -41,7 +41,7 @@ CREATE TABLE worker_history(bot_id INTEGER,thread TEXT,messages TEXT,updated_at 
   const relay=await listen((req,res)=>{let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{completed.push(JSON.parse(raw));res.writeHead(200);res.end('{}');});});
   const config={lumos:{...LUMOS_DEFAULTS,enabled:true,botId:7,homeDir:dir,ingressPort:0,bridgeUrl:bridge.url,completeUrl:relay.url+'/complete',topicTimeoutSeconds:2}};
   const enqueued=[],classified=[];let classify=async()=>JSON.stringify({target:'CURRENT'});
-  const lumos=createLumos({db,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:'bot@example.test',token:TOKEN}),dataDir:dir,parseBot:b=>b,
+  const lumos=createLumos({db,goesOn,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:'bot@example.test',token:TOKEN}),dataDir:dir,parseBot:b=>b,
     stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
     insertRun:a=>Number(db.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,origin_request_id) VALUES(?,?,?,'queued',?,?)").run(a.botId,a.thread,a.prompt,a.source,a.originRequestId).lastInsertRowid),
     enqueue:id=>enqueued.push(id),classify:(s,p)=>{classified.push(JSON.parse(p).incoming);return classify(s,p);},planTiers:async()=>[],log:{error(){}},clock:{setInterval:()=>({unref(){}}),clearInterval(){}}});
@@ -340,6 +340,16 @@ test('pause notice states what will actually happen instead of promising an auto
   assert.equal(notes.length,1,'sent once');
   assert.doesNotMatch(notes[0].message,/It will continue when that is resolved|start again/);
   assert.match(notes[0].message,/Reply "resume" to see where it got to/);
+});
+
+test('no message about a pause or a restart that Nimbus ends by itself; after some minutes one that asks nothing of him',async t=>{
+  let own=true;const f=await fixture(t,{goesOn:()=>own});
+  await f.say(1,'What is the weather tomorrow?');const run=f.last(),ended=(status,ago)=>{f.hold(run,{status,error:"No source in this agent's waterfall could run the task",checkpoint:{messages:[]}});f.db.prepare('UPDATE runs SET ended_at=unixepoch()-? WHERE id=?').run(ago,run.id);};
+  const before=f.sent.length;
+  ended('paused',20);await f.settle();ended('interrupted',900);await f.settle();assert.equal(f.sent.length,before,'nothing he has to know');
+  ended('paused',400);await f.settle();await f.settle();
+  assert.equal(f.sent.length,before+1);assert.match(f.sent.at(-1).message,/^I paused this request[\s\S]*will continue it automatically/);assert.doesNotMatch(f.sent.at(-1).message,/Reply "resume"/);
+  own=false;ended('interrupted',5);await f.settle();assert.equal(f.sent.length,before+2,'it stays stopped: now he is told');
 });
 
 // Regression (R2 re-review): smart punctuation must survive as real characters.

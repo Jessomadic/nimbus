@@ -14,24 +14,29 @@ export const SOURCES=new Set(['user','the user','lumos','api']);
 export const WAITS=[1,2,5,10,20,30].map(m=>m*MINUTE);
 // The same place again and again without one new action in between: a person has to look.
 export const MAX_RESTARTS=3,MAX_LOOPS=3;
+// A message to Lumos is answered late when Nimbus was off for a while, but not the next morning.
+export const MESSAGE_AGE=2*3600;
 const KINDS={waterfall_exhausted:'no_model',no_progress:'loop'};
 
 const RESTARTED='Nimbus was restarted. Nothing in the work was changed meanwhile. Continue exactly where you were: use the evidence you have, collect the results of tasks you gave out, and never repeat a completed or uncertain effect. No new permission was granted.';
 const MODEL_BACK='No model could be reached for a while; now one can. Nothing in the work was changed meanwhile. Continue exactly where you were and never repeat a completed or uncertain effect.';
 const loopNote=reason=>`You were stopped because the same step came again without anything new: ${reason} Do not send that step again. First look at what you already have: the results of your tasks, the newest instruction, and the exact text of the last refusal. Then take a different step. If nothing else is possible, finish with a report that says what is done, what is open and what exactly blocks it.`;
 
-export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,withheld=()=>false,armed=()=>false,held=()=>false,now=Date.now}){
+export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,withheld=()=>false,armed=()=>false,held=()=>false,messages=()=>false,now=Date.now}){
   db.exec('CREATE TABLE IF NOT EXISTS self_recovery(run_id INTEGER PRIMARY KEY,kind TEXT NOT NULL,tries INTEGER NOT NULL,calls INTEGER NOT NULL,next_at INTEGER NOT NULL,given_up INTEGER NOT NULL DEFAULT 0)');
   const row=id=>q('SELECT * FROM self_recovery WHERE run_id=?').get(id);
   const callsOf=id=>q('SELECT count(*) AS n FROM tool_calls WHERE run_id=?').get(id).n;
   const save=(id,kind,tries,calls,nextAt,givenUp=0)=>q('INSERT INTO self_recovery(run_id,kind,tries,calls,next_at,given_up) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET kind=excluded.kind,tries=excluded.tries,calls=excluded.calls,next_at=excluded.next_at,given_up=excluded.given_up').run(id,kind,tries,calls,nextAt,givenUp);
 
   // The task at the top, when it is one that Nimbus may take up again: a request of the owner, of
-  // Lumos or of the host to a worker with a role, in that worker's own conversation.
+  // Lumos or of the host to a worker with a role, in that worker's own conversation, or a message
+  // of the owner to Lumos (messages says which those are).
   function rootOf(id){
     let run=q('SELECT id,parent_run,bot_id,source,thread,status FROM runs WHERE id=?').get(id);
     for(let depth=0;run?.parent_run&&depth<20;depth++)run=q('SELECT id,parent_run,bot_id,source,thread,status FROM runs WHERE id=?').get(run.parent_run);
-    if(!run||run.parent_run||!SOURCES.has(run.source)||run.thread!=='bot:'+run.bot_id)return null;
+    if(!run||run.parent_run)return null;
+    if(messages(run))return run;
+    if(!SOURCES.has(run.source)||run.thread!=='bot:'+run.bot_id)return null;
     return q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template?run:null;
   }
   // Why a task may not go on by itself, or ''. A loop is the only mark of a stop that may be lifted.
@@ -62,6 +67,7 @@ export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,
       const run=q('SELECT id,parent_run,status FROM runs WHERE id=?').get(id);
       if(run?.status!=='interrupted'||armed(id))continue;
       const root=rootOf(id);if(!root)continue;
+      if(messages(root)&&now()/1000-(q('SELECT max(created_at) AS at FROM task_events WHERE run_id=? AND type<>?').get(id,'task.interrupted').at??0)>MESSAGE_AGE)continue;
       // A worker goes on only for a coordinator that goes on too. Parents have the smaller number.
       if(run.parent_run&&!going.has(run.parent_run)&&!['queued','waiting_input','waiting_approval','waiting_tool'].includes(q('SELECT status FROM runs WHERE id=?').get(run.parent_run)?.status))continue;
       const reason=hold(id);if(reason){event(id,'task.recovery_held',{kind:'restart',reason});continue;}
@@ -78,7 +84,9 @@ export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,
 
   // Called when a task pauses. Notes it when the cause is one that passes, or one that a second look can clear.
   function paused(id,code){
-    const kind=KINDS[code];if(!kind||!rootOf(id)||armed(id))return false;
+    const kind=KINDS[code],root=kind&&!armed(id)&&rootOf(id);
+    // A loop in an answer to the owner is not tried again behind his back; he is told.
+    if(!root||kind==='loop'&&messages(root))return false;
     const before=row(id),calls=callsOf(id),same=before?.kind===kind;
     if(kind==='no_model'){
       const tries=same&&before.calls===calls?before.tries+1:0;
@@ -116,8 +124,10 @@ export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,
 
   // For reports to the owner: does a task that stands still go on without him?
   function goesOn(id){
-    const run=q('SELECT status FROM runs WHERE id=?').get(id),known=row(id);
+    const run=q("SELECT status,CASE WHEN status='interrupted' AND json_valid(checkpoint) THEN json_extract(checkpoint,'$.resumeAtBoot') END AS boot FROM runs WHERE id=?").get(id),known=row(id);
+    // Cut off by an orderly stop, and Nimbus is only just starting again.
+    if(run?.boot===1&&!held())return true;
     return run?.status==='paused'&&!!known&&!known.given_up&&known.kind!=='restart';
   }
-  return {continueAfterRestart,paused,tick,goesOn};
+  return {continueAfterRestart,paused,tick,goesOn,held};
 }

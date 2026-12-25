@@ -39,6 +39,7 @@ const BINDING='lumos',GENERATION=1;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL={done:'success',error:'failure',needs_review:'failure',stopped:'cancelled',interrupted:'failure'};
 const now=()=>Math.floor(Date.now()/1000);
+const PAUSE_QUIET=180; // seconds
 const digest=value=>createHash('sha256').update(value).digest('hex');
 
 // iMessage shows plain text: drop Markdown markers but keep link targets, then
@@ -96,6 +97,9 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   db.exec(LUMOS_SCHEMA);
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
   const q=sql=>db.prepare(sql);
+  // Entries that Nimbus makes itself stand below zero, each on a number of its own. (Taken from the clock, two
+  // reports in one millisecond got the same number; the second one failed and never reached the owner.)
+  const ownSequence=()=>Math.min(0,q('SELECT min(sequence) AS n FROM ob_inbox WHERE binding=? AND generation=?').get(BINDING,GENERATION)?.n??0)-1;
   const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}};
   let server=null,timer=null,route=null,authority=null,working=null,toolScratch=null,lastInboundAt=null,lastError=null;
   const cfg=()=>getConfig().lumos;
@@ -625,7 +629,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   // (Nimbus may continue it itself) or a denied approval. A missing table means none.
   function runExtra(id){
     let continuation=false,deniedApproval=false;
-    try{continuation=!!q('SELECT run_id FROM project_continuations WHERE run_id=? AND stopped=0').get(id);}catch{}
+    try{continuation=goesOn(id)||!!q('SELECT run_id FROM project_continuations WHERE run_id=? AND stopped=0').get(id);}catch{}
     try{deniedApproval=!!q("SELECT id FROM approvals WHERE run_id=? AND status IN ('denied','rejected') LIMIT 1").get(id);}catch{}
     return {continuation,deniedApproval};
   }
@@ -798,7 +802,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     if(!route)return;
     try{await reconcile();}catch(error){lastError='reconcile: '+error.message;}
     for(const d of q("SELECT * FROM lumos_delivery WHERE state IN ('waiting','replying') OR complete_state='pending'").all()){
-      const run=q('SELECT id,status,bot_id,last_error,thread FROM runs WHERE id=?').get(d.run_id);
+      const run=q('SELECT id,status,bot_id,last_error,thread,ended_at FROM runs WHERE id=?').get(d.run_id);
       if(d.complete_state==='pending'){
         // Every message of a group is reported as handled, not only the first.
         const rest=q('SELECT guid FROM lumos_inbox WHERE run_id=? AND guid<>?').all(d.run_id,d.guid);let all=true;
@@ -815,6 +819,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       if(!run){finish(d.run_id,'completed','failure','Run disappeared');continue;}
       const stamp=stampFor(d.run_id,d.guid);
       if(stamp===null||stamp&&(stamp.requestId!==expectedRequestId(d.guid)||stamp.thread!==run.thread)){finish(d.run_id,'withheld','failure','Context provenance unreadable; reply withheld');continue;}
+      // Nimbus takes it up again by itself, mostly within a minute or two: that is worth no message.
+      if(['paused','interrupted'].includes(run.status)&&goesOn(run.id)&&(run.status==='interrupted'||now()-(run.ended_at??now())<PAUSE_QUIET))continue;
       if(run.status==='paused'&&!d.pause_noted&&cfg().enabled){
         q('UPDATE lumos_delivery SET pause_noted=1 WHERE run_id=?').run(d.run_id);
         // Say what will actually happen: a Lumos run continues by itself only when
@@ -961,7 +967,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       else{
         const runId=tx(()=>{
           const id=insertRun({botId:cfg().botId,thread:threadForTopic(r.topic),prompt:'Reminder you scheduled earlier (act on it now and reply to '+ownerName()+'): '+r.text,source:'lumos',originRequestId:'lumos-reminder:'+r.id+':'+fire});
-          q("INSERT INTO ob_inbox VALUES(?,?,?,?,?,?,?,'text',?)").run(BINDING,GENERATION,-(Date.now()%2147483647),'reminder:'+r.id+':'+fire,digest(r.id+fire),r.topic,id,JSON.stringify({reminder:r.id}));
+          q("INSERT INTO ob_inbox VALUES(?,?,?,?,?,?,?,'text',?)").run(BINDING,GENERATION,ownSequence(),'reminder:'+r.id+':'+fire,digest(r.id+fire),r.topic,id,JSON.stringify({reminder:r.id}));
           q("INSERT INTO lumos_delivery(run_id,guid,state,updated_at) VALUES(?,?,'waiting',?)").run(id,'reminder:'+r.id+':'+fire,now());
           return id;
         });
@@ -1024,17 +1030,20 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
         :`Work you handed to the Nimbus Orchestrator stands still (handoff ${h.id}, run #${h.child_run}, status: ${h.child_status}). It is not finished and it has not failed: everything done so far is kept.\n\nThe task was:\n${h.task}\n\nWhy it stands still: ${String(h.child_error||'no reason was recorded').slice(0,600)}\n${handoffProgress(h.child_run)}\nTell ${ownerName()} in one to three sentences that it stands still, how far it is and why. ${goesOn(h.child_run)?'It goes on by itself as soon as it can; they do not have to do anything.':'It does not go on by itself; it can be continued in Nimbus, or they can tell you to have it looked at.'} Use only what stands here; what you remember about this work may be old. Never say that it failed or was not built. You will be started again when it ends. Do not hand the same work off again.`;
       const part=ended?'':':open';
       const imessage=h.parent_source==='lumos'&&h.topic;
-      const followup=tx(()=>{
+      let followup;try{followup=tx(()=>{
         let id;
         if(imessage){
           const guid='handoff:'+h.id+part;
           id=insertRun({botId:cfg().botId,thread:threadForTopic(h.topic),prompt,source:'lumos',originRequestId:'lumos-handoff-result:'+h.id+part});
-          q("INSERT INTO ob_inbox VALUES(?,?,?,?,?,?,?,'text',?)").run(BINDING,GENERATION,-(Date.now()%2147483647),guid,digest(guid),h.topic,id,JSON.stringify({handoff:h.id}));
+          q("INSERT INTO ob_inbox VALUES(?,?,?,?,?,?,?,'text',?)").run(BINDING,GENERATION,ownSequence(),guid,digest(guid),h.topic,id,JSON.stringify({handoff:h.id}));
           q("INSERT INTO lumos_delivery(run_id,guid,state,updated_at) VALUES(?,?,'waiting',?)").run(id,guid,now());
         }else id=insertRun({botId:cfg().botId,thread:h.parent_thread||'bot:'+cfg().botId,prompt,source:'lumos-handoff',originRequestId:'lumos-handoff-result:'+h.id+part});
         q('UPDATE lumos_handoffs SET state=?,followup_run=?,updated_at=? WHERE id=?').run(ended?'reported':'open_reported',id,now(),h.id);
         return id;
-      });
+      });}catch(error){
+        // Nothing was stored: the next look tries again, and the other reports go out.
+        q('UPDATE lumos_handoffs SET state=?,updated_at=? WHERE id=?').run(before,h.updated_at,h.id);lastError='handoff report: '+error.message;log.error(lastError);continue;
+      }
       if(imessage)attachHostRun(followup,authority);
       enqueue(followup);
     }
@@ -1064,6 +1073,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   const tick=async()=>{if(delivering)return delivering;delivering=(async()=>{try{await deliver();if(ready()){await queueWork();await fireReminders();checkHandoffs();advanceReviews();}}catch(error){lastError=error.message;log.error('Lumos delivery:',error.message);}finally{delivering=null;}})();return delivering;};
   async function start(){
     const l=cfg();
+    // Claimed, but the report was never stored: Nimbus ended in between.
+    q("UPDATE lumos_handoffs SET state='waiting' WHERE state='reporting'").run();
     try{route=loadRoute(l);ensureBinding();lastError=null;}catch(error){route=null;authority=null;lastError=error.message;}
     if(!server){
       server=http.createServer((req,res)=>{
