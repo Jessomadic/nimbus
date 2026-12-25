@@ -48,7 +48,7 @@ export function createAnswerStream({onProgress=()=>{},now=()=>Date.now()}={}){
   return{
     push(text){rest+=text;const lines=rest.split(/\r?\n/);rest=lines.pop();for(const part of lines)line(part);},
     // How long the answer has been nothing but thinking.
-    thought:()=>({tokens:calls.length||message.content.trim()?0:timings?.predicted_n??pieces,message:{...message},prompt:reading?.total}),
+    thought:()=>({tokens:calls.length||message.content.trim()?0:timings?.predicted_n??pieces,message:{...message},prompt:reading?.total,cached:reading?.cached}),
     // An answer counts only when the server said that it is finished.
     result(){
       if(rest.trim()){line(rest.trim());rest='';}

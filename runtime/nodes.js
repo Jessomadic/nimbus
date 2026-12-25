@@ -93,6 +93,7 @@ export async function nodeChat(messages,{c,session=null,main=false,priority=fals
     }catch(error){
       if(error?.code==='node_moved'&&!signal?.aborted)continue;
       if(error&&typeof error==='object')error.node=node.name;
+      if(session&&error?.usage?.prompt_tokens)sizes.set(session,error.usage.prompt_tokens);
       if(signal?.aborted||!lost(error))throw error;
       without.add(node.id);
       if(!chooseNode(c,{session,without}))throw error;

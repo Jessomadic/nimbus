@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {usageTotals} from '../runtime/usage.js';
 import http from 'node:http';
 import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
@@ -102,9 +103,9 @@ test('a computer without a free port waits instead of giving up, and stopping th
 });
 test('pure thinking is ended after a while and handed back whole; an answer that acts is not',async t=>{
   const piece=delta=>'data: '+JSON.stringify({model:'m/one',choices:[{delta}]})+'\n\n',many=(n,delta)=>Array.from({length:n},(_,i)=>piece(delta(i))).join('');
-  const f=await fake({loaded:['m/one'],ctx:65536,stream:[[0,many(4100,i=>({reasoning_content:'t'+i+' '}))],[60000,piece({content:'too late'})]]});t.after(f.close);const c=cfg(f.port);
+  const f=await fake({loaded:['m/one'],ctx:65536,stream:[[0,'data: '+JSON.stringify({model:'m/one',choices:[],prompt_progress:{total:50000,cache:48000,processed:50000,time_ms:900}})+'\n\n'+many(4100,i=>({reasoning_content:'t'+i+' '}))],[60000,piece({content:'too late'})]]});t.after(f.close);const c=cfg(f.port);
   const started=Date.now(),error=await localChat(user,{c,guard:noGuard,onProgress(){}}).then(()=>null,e=>e);
-  assert.equal(error.code,'local_truncated');assert.equal(error.kind,'thinking');assert.match(error.partial.thinking,/^t0 t1 /);assert.match(error.partial.thinking,/ t40\d\d$/);assert.ok(error.usage.completion_tokens>4000);assert.ok(Date.now()-started<20000,'it did not wait for the end');
+  assert.equal(error.code,'local_truncated');assert.equal(error.kind,'thinking');assert.match(error.partial.thinking,/^t0 t1 /);assert.match(error.partial.thinking,/ t40\d\d$/);assert.ok(error.usage.completion_tokens>4000);assert.deepEqual(usageTotals(error.usage),{input:50000,cached:48000,cacheWrite:0,output:error.usage.completion_tokens},'what the cache served is not counted as read again');assert.ok(Date.now()-started<20000,'it did not wait for the end');
   const short=await localChat(user,{c,guard:noGuard,onProgress(){},thinkingTokens:2000}).then(()=>null,e=>e);
   assert.equal(short.kind,'thinking');assert.ok(short.usage.completion_tokens>2000&&short.usage.completion_tokens<4000,'after a cut only a short thought');assert.equal(f.s.lastChat.chat_template_kwargs?.enable_thinking,undefined);
   // The same length with a tool call or a text in it is work, not a thought without end.

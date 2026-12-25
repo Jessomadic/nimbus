@@ -154,8 +154,8 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     const listen = text => { answer.push(text); if (think && !jsonSchema && answer.thought().tokens > thinkingTokens) enough.abort(); };
     const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal: signal ? AbortSignal.any([signal, enough.signal]) : enough.signal, ...(answer ? { onText: listen } : {}) }).catch(error => {
       if (!enough.signal.aborted || signal?.aborted) throw error;
-      const { tokens, message, prompt } = answer.thought();
-      throw Object.assign(localError('local_truncated', 'the local model only planned for a long time; its thinking is kept'), { kind: 'thinking', shortened: !!inference.shortened, partial: partialAnswer(message), usage: { prompt_tokens: prompt || 0, completion_tokens: tokens } });
+      const { tokens, message, prompt, cached } = answer.thought();
+      throw Object.assign(localError('local_truncated', 'the local model only planned for a long time; its thinking is kept'), { kind: 'thinking', shortened: !!inference.shortened, partial: partialAnswer(message), usage: { prompt_tokens: prompt || 0, completion_tokens: tokens, prompt_tokens_details: { cached_tokens: cached || 0 } } });
     });
     if (!response.ok) throw localError('local_http', `request failed (${response.status}): ${(await response.text()).slice(0, 600)}`);
     let data, speed;
