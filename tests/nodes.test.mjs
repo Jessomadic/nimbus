@@ -44,6 +44,34 @@ test('a task moves only when its computer is taken and another one is free; a co
   assert.equal(N.chooseNode(c,{session:'run:1'}).id,'main');assert.equal(N.chooseNode(c,{session:'run:1',priority:true}).id,'pc');
   g.open();await other;N.nodeSlots('pc').finish('run:7');assert.equal(N.chooseNode(c,{session:'run:1'}).id,'pc');N.releaseNode('run:1');
 });
+const rest=ms=>new Promise(r=>setTimeout(r,ms));
+test('a task that waits for its turn moves as soon as another computer has nothing to do, and only one task moves',async()=>{
+  const c=conf([node('pc')]),b={...bench(),every:10},server=later(),pc=later();
+  const one=N.nodeChat({wait:server.gate},{c,session:'run:1',main:true},b),two=N.nodeChat({wait:pc.gate},{c,session:'run:2'},b);await rest(5);
+  const seen=[],three=N.nodeChat({},{c,session:'run:3',main:true,onProgress:p=>seen.push(p.node)},b),four=N.nodeChat({},{c,session:'run:4',main:true},b);await rest(40);
+  assert.deepEqual(b.log,['SERVER:run:1','PC:run:2'],'both computers are taken');
+  pc.open();await two;N.releaseNode('run:2');
+  const end=async(task,name)=>{const answer=await task;N.releaseNode(name);return answer.node;};
+  assert.deepEqual(await Promise.all([end(three,'run:3'),end(four,'run:4')]),['PC','PC']);
+  assert.equal(b.running.get('SERVER'),1,'the server is still busy with the first task');server.open();await one;N.releaseNode('run:1');
+  assert.deepEqual(b.log.slice(2).sort(),['PC:run:3','PC:run:4']);
+  assert.deepEqual(N.nodeQueues(c).map(q=>[q.active,q.queued]),[[0,0],[0,0]],'no place in a queue is left behind');
+});
+test('a waiting task does not move to a slower computer at once, never to one with too small a window, and a stop ends the wait',async()=>{
+  const c=conf([node('pc',{contextTokens:98304})],{contextTokens:65536}),b=bench(),every=10;
+  const answer=(speed,size)=>({every,chat:async(m,o)=>({message:{content:'ok'},tokensPerSecond:speed[o.c.local.serverName],usage:{prompt_tokens:size}})});
+  await N.nodeChat([],{c,session:'run:1'},answer({PC:90,SERVER:22},20000));await N.nodeChat([],{c,session:'run:9',main:true},answer({PC:90,SERVER:22},20000));N.releaseNode('run:9');
+  const g=later();N.nodeSlots('pc').finish('run:1');const other=N.nodeSlots('pc').use(null,()=>g.gate,'run:7');await rest(5);
+  // While it waits at the fast computer the slow one is free: at the start it may go there, in the queue it stays.
+  const block=later(),held=N.nodeSlots('main').use(null,()=>block.gate,'run:8');await rest(5);
+  const waits=N.nodeChat({},{c,session:'run:1'},{...b,every});await rest(20);block.open();await held;N.nodeSlots('main').finish('run:8');await rest(50);
+  assert.deepEqual(b.log,[],'it keeps its place');g.open();await other;N.nodeSlots('pc').finish('run:7');assert.equal((await waits).node,'PC');N.releaseNode('run:1');
+  // 60,000 tokens do not fit into 65,536 together with an answer.
+  await N.nodeChat([],{c,session:'run:2'},answer({PC:90,SERVER:22},60000));N.nodeSlots('pc').finish('run:2');
+  const h=later(),busy=N.nodeSlots('pc').use(null,()=>h.gate,'run:7');await rest(5);assert.equal(N.chooseNode(c,{session:'run:2'}).id,'pc');assert.equal(N.chooseNode(c,{session:'run:3'}).id,'main');
+  const stop=new AbortController(),stopped=N.nodeChat({},{c,session:'run:2',signal:stop.signal},{...b,every});await rest(20);stop.abort(new Error('Stopped by the user'));
+  await assert.rejects(stopped,/Stopped by the user/);h.open();await busy;for(const n of [2,3,7])N.releaseNode('run:'+n);
+});
 test('a computer that is off is skipped, rests, and is asked again later; other errors are not hidden',async()=>{
   const c=conf([node('pc')]),asked=[];const off=Object.assign(new Error('Unsloth: not reachable'),{code:'local_unreachable'});
   const chat=async(m,o)=>{asked.push(o.c.local.serverName);if(o.c.local.serverName==='PC'&&off.now!==false)throw off;return{message:{content:'ok'}};};

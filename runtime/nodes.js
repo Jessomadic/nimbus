@@ -37,6 +37,10 @@ const bound=new Map(); // task -> the node that has read its prompt
 const down=new Map();  // node -> {until, reason}
 export const NODE_REST=3*60000;
 const resting=(id,now=Date.now())=>down.get(id)?.until>now;
+const sizes=new Map();  // task -> tokens of its last prompt
+const coming=new Map(); // node -> the waiting task that is moving there
+// Moved to a computer with a smaller window, a long conversation would have to be shortened.
+const fits=(n,session)=>(sizes.get(session)||0)<=n.c.local.contextTokens*.7;
 // Coordinators and reviewers check the work of others: they prefer the main node, workers the further ones.
 const CHECKS=new Set(['orchestrator','qa-engineer','reviewer','security-reviewer']);
 export const prefersMain=bot=>CHECKS.has(bot?.template);
@@ -47,42 +51,61 @@ export function chooseNode(c,{session=null,main=false,priority=false,without=new
   if(!all.length)return null;
   const up=all.filter(n=>!resting(n.id,now)),usable=up.length?up:all;
   const ordered=main?usable:[...usable.filter(n=>n.id!==MAIN),...usable.filter(n=>n.id===MAIN)];
-  const free=n=>!nodeSlots(n.id).usedByOther(session),last=usable.find(n=>n.id===bound.get(session));
+  const free=n=>!nodeSlots(n.id).usedByOther(session)&&(coming.get(n.id)??session)===session,last=usable.find(n=>n.id===bound.get(session));
   if(last&&(priority||free(last)))return last;
   const waiting=n=>{const s=nodeSlots(n.id).snapshot();return s.active+s.queued;};
-  return ordered.find(free)||last||[...ordered].sort((a,b)=>waiting(a)-waiting(b))[0];
+  return ordered.find(n=>free(n)&&fits(n,session))||last||ordered.find(free)||[...ordered].sort((a,b)=>waiting(a)-waiting(b))[0];
 }
 // The thinking limit of local-cutoff.js is made for 24 tokens a second, where 4,000 take almost three minutes. On a
 // computer that is measured to be twice as fast the same patience is worth more: step 10 of task 3162 was cut off three
 // times within a minute there. The limit stays inside what is reserved for one answer.
 const speeds=new Map(),FAST=48,MOST=7000;
 export const thinkingFor=(id,tokens)=>tokens&&speeds.get(id)>=FAST?Math.min(MOST,tokens*2):tokens;
+// A task that waits for its turn moves when another computer has nothing to do in the meantime. (A review waited
+// twelve minutes for the server on 2026-12-25 while the PC, four times as fast, was idle.) To a slower computer it
+// goes only after a while: reading the conversation again there takes minutes.
+export const LOOK_EVERY=2000,SLOWER_AFTER=3*60000;
+function turnAt(node,{c,session,main,priority,without},every){
+  const slots=nodeSlots(node.id);if(!session||priority||nodeList(c).length<2)return slots;
+  return {use:async(signal,work,key,first)=>{
+    const leave=new AbortController(),since=Date.now();let started=false;
+    const timer=setInterval(()=>{
+      if(started)return;const other=chooseNode(c,{session,main,without});
+      if(!other||other.id===node.id||nodeSlots(other.id).usedByOther(session))return;
+      if((speeds.get(other.id)??0)<(speeds.get(node.id)??0)&&Date.now()-since<SLOWER_AFTER)return;
+      coming.set(other.id,session);leave.abort(Object.assign(new Error('Another computer is free'),{code:'node_moved'}));
+    },every);
+    try{return await slots.use(AbortSignal.any([leave.signal,...(signal?[signal]:[])]),()=>{started=true;clearInterval(timer);return work();},key,first);}finally{clearInterval(timer);}
+  }};
+}
 const lost=error=>['local_unreachable','local_load_failed','local_auth'].includes(error?.code)||error?.code==='local_http'&&/\(5\d\d\)/.test(error.message);
 // One answer from whichever node fits. A node that does not answer rests for some minutes and another one takes over.
-export async function nodeChat(messages,{c,session=null,main=false,priority=false,onProgress=null,signal,thinkingTokens=THINKING_TOKENS,...options},{chat=localChat}={}){
+export async function nodeChat(messages,{c,session=null,main=false,priority=false,onProgress=null,signal,thinkingTokens=THINKING_TOKENS,...options},{chat=localChat,every=LOOK_EVERY}={}){
   const without=new Set();
   for(;;){
     const node=chooseNode(c,{session,main,priority,without});
     if(session)bound.set(session,node.id);
     try{
-      const answer=await chat(messages,{...options,thinkingTokens:thinkingFor(node.id,thinkingTokens),c:node.c,session,signal,priority,slots:nodeSlots(node.id),onProgress:onProgress&&(value=>onProgress({...value,node:node.name}))});
+      const answer=await chat(messages,{...options,thinkingTokens:thinkingFor(node.id,thinkingTokens),c:node.c,session,signal,priority,slots:turnAt(node,{c,session,main,priority,without},every),onProgress:onProgress&&(value=>onProgress({...value,node:node.name}))});
       down.delete(node.id);if(answer.tokensPerSecond)speeds.set(node.id,answer.tokensPerSecond);
+      if(session&&answer.usage?.prompt_tokens)sizes.set(session,answer.usage.prompt_tokens);
       return {...answer,node:node.name};
     }catch(error){
+      if(error?.code==='node_moved'&&!signal?.aborted)continue;
       if(error&&typeof error==='object')error.node=node.name;
       if(signal?.aborted||!lost(error))throw error;
       without.add(node.id);
       if(!chooseNode(c,{session,without}))throw error;
       down.set(node.id,{until:Date.now()+NODE_REST,reason:error.message});
-    }
+    }finally{for(const [id,task] of coming)if(task===session&&id===node.id)coming.delete(id);}
   }
 }
 // The task has ended: no node is kept for it any more.
-export function releaseNode(session){bound.delete(session);for(const s of slots.values())s.finish(session);}
+export function releaseNode(session){bound.delete(session);sizes.delete(session);for(const [id,task] of coming)if(task===session)coming.delete(id);for(const s of slots.values())s.finish(session);}
 // A coordinator that is needed gets the next turn on the node where it works.
 export function yieldNode(session){nodeSlots(bound.get(session)||MAIN).yieldTo(session);}
 export function nodeQueues(c){return nodeList(c).map(n=>({id:n.id,name:n.name,...nodeSlots(n.id).snapshot()}));}
-export function forgetNodes(){bound.clear();down.clear();speeds.clear();}
+export function forgetNodes(){bound.clear();down.clear();speeds.clear();sizes.clear();coming.clear();}
 
 // ---------- a node that Nimbus starts itself
 export function nodeProgram(){return path.join(os.homedir(),'.unsloth','llama.cpp','build','bin','Release',process.platform==='win32'?'llama-server.exe':'llama-server');}
