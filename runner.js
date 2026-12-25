@@ -69,7 +69,7 @@ import {rejectionWake} from './runtime/rejection-wake.js';
 import {usageTotals} from './runtime/usage.js';
 import {BotQueue} from './runtime/bot-queue.js';
 import {projectConflict,folderInWork,activeChildren,alternativeWorkers,collectable,writeTargets,pinnedByActiveTask,providerOff,agentSettings} from './runtime/delegation-rules.js';
-import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
+import {reviewDue,reviewAnswered,reviewResumed,changedFiles,inspectionLimitFor,lookLimitFor,progressReport,reviewAdvice,assignmentPathNotes} from './runtime/progress-watch.js';
 import {observePlan,openSteps,closingNotice} from './runtime/plan-watch.js';
 import {reviews} from './runtime/citations.js';
 import {checkOutcome,startNote,reviewGaps,gapMessage,gapNote} from './runtime/strict-checks.js';
@@ -1250,7 +1250,8 @@ function changesSinceLook(id,seenAt=0){
   const changed=changedFiles(root,Math.max(started,seenAt));return changed.count?changed.files:null;
 }
 function requestReview(run,state,c){
-  const review=reviewDue(state,inspectionLimitFor(q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template,c.workers.inspectionLimit,state));if(!review||!run.parent_run)return;
+  const template=q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template,limit=inspectionLimitFor(template,c.workers.inspectionLimit,state);
+  const review=reviewDue(state,limit,Date.now(),lookLimitFor(template,c.workers.inspectionLimit,limit));if(!review||!run.parent_run)return;
   const parent=q('SELECT id,backend,status FROM runs WHERE id=?').get(run.parent_run);
   if(!parent||!controllers.has(parent.id))return;
   pendingReviews.set(parent.id,{childId:run.id,...review});

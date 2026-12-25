@@ -9,27 +9,31 @@ export const REVIEW_AFTER_MS=12*60000,REVIEW_MIN_CALLS=6,MAX_REVIEWS=3,MAX_FRESH
 // Reading is the work of these roles: a review of seven requirements with a line of evidence for
 // each needs more than the 24 reads after which a builder without a result is stopped. Each
 // further file, search or command that they look at gives them two more reads, up to three times
-// the limit; going over one file again and again gives nothing.
+// the limit; going over one file again and again gives nothing. A builder gets one more read for each,
+// up to twice the limit: task 3231 had to change six files and was stopped after 24 different looks,
+// just before its first change.
 const READING_ROLES=new Set(['reviewer','security-reviewer','qa-engineer','researcher','architect']);
 export function inspectionLimitFor(template,limit=60,state={},name,args){
-  if(!READING_ROLES.has(template))return limit;
   if(!state.assignmentInspections)delete state.readTargets;
   if(name){
     const target=(name+' '+String(args?.path||args?.key||'')+' '+String(args?.query||args?.command||'')).toLowerCase().replaceAll('\\','/').slice(0,300);
     if(!state.readTargets?.includes(target))state.readTargets=[...(state.readTargets||[]),target].slice(-limit*3);
   }
-  return Math.min(limit*3,limit+2*Math.max(0,(state.readTargets?.length||0)-1));
+  const [each,most]=READING_ROLES.has(template)?[2,3]:[1,2];
+  return Math.min(limit*most,limit+each*Math.max(0,(state.readTargets?.length||0)-1));
 }
 
+// The coordinator looks at a builder after half of the plain limit, however much further it may read.
+export const lookLimitFor=(template,limit=60,raised=limit)=>READING_ROLES.has(template)?raised:limit;
 // Call after observeAssignment: it clears assignmentInspections when a change or a check succeeded.
-export function reviewDue(state,limit=60,now=Date.now()){
+export function reviewDue(state,limit=60,now=Date.now(),look=limit){
   const previous=state.review;
   if(!state.assignmentInspections){state.review={since:now,calls:0,asked:previous?.asked||0};return null;}
   const review=state.review??={since:now,calls:0,asked:0};review.calls++;
   const inspections=state.assignmentInspections.split('1').length-1,quietMs=now-review.since;
   // Half of the reads, not a third: on one local model each look costs the worker about two minutes, because
   // its conversation has to be read again afterwards, and three of the five earliest looks led to nothing.
-  const reading=inspections>=Math.ceil(limit/2),long=quietMs>=REVIEW_AFTER_MS&&review.calls>=REVIEW_MIN_CALLS;
+  const reading=inspections>=Math.ceil(look/2),long=quietMs>=REVIEW_AFTER_MS&&review.calls>=REVIEW_MIN_CALLS;
   if(review.open||review.asked>=MAX_REVIEWS||!reading&&!long)return null;
   review.open=true;review.asked++;
   return{reason:reading?'only_reading':'no_result_for_long',inspections,limit,minutesWithoutResult:Math.round(quietMs/60000)};
