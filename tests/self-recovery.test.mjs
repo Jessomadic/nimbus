@@ -41,8 +41,9 @@ test('after a restart nothing goes on whose last action is unknown, or that was 
   f.run(6);f.db.exec("INSERT INTO approvals VALUES(6,'denied')");
   f.run(7);f.db.exec("INSERT INTO task_questions VALUES(7,'pending')");
   f.run(8);f.db.exec("INSERT INTO ob_outbox VALUES(8,'uncertain')");
-  assert.deepEqual(f.r.continueAfterRestart([1,2,3,4,5,6,7,8]),[]);
-  assert.equal(f.events.filter(e=>e[1]==='task.recovery_held').length,7,'each one says why, the stopped one is not even asked');
+  f.run(9,{state:{explicitStop:true}});f.run(10,{state:{refusal:'no'}});
+  assert.deepEqual(f.r.continueAfterRestart([1,2,3,4,5,6,7,8,9,10]),[]);
+  assert.equal(f.events.filter(e=>e[1]==='task.recovery_held').length,9,'each one says why, the stopped one is not even asked');
 });
 test('messages of Lumos, scheduled checks, rooms and workers without a coordinator that goes on stay as they are',()=>{
   const f=fixture();f.run(1,{bot:45});f.run(2,{source:'schedule'});f.run(3,{thread:'room:4'});
@@ -114,4 +115,17 @@ test('a message to Lumos goes on too: after a restart when it is fresh, and when
 test('a task cut off by an orderly stop counts as going on until the start has looked at it, except while all work is paused',()=>{
   const f=fixture();f.run(1,{state:{resumeAtBoot:true}});f.run(2);assert.equal(f.r.goesOn(1),true);assert.equal(f.r.goesOn(2),false);
   const h=fixture({held:()=>true});h.run(1,{state:{resumeAtBoot:true}});assert.equal(h.r.goesOn(1),false);assert.equal(h.r.held(),true);
+});
+test('nothing is taken up without a saved state that can be read, nor while another part of Nimbus holds the task',async()=>{
+  const f=fixture({withheld:id=>id===1});f.run(1);f.run(2);f.run(3);f.run(4);
+  f.db.exec("UPDATE runs SET checkpoint='not json' WHERE id=2;UPDATE runs SET checkpoint=NULL WHERE id=3;UPDATE runs SET checkpoint='{}' WHERE id=4");
+  assert.deepEqual(f.r.continueAfterRestart([1,2,3,4]),[]);assert.deepEqual(f.events.map(e=>e[1]),Array(4).fill('task.recovery_held'));
+  assert.deepEqual(f.events.map(e=>/handoff/.test(e[2].reason)),[true,false,false,false]);
+});
+test('a paused task with an unknown action is not taken up when a model is there again, and the wait for it ends',async()=>{
+  const f=fixture();f.run(1,{status:'paused'});f.r.paused(1,'waterfall_exhausted');f.call(1,'uncertain');f.time+=WAITS[0];
+  assert.deepEqual(await f.r.tick(),[]);assert.equal(f.r.goesOn(1),false);assert.match(f.events.at(-1)[2].reason,/unknown result/);
+  // A question about the sources that fails is no yes.
+  const g=fixture({sourceReady:async()=>{throw new Error('no answer');}});g.run(1,{status:'paused'});assert.equal(g.r.paused(1,'waterfall_exhausted'),true);g.time+=WAITS[0];assert.deepEqual(await g.r.tick(),[]);assert.equal(g.r.goesOn(1),true);
+  const h=fixture();h.run(1,{status:'paused',state:{noProgress:true}});assert.equal(h.r.paused(1,'no_progress'),true);
 });
