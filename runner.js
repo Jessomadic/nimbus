@@ -286,7 +286,10 @@ export const projectSuccessorHandoffs=new HandoffReservations({db,dataDir:DATA_D
 // Tasks that Nimbus stopped itself go on by themselves. While data/hold.json exists, the owner has
 // paused all work and nothing is taken up again.
 export const selfRecovery=createSelfRecovery({db,q,event,resume:(id,options)=>resumeRun(id,options),armed:id=>!!projectContinuation.get(id),
- messages:run=>run.source==='lumos'&&run.bot_id===config().lumos?.botId,withheld:id=>projectContinuation.withheld(id),held:()=>fs.existsSync(path.join(DATA_DIR,'hold.json')),
+ messages:run=>run.source==='lumos'&&run.bot_id===config().lumos?.botId,
+ // The passes that keep the memory of Lumos: their conversation is read only once.
+ background:run=>{const l=config().lumos;return run.source==='schedule'&&!!l&&[l.reviewerBotId,l.validatorBotId].includes(run.bot_id);},
+withheld:id=>projectContinuation.withheld(id),held:()=>fs.existsSync(path.join(DATA_DIR,'hold.json')),
  sourceReady:async botId=>{
   const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));if(!bot)return false;
   const snap=await providerSnapshot(agentSettings(bot.id,config()));

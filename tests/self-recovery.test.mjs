@@ -129,3 +129,7 @@ test('a paused task with an unknown action is not taken up when a model is there
   const g=fixture({sourceReady:async()=>{throw new Error('no answer');}});g.run(1,{status:'paused'});assert.equal(g.r.paused(1,'waterfall_exhausted'),true);g.time+=WAITS[0];assert.deepEqual(await g.r.tick(),[]);assert.equal(g.r.goesOn(1),true);
   const h=fixture();h.run(1,{status:'paused',state:{noProgress:true}});assert.equal(h.r.paused(1,'no_progress'),true);
 });
+test('the passes that keep the memory go on after a restart, however old; other scheduled checks come again by themselves',()=>{
+  const f=fixture({background:run=>run.source==='schedule'&&run.bot_id===46});f.db.exec("INSERT INTO bots VALUES(46,'')");
+  f.run(1,{bot:46,source:'schedule'});f.run(2,{bot:45,source:'schedule'});assert.deepEqual(f.r.continueAfterRestart([1,2]),[1]);
+});

@@ -919,12 +919,14 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     const runId=insertRun({botId:l.reviewerBotId,thread:'bot:'+l.reviewerBotId,prompt,source:'schedule',originRequestId:'lumos-review:'+id});
     q('UPDATE lumos_reviews SET reviewer_run=? WHERE id=?').run(runId,id);enqueue(runId);
   }
+  // Cut off by a restart is no end: the pass goes on in a moment. (Review 44 was noted as failed and ended well.)
+  const resting=(id,run)=>run.status==='interrupted'&&(goesOn(id)||now()-(run.ended_at??0)<HANDOFF_GRACE);
   function advanceReviews(){
     const l=cfg();
     for(const r of q("SELECT * FROM lumos_reviews WHERE state IN ('reviewing','validating')").all()){
       if(r.state==='reviewing'){
-        const run=q('SELECT status,actual_model FROM runs WHERE id=?').get(r.reviewer_run);
-        if(!run||!TERMINAL[run.status])continue;
+        const run=q('SELECT status,actual_model,ended_at FROM runs WHERE id=?').get(r.reviewer_run);
+        if(!run||!TERMINAL[run.status]||resting(r.reviewer_run,run))continue;
         if(run.status!=='done'){q("UPDATE lumos_reviews SET state='failed',note=? WHERE id=?").run('reviewer '+run.status,r.id);continue;}
         let proposals=[];try{proposals=JSON.parse(String(q("SELECT body FROM messages WHERE run_id=? AND kind='text' ORDER BY id DESC LIMIT 1").get(r.reviewer_run)?.body||'').replace(/^```(?:json)?\s*|\s*```$/g,'')).proposals||[];}catch{}
         proposals=proposals.filter(p=>p&&['memory','user','fact'].includes(p.target)&&typeof p.content==='string'&&p.content.trim()).slice(0,5).map(p=>({...p,tags:typeof p.tags==='string'?p.tags.slice(0,600):''}));
@@ -936,8 +938,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
         const runId=insertRun({botId:l.validatorBotId,thread:'bot:'+l.validatorBotId,prompt,source:'schedule',originRequestId:'lumos-validate:'+r.id});
         q("UPDATE lumos_reviews SET state='validating',validator_run=?,note=? WHERE id=?").run(runId,'reviewer '+run.actual_model+', validator pinned '+pin,r.id);enqueue(runId);
       }else{
-        const run=q('SELECT status,actual_model FROM runs WHERE id=?').get(r.validator_run);
-        if(!run||!TERMINAL[run.status])continue;
+        const run=q('SELECT status,actual_model,ended_at FROM runs WHERE id=?').get(r.validator_run);
+        if(!run||!TERMINAL[run.status]||resting(r.validator_run,run))continue;
         const reviewer=q('SELECT actual_model FROM runs WHERE id=?').get(r.reviewer_run)?.actual_model;
         q('UPDATE lumos_reviews SET state=?,note=? WHERE id=?').run(run.status==='done'?'done':'failed',(r.note||'')+'; validator ran '+run.actual_model+(run.actual_model===reviewer?' (same model as reviewer: check this review)':''),r.id);
       }

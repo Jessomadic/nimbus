@@ -22,20 +22,20 @@ const RESTARTED='Nimbus was restarted. Nothing in the work was changed meanwhile
 const MODEL_BACK='No model could be reached for a while; now one can. Nothing in the work was changed meanwhile. Continue exactly where you were and never repeat a completed or uncertain effect.';
 const loopNote=reason=>`You were stopped because the same step came again without anything new: ${reason} Do not send that step again. First look at what you already have: the results of your tasks, the newest instruction, and the exact text of the last refusal. Then take a different step. If nothing else is possible, finish with a report that says what is done, what is open and what exactly blocks it.`;
 
-export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,withheld=()=>false,armed=()=>false,held=()=>false,messages=()=>false,now=Date.now}){
+export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,withheld=()=>false,armed=()=>false,held=()=>false,messages=()=>false,background=()=>false,now=Date.now}){
   db.exec('CREATE TABLE IF NOT EXISTS self_recovery(run_id INTEGER PRIMARY KEY,kind TEXT NOT NULL,tries INTEGER NOT NULL,calls INTEGER NOT NULL,next_at INTEGER NOT NULL,given_up INTEGER NOT NULL DEFAULT 0)');
   const row=id=>q('SELECT * FROM self_recovery WHERE run_id=?').get(id);
   const callsOf=id=>q('SELECT count(*) AS n FROM tool_calls WHERE run_id=?').get(id).n;
   const save=(id,kind,tries,calls,nextAt,givenUp=0)=>q('INSERT INTO self_recovery(run_id,kind,tries,calls,next_at,given_up) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET kind=excluded.kind,tries=excluded.tries,calls=excluded.calls,next_at=excluded.next_at,given_up=excluded.given_up').run(id,kind,tries,calls,nextAt,givenUp);
 
   // The task at the top, when it is one that Nimbus may take up again: a request of the owner, of
-  // Lumos or of the host to a worker with a role, in that worker's own conversation, or a message
-  // of the owner to Lumos (messages says which those are).
+  // Lumos or of the host to a worker with a role, in that worker's own conversation, a message
+  // of the owner to Lumos, or work in the background that nobody else would start again.
   function rootOf(id){
     let run=q('SELECT id,parent_run,bot_id,source,thread,status FROM runs WHERE id=?').get(id);
     for(let depth=0;run?.parent_run&&depth<20;depth++)run=q('SELECT id,parent_run,bot_id,source,thread,status FROM runs WHERE id=?').get(run.parent_run);
     if(!run||run.parent_run)return null;
-    if(messages(run))return run;
+    if(messages(run)||background(run))return run;
     if(!SOURCES.has(run.source)||run.thread!=='bot:'+run.bot_id)return null;
     return q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template?run:null;
   }

@@ -350,6 +350,8 @@ test('every third reply starts a quiet review: proposals go to a validator on a 
   const reviewer=f.db.prepare('SELECT * FROM runs WHERE bot_id=8').get();
   assert.ok(reviewer,'reviewer run started');assert.equal(reviewer.source,'schedule');assert.match(reviewer.prompt,/metric units, turn 3/);
   f.db.prepare("UPDATE runs SET actual_model='claude-sonnet-5-5' WHERE id=?").run(reviewer.id);
+  // Cut off by a restart: no end, it goes on.
+  f.db.prepare("UPDATE runs SET status='interrupted',ended_at=unixepoch()-5 WHERE id=?").run(reviewer.id);await settle(f);assert.equal(f.db.prepare('SELECT state FROM lumos_reviews').get().state,'reviewing');
   f.finishRun(reviewer.id,'done','{"proposals":[{"target":"user","content":"Prefers metric units","category":"user_pref","tags":"metric, units, km, kg, celsius","evidence":"I always want metric units"}]}');
   await settle(f);
   const validator=f.db.prepare('SELECT * FROM runs WHERE bot_id=9').get();
