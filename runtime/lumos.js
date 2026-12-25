@@ -40,6 +40,9 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL={done:'success',error:'failure',needs_review:'failure',stopped:'cancelled',interrupted:'failure'};
 const now=()=>Math.floor(Date.now()/1000);
 const PAUSE_QUIET=180; // seconds
+// A repeated reminder whose minute passed while Nimbus was off or busy is still given within this time.
+const REMINDER_LATE=180; // minutes
+const NOTE_TRIES=20;
 const digest=value=>createHash('sha256').update(value).digest('hex');
 
 // iMessage shows plain text: drop Markdown markers but keep link targets, then
@@ -95,6 +98,7 @@ export function failureReport(run,calls,isRead=()=>false){
 const isDirect=r=>r?.direct===true||/^iMessage;-;/.test(r?.chat);
 export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress,goesOn=()=>false}){
   db.exec(LUMOS_SCHEMA);
+  if(!db.prepare('PRAGMA table_info(lumos_notes)').all().some(c=>c.name==='tries'))db.exec('ALTER TABLE lumos_notes ADD COLUMN tries INTEGER NOT NULL DEFAULT 0');
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
   const q=sql=>db.prepare(sql);
   // Entries that Nimbus makes itself stand below zero, each on a number of its own. (Taken from the clock, two
@@ -736,6 +740,23 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       q("UPDATE lumos_notes SET state='sent',updated_at=? WHERE id=?").run(now(),id);return 'sent';
     }catch(error){q("UPDATE lumos_notes SET state='uncertain',updated_at=? WHERE id=?").run(now(),id);lastError=error.message;return 'uncertain';}
   }
+  // The bridge was not there, or did not answer: a reminder must not be lost by that. Its own ledger says whether
+  // the note went out; only when it is not in there, it is sent again, with the same tempGuid.
+  async function retryNotes(){
+    const open=q("SELECT id,text,tries FROM lumos_notes WHERE state='uncertain' AND tries<? AND updated_at<=?-60*min(tries+1,10) ORDER BY updated_at LIMIT 5").all(NOTE_TRIES,now());
+    if(!open.length)return;
+    const known=new Set();let after=Math.max(0,(q('SELECT cursor FROM ob_binding WHERE id=? AND generation=?').get(BINDING,GENERATION)?.cursor||0)-50);
+    for(let page=0;page<50;page++){
+      const events=(await bridge(`/api/v1/events?after=${after}&limit=1000`)).data||[];
+      for(const e of events){if(e.temp_guid)known.add(e.temp_guid);after=Math.max(after,e.sequence||after);}
+      if(events.length<1000)break;
+    }
+    for(const note of open){
+      const sent=known.has('nimbus-note-'+digest(note.id).slice(0,40));
+      q('UPDATE lumos_notes SET state=?,tries=tries+1,updated_at=? WHERE id=?').run(sent?'sent':'queued',now(),note.id);
+      if(!sent)await sendNote(note.id,note.text);
+    }
+  }
   // A message another part of Nimbus already delivered (a scheduled check), kept so
   // the next owner turn can see what Lumos said.
   function recordSent(id,text){
@@ -957,16 +978,25 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   async function fireReminders(){
     if(!ready())return;
     const minute=new Date();minute.setSeconds(0,0);const key=minute.toISOString().slice(0,16);
+    // The newest minute that it was planned for, counted from its last time or from when it was made.
+    const planned=r=>{
+      for(let back=0;back<=REMINDER_LATE;back++){
+        const at=new Date(minute.getTime()-back*60000),text=at.toISOString().slice(0,16);
+        if(text<=(r.last_fire||'')||at.getTime()/1000<r.created_at-60)return null;
+        if(cronMatches(r.cron,at))return {text,at,back};
+      }
+      return null;
+    };
     const due=q("SELECT * FROM lumos_reminders WHERE state='scheduled' AND ((at IS NOT NULL AND at<=?) OR (cron IS NOT NULL AND COALESCE(last_fire,'')<>?))").all(now(),key)
-      .filter(r=>r.at||cronMatches(r.cron,minute));
+      .map(r=>({...r,plan:r.at?{text:'once',at:new Date(r.at*1000),back:Math.floor((Date.now()/1000-r.at)/60)}:planned(r)})).filter(r=>r.plan);
     for(const r of due){
-      const fire=r.at?'once':key;
+      const fire=r.plan.text,late=r.plan.back>10?` (planned for ${r.plan.at.toLocaleString('en-US',{weekday:'short',hour:'numeric',minute:'2-digit'})}; I could not send it then)`:'';
       // Claim the fire before acting; a crash leaves it 'firing', never re-run.
       if(q(`UPDATE lumos_reminders SET state=?,last_fire=?,fires=fires+1 WHERE id=? AND state='scheduled' AND COALESCE(last_fire,'')<>?`).run(r.at?'firing':'scheduled',fire,r.id,fire).changes!==1)continue;
-      if(r.kind==='message')await sendNote('reminder-'+r.id+'-'+fire,r.text);
+      if(r.kind==='message')await sendNote('reminder-'+r.id+'-'+fire,r.text+late);
       else{
         const runId=tx(()=>{
-          const id=insertRun({botId:cfg().botId,thread:threadForTopic(r.topic),prompt:'Reminder you scheduled earlier (act on it now and reply to '+ownerName()+'): '+r.text,source:'lumos',originRequestId:'lumos-reminder:'+r.id+':'+fire});
+          const id=insertRun({botId:cfg().botId,thread:threadForTopic(r.topic),prompt:'Reminder you scheduled earlier (act on it now and reply to '+ownerName()+'): '+r.text+late,source:'lumos',originRequestId:'lumos-reminder:'+r.id+':'+fire});
           q("INSERT INTO ob_inbox VALUES(?,?,?,?,?,?,?,'text',?)").run(BINDING,GENERATION,ownSequence(),'reminder:'+r.id+':'+fire,digest(r.id+fire),r.topic,id,JSON.stringify({reminder:r.id}));
           q("INSERT INTO lumos_delivery(run_id,guid,state,updated_at) VALUES(?,?,'waiting',?)").run(id,'reminder:'+r.id+':'+fire,now());
           return id;
@@ -1070,11 +1100,21 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
 
   // --- Lifecycle -------------------------------------------------------------
   let delivering=null;
-  const tick=async()=>{if(delivering)return delivering;delivering=(async()=>{try{await deliver();if(ready()){await queueWork();await fireReminders();checkHandoffs();advanceReviews();}}catch(error){lastError=error.message;log.error('Lumos delivery:',error.message);}finally{delivering=null;}})();return delivering;};
+  const tick=async()=>{if(delivering)return delivering;delivering=(async()=>{try{
+    await deliver();
+    // One part that fails must not keep the others from their work.
+    for(const part of [queueWork,retryNotes,fireReminders,checkHandoffs,advanceReviews])if(ready())try{await part();}catch(error){lastError=error.message;log.error('Lumos '+part.name+':',error.message);}
+  }catch(error){lastError=error.message;log.error('Lumos delivery:',error.message);}finally{delivering=null;}})();return delivering;};
   async function start(){
     const l=cfg();
     // Claimed, but the report was never stored: Nimbus ended in between.
     q("UPDATE lumos_handoffs SET state='waiting' WHERE state='reporting'").run();
+    // The same for a reminder: whether its note or its task was stored says if it was given.
+    for(const r of q("SELECT id FROM lumos_reminders WHERE state='firing'").all()){
+      const given=q('SELECT 1 FROM lumos_notes WHERE id=?').get('reminder-'+r.id+'-once')||q('SELECT 1 FROM runs WHERE origin_request_id=?').get('lumos-reminder:'+r.id+':once');
+      q(given?"UPDATE lumos_reminders SET state='done' WHERE id=?":"UPDATE lumos_reminders SET state='scheduled',last_fire=NULL,fires=max(0,fires-1) WHERE id=?").run(r.id);
+    }
+    q("UPDATE lumos_notes SET state='uncertain',updated_at=? WHERE state='sending'").run(now());
     try{route=loadRoute(l);ensureBinding();lastError=null;}catch(error){route=null;authority=null;lastError=error.message;}
     if(!server){
       server=http.createServer((req,res)=>{

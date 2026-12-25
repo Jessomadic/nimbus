@@ -17,6 +17,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 async function listen(handler){const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));return {server,url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(r=>server.close(r))};}
 async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName,goesOn}={}){
+  const net={down:false,ledger:[]};
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lumos-'));
   const db=new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,tools TEXT,template TEXT,model TEXT);
@@ -30,10 +31,10 @@ CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,b
     let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{
       const send=(s,b)=>{res.writeHead(s,{'content-type':'application/json'});res.end(JSON.stringify(b));};
       if(req.headers.authorization!=='Bearer '+TOKEN)return send(401,{});
-      if(req.url==='/api/v1/message/text'){if(bridgeFails)return send(500,{});const b=JSON.parse(raw);sent.push(b);return send(200,{status:200,data:{guid:'native-'+(++n),tempGuid:b.tempGuid,accepted:true}});}
+      if(req.url==='/api/v1/message/text'){if(bridgeFails||net.down)return send(500,{});const b=JSON.parse(raw);sent.push(b);return send(200,{status:200,data:{guid:'native-'+(++n),tempGuid:b.tempGuid,accepted:true}});}
       if(req.url==='/api/v1/message/attachment'){attachments.push({type:req.headers['content-type'],bytes:raw.length,hasFile:/name="files"; filename="[^"]+.m4a"/.test(raw)});return send(200,{status:200,data:{guid:'att-'+(++n)}});}
       if(req.url.startsWith('/api/v1/attachment/')){const big=req.url.includes('big');res.writeHead(200,{'content-type':'image/png','content-length':big?String(30*1024*1024):'4'});return res.end(big?'':'PNG!');}
-      if(req.url.startsWith('/api/v1/events'))return send(200,{status:200,data:[]});
+      if(req.url.startsWith('/api/v1/events'))return send(200,{status:200,data:net.ledger});
       if(/\/(read|typing)$/.test(req.url)){reads.push(req.url);return send(200,{status:200,data:{}});}
       send(404,{});
     });
@@ -51,7 +52,7 @@ CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,b
   const finishRun=(id,status,body)=>{db.prepare('UPDATE runs SET status=? WHERE id=?').run(status,id);if(body)db.prepare("INSERT INTO messages(thread,author,kind,body,run_id) SELECT thread,'7','text',?,id FROM runs WHERE id=?").run(body,id);};
   const webhook=(n,text,extra={})=>({type:'new-message',_lumos_relay:true,data:{guid:guid(n),chatIdentifier:OWNER,sender:OWNER,text,isFromMe:false,attachments:extra.attachments||[]},_lumos_event:{sequence:100+n,chat_guid:CHAT,guid:guid(n),sender:OWNER,is_from_me:false}});
   const post=(body,password=TOKEN)=>lumos.handleWebhook({'x-password':password},JSON.stringify(body));
-  return {db,lumos,config,sent,completed,reads,attachments,runs,finishRun,webhook,post,setClassify:f=>{classify=f;},dir};
+  return {net,db,lumos,config,sent,completed,reads,attachments,runs,finishRun,webhook,post,setClassify:f=>{classify=f;},dir};
 }
 const settle=async f=>{for(let i=0;i<20;i++){await f.lumos.processInbox();await f.lumos.tick();await wait(10);}};
 
@@ -455,6 +456,37 @@ test('a pause of handed-off work is no end: no message for a short one, one for 
   own=true;const three=start();rest(three,'paused',7*3600);f.lumos.checkHandoffs();assert.equal(told().length,4);assert.match(told()[3].prompt,/goes on by itself as soon as it can; they do not have to do anything/);
 });
 
+test('a reminder is not lost when the bridge is not there, and never sent twice',async t=>{
+  const f=await fixture(t);f.post(f.webhook(1,'remind me'));await settle(f);const origin=f.db.prepare('SELECT * FROM runs').get(),texts=()=>f.sent.map(x=>x.message).filter(x=>/^Pay/.test(x));
+  const due=text=>{const id=f.lumos.reminder({id:7},{action:'create',kind:'message',text,at:new Date(Date.now()+60000).toISOString()},origin.id).created;f.db.prepare('UPDATE lumos_reminders SET at=unixepoch()-1 WHERE id=?').run(id);return id;};
+  const older=()=>f.db.exec('UPDATE lumos_notes SET updated_at=updated_at-3600'),state=id=>f.db.prepare('SELECT state FROM lumos_notes WHERE id=?').get('reminder-'+id+'-once').state;
+  f.net.down=true;const one=due('Pay the rent');await f.lumos.tick();assert.equal(state(one),'uncertain');assert.deepEqual(texts(),[]);
+  f.net.down=false;await f.lumos.tick();assert.deepEqual(texts(),[],'not at once again');older();await f.lumos.tick();assert.deepEqual(texts(),['Pay the rent']);assert.equal(state(one),'sent');
+  older();await f.lumos.tick();assert.equal(texts().length,1);
+  // The bridge had sent it, only its answer was lost.
+  f.net.down=true;const two=due('Pay the gas');await f.lumos.tick();f.net.down=false;
+  const {createHash}=await import('node:crypto');f.net.ledger=[{sequence:1,temp_guid:'nimbus-note-'+createHash('sha256').update('reminder-'+two+'-once').digest('hex').slice(0,40)}];
+  older();await f.lumos.tick();assert.equal(state(two),'sent');assert.equal(texts().length,1,'it is in the ledger of the bridge');
+});
+test('a repeated reminder whose minute was missed is given late, once, and says so; an old one is not',async t=>{
+  const f=await fixture(t);f.post(f.webhook(1,'remind me'));await settle(f);const origin=f.db.prepare('SELECT * FROM runs').get();
+  const at=min=>{const d=new Date(Date.now()-min*60000);return `${d.getMinutes()} ${d.getHours()} * * *`;},given=text=>f.sent.map(x=>x.message).filter(x=>x.startsWith(text));
+  const add=(text,min,made=3*86400)=>{const id=f.lumos.reminder({id:7},{action:'create',kind:'message',text,cron:at(min)},origin.id).created;f.db.prepare('UPDATE lumos_reminders SET created_at=unixepoch()-? WHERE id=?').run(made,id);return id;};
+  add('Water the plants',40);add('Take the bins out',400);add('Made just now',40,60);
+  await f.lumos.tick();await f.lumos.tick();
+  assert.equal(given('Water the plants').length,1);assert.match(given('Water the plants')[0],/\(planned for \w{3},? \d{1,2}:\d\d [AP]M; I could not send it then\)$/);
+  assert.equal(given('Take the bins out').length,0);assert.equal(given('Made just now').length,0,'its first time is tomorrow');
+});
+test('a reminder that a crash cut off is given when nothing of it was stored, and one failing part does not stop the others',async t=>{
+  const f=await fixture(t);f.post(f.webhook(1,'remind me'));await settle(f);const origin=f.db.prepare('SELECT * FROM runs').get();
+  f.db.prepare("INSERT INTO bots(id,name,tools,template,model) VALUES(22,'Orchestrator','[]','orchestrator','auto')").run();
+  const soon=new Date(Date.now()+60000).toISOString(),ids=['Lost','Given'].map(text=>f.lumos.reminder({id:7},{action:'create',kind:'message',text,at:soon},origin.id).created);
+  f.db.exec("UPDATE lumos_reminders SET state='firing',last_fire='once',fires=1,at=unixepoch()-5");f.db.prepare("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES(?,'Given','sent',1)").run('reminder-'+ids[1]+'-once');
+  await f.lumos.stop();await f.lumos.start();await settle(f);
+  assert.deepEqual(f.sent.map(x=>x.message).filter(x=>['Lost','Given'].includes(x)),['Lost']);assert.deepEqual(f.db.prepare('SELECT state,fires FROM lumos_reminders ORDER BY text').all().map(x=>x.state+x.fires),['done1','done1']);
+  const work=f.lumos.handoff({id:7},{task:'Build it'},origin.id).runId;f.finishRun(work,'done','Built');f.db.exec('DROP TABLE lumos_reminders');await settle(f);
+  assert.equal(f.db.prepare('SELECT state FROM lumos_handoffs WHERE child_run=?').get(work).state,'reported');
+});
 test('several tasks that end in the same moment are all reported',async t=>{
   const f=await fixture(t);f.post(f.webhook(1,'do five things'));await settle(f);const origin=f.db.prepare('SELECT * FROM runs').get();
   f.db.prepare("INSERT INTO bots(id,name,tools,template,model) VALUES(22,'Orchestrator','[]','orchestrator','auto')").run();
