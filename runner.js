@@ -1309,7 +1309,7 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   const pathNotes=executionScope==='execution'?assignmentPathNotes(task+'\n'+context):[];
   const hostCheck=pathNotes.length?'\nNimbus host check of the paths in this assignment (facts from the disk): '+pathNotes.join(' '):'';
   const prompt=`Task from ${bot.name}: ${task}\nContext: ${context}${hostCheck}${completionContext}${limit==null?'':'\nNimbus hard limit: '+limit+' actions. Report blockers before exhaustion.'}\nReturn your result through Nimbus.`;
-  if(completionContract){const done=alreadyDone(q,run.id,completionContract);if(done)return{status:'setup_hold',hold:true,knownNonexecution:true,...done};}
+  if(completionContract){const done=alreadyDone(q,run.id,completionContract,redact(prompt));if(done)return{status:'setup_hold',hold:true,knownNonexecution:true,...done};}
   // A model re-entering after a nested question can repeat the exact handoff.
   // Reuse live work or the result just returned. A changed context, a later
   // operation, or a different assignment can still request a fresh inspection.

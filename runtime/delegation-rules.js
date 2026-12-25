@@ -87,12 +87,12 @@ export function folderInWork(query, runId, text) {
   return null;
 }
 
-// The same assignment, with the same files and outputs, that this run already got back completed. It is
+// The same assignment, word for word and with the same files, that this run already got back completed. It is
 // shown once, with what ended since; sent again it starts, because the work it looks at may have changed.
 // (Task 3162 had every review when it gave two of them out again: its own plan was an hour old.)
-export function alreadyDone(query, runId, contract) {
-  const same = JSON.stringify(contract), rows = query(`SELECT r.id, r.ended_at, w.name, b.binding FROM runs r JOIN bots w ON w.id=r.bot_id LEFT JOIN required_completion_bindings b ON b.run=r.id WHERE r.parent_run=? AND r.status='done' ORDER BY r.id`).all(Number(runId));
-  const prior = rows.filter(row => { try { return JSON.stringify(JSON.parse(row.binding)?.contract) === same; } catch { return false; } }).at(-1);
+export function alreadyDone(query, runId, contract, prompt) {
+  const same = JSON.stringify(contract), rows = query(`SELECT r.id, r.prompt, r.ended_at, w.name, b.binding FROM runs r JOIN bots w ON w.id=r.bot_id LEFT JOIN required_completion_bindings b ON b.run=r.id WHERE r.parent_run=? AND r.status='done' ORDER BY r.id`).all(Number(runId));
+  const prior = rows.filter(row => { try { return row.prompt === prompt && JSON.stringify(JSON.parse(row.binding)?.contract) === same; } catch { return false; } }).at(-1);
   if (!prior) return null;
   const shown = query("SELECT result FROM tool_calls WHERE run_id=? AND name='ask_worker' AND state='done' ORDER BY rowid DESC LIMIT 40").all(Number(runId))
     .some(call => { try { const r = JSON.parse(call.result); return r.code === 'already_completed' && r.completedRun === prior.id; } catch { return false; } });
