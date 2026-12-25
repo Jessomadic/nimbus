@@ -181,6 +181,6 @@ test('the coordinator on the local model learns to hand over one change at a tim
   const named=(...names)=>names.map(name=>({type:'function',function:{name}})),all=named('ask_worker','read_file','apply_patch');
   const coordinator=localBrief({tools:all,fastReader:true,coordinator:true}),worker=localBrief({tools:all,fastReader:true});
   assert.match(coordinator,/one change per assignment/);assert.doesNotMatch(worker,/one change per assignment/);
-  assert.match(worker,/fast reader searches long files/);assert.match(worker,/finish one completely/);assert.ok(coordinator.startsWith(worker),'the shared start stays the same');
+  assert.match(worker,/fast reader searches long files/);assert.match(worker,/finish one completely/);assert.match(worker,/run it first: its messages show/);assert.ok(coordinator.startsWith(worker),'the shared start stays the same');
   assert.equal(localBrief({tools:named('worker_result'),fastReader:true,coordinator:true}),'');assert.doesNotMatch(localBrief({tools:all}),/fast reader/);
 });
