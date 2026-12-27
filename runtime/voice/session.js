@@ -15,7 +15,12 @@ const FAILED = 'Something went wrong. Please try again.';
 const STILL_MS = 12000; // a word after this long a wait
 const LATER_MS = 45000; // then the question goes to the phone
 
-export function createSession({connection, hear, speak, answer, codec, now, later, cancel}) {
+// Step 20: now, later and cancel get quiet defaults (unrefed real timers),
+// so a session can be made without a clock; the voice runtime passes its own.
+export function createSession({connection, hear, speak, answer, codec,
+  now = () => performance.now(),
+  later = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+  cancel = t => clearTimeout(t)}) {
   let state = 'idle';
   let withWord = false; // the listening waits for his name
   let endpoint = null; // the endpoint of the current listening
@@ -28,6 +33,7 @@ export function createSession({connection, hear, speak, answer, codec, now, late
   let laterTimer = null;
   let given = false; // the answer gave something to the player already
   let over = false; // the question ended by itself (later or failure)
+  let premade = null; // step 20 (C): the text being made during the pause
 
   function setState(next) {
     if (state === next) return;
@@ -64,12 +70,14 @@ export function createSession({connection, hear, speak, answer, codec, now, late
     if (player) { player.stop(); player = null; }
     if (notice) { notice.stop(); notice = null; }
     endpoint = null;
+    premade = null; // step 20 (C): an interruption forgets the made text
   }
 
   function startListening(checkWord) {
     withWord = checkWord;
     endpoint = createEndpoint();
     pieces = [];
+    premade = null; // step 20 (C): a new listening forgets it
     setState('listening');
   }
 
@@ -78,19 +86,37 @@ export function createSession({connection, hear, speak, answer, codec, now, late
     if (state !== 'listening' || !endpoint) return;
     const samples = codec.decode(packet);
     pieces.push(samples);
+    // Step 20 (C): a loud piece after the pause means he goes on speaking;
+    // the text made so far is forgotten.
+    if (premade) {
+      for (let i = 0; i < samples.length; i++) {
+        if (samples[i] > 900 || samples[i] < -900) { premade = null; break; }
+      }
+    }
     const result = endpoint.feed(samples);
     if (result === 'nothing') { endpoint = null; setState('idle'); }
     else if (result === 'end') evaluate();
+    else if (result === 'pause' && !premade) {
+      // Step 20 (C): the text is made during the pause; its error is ignored
+      // for now, evaluate meets it if the pause was real.
+      try {
+        premade = hear(heardBuffer(false));
+        premade.catch(() => {});
+      } catch {
+        premade = Promise.reject(new Error('hear failed'));
+      }
+    }
   }
 
-  // All kept pieces as one 16-bit Buffer for hear().
-  function heardBuffer() {
+  // All kept pieces as one 16-bit Buffer for hear(). `clear` says whether the
+  // pieces are given up; the pause keeps them for later speech.
+  function heardBuffer(clear = true) {
     let n = 0;
     for (const p of pieces) n += p.length;
     const all = new Int16Array(n);
     let at = 0;
     for (const p of pieces) { all.set(p, at); at += p.length; }
-    pieces = [];
+    if (clear) pieces = [];
     return Buffer.from(all.buffer, all.byteOffset, all.byteLength);
   }
 
@@ -181,11 +207,15 @@ export function createSession({connection, hear, speak, answer, codec, now, late
   async function evaluate() {
     const mine = turn;
     endpoint = null;
-    const buffer = heardBuffer();
+    // Step 20 (C): the text made during the pause is used instead of a new
+    // call of hear(); an error of it counts like an error of hear().
+    const pending = premade;
+    premade = null;
+    const buffer = pending ? null : heardBuffer();
     setState('thinking');
     let text;
     try {
-      text = repair(await hear(buffer));
+      text = repair(await (pending ?? hear(buffer)));
     } catch {
       if (mine !== turn) return; // interrupted while hearing
       sayNotice(FAILED, mine, () => setState('idle'));

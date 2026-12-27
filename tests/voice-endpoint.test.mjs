@@ -76,6 +76,21 @@ test('quietMs can be shorter', () => {
   assert.ok(x.ms >= voiceEnd + 300 - 60 && x.ms <= voiceEnd + 300 + 120, `end at ${x.ms}`);
 });
 
+test('step 20: a pause is told once, and again after more speech', () => {
+  const QUIET = new Int16Array(960), LOUD = new Int16Array(960).map((_, i) => (i % 2 ? 6000 : -6000));
+  const ep = createEndpoint(), feed = (x, n) => Array.from({length: n}, () => ep.feed(x));
+  feed(QUIET, 5); feed(LOUD, 10);
+  const first = feed(QUIET, 6);
+  assert.equal(first.filter(r => r === 'pause').length, 1);
+  assert.ok(first.indexOf('pause') >= 4 && first.indexOf('pause') <= 5, 'after about 300 ms: ' + first);
+  assert.ok(!feed(LOUD, 5).includes('pause'));
+  const second = feed(QUIET, 14);
+  assert.equal(second.filter(r => r === 'pause').length, 1);
+  assert.ok(second.includes('end'));
+  assert.ok(second.indexOf('end') >= 10 && second.indexOf('end') <= 11, 'the end after 660 ms: ' + second);
+  assert.equal(ep.feed(LOUD), 'end');
+});
+
 test('a real spoken request ends soon after the voice', () => {
   const b = fs.readFileSync(SOUNDS + '2-00.raw');
   const sound = new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));

@@ -131,30 +131,58 @@ function lastBreak(text, start, most) {
   return blank >= start ? blank : start;
 }
 
+// Step 20 (A): the very first piece after the start or a restart may end at a
+// ",", ";" or ":" followed by a blank when at least `early` characters and at
+// least 4 words stand before it. The mark stays at the end of the piece. end()
+// never uses this rule; all later pieces follow the rules as before.
+const EARLY_MARKS = ',;:';
+
+function earlyCut(text, early) {
+  for (let c = 0; c < text.length; c++) {
+    if (!EARLY_MARKS.includes(text[c])) continue;
+    if (c + 1 >= text.length || !/\s/.test(text[c + 1])) continue;
+    const before = text.slice(0, c).trim();
+    if (before.length >= early && (before.match(/\S+/g) || []).length >= 4) return c + 1;
+  }
+  return -1;
+}
+
 // The whole text is given again on every call, so the sentences are computed
 // from scratch and only the ones that are new are spoken.
-export function createSentences({onSentence, most = 180}) {
+export function createSentences({onSentence, most = 180, early = 24}) {
   let given = []; // the sentences that have already been spoken
-  const speak = text => {
-    const list = splitSentences(prepare(text), false, most);
+  let earlyAt = -1; // end of the early first piece in the prepared text
+  const emit = list => {
+    const base = earlyAt >= 0 ? 1 : 0; // the early piece is already in given
     let m = 0;
-    while (m < given.length && m < list.length && given[m] === list[m]) m += 1;
+    while (base + m < given.length && m < list.length && given[base + m] === list[m]) m += 1;
     for (let n = m; n < list.length; n += 1) {
       given.push(list[n]);
       onSentence(list[n]);
     }
   };
+  // The text of the pieces that are not spoken yet: from the early cut when it
+  // was used, otherwise the whole text.
+  const restOf = prepared => (earlyAt >= 0 ? prepared.slice(earlyAt) : prepared);
   return {
-    update(text) { speak(text); },
-    end(text) {
-      const list = splitSentences(prepare(text), true, most);
-      let m = 0;
-      while (m < given.length && m < list.length && given[m] === list[m]) m += 1;
-      for (let n = m; n < list.length; n += 1) {
-        given.push(list[n]);
-        onSentence(list[n]);
+    update(text) {
+      const prepared = prepare(text);
+      if (earlyAt < 0 && given.length === 0) {
+        const cut = earlyCut(prepared, early);
+        if (cut > 0) {
+          const piece = prepared.slice(0, cut).trim();
+          if (piece && hasLetterOrDigit(piece)) {
+            given.push(piece);
+            onSentence(piece);
+            earlyAt = cut;
+          }
+        }
       }
+      emit(splitSentences(restOf(prepared), false, most));
     },
-    restart() { given = []; },
+    end(text) {
+      emit(splitSentences(restOf(prepare(text)), true, most));
+    },
+    restart() { given = []; earlyAt = -1; },
   };
 }

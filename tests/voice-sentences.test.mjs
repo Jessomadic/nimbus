@@ -88,6 +88,22 @@ test('a long piece is cut and spoken at once', () => {
   assert.equal(out.join(' ').replace(/\s+/g, ' '), long.trim());
 });
 
+test('step 20: the first piece may end at a comma, later ones not', () => {
+  const run = (...texts) => { const out = [], s = createSentences({onSentence: x => out.push(x)}); for (const t of texts) t === null ? s.restart() : s.update(t); return {out, s}; };
+  assert.deepEqual(run('Boil it about six minutes, then cool it').out, ['Boil it about six minutes,']);
+  assert.deepEqual(run('Well, yes, it is').out, [], 'too short');
+  assert.deepEqual(run('Incomprehensibilities notwithstanding, he').out, [], 'fewer than four words');
+  const a = run('Boil it about six minutes, then cool it down quickly in water, please');
+  assert.deepEqual(a.out, ['Boil it about six minutes,'], 'only the first piece');
+  a.s.end('Boil it about six minutes, then cool it down quickly in water, please.');
+  assert.deepEqual(a.out, ['Boil it about six minutes,', 'then cool it down quickly in water, please.']);
+  assert.deepEqual(run('It costs 1,250 dollars and 50 cents today').out, [], 'a comma inside a number is no end');
+  assert.deepEqual(run('One two three four five six, seven', null, 'And one two three four five, six').out, ['One two three four five six,', 'And one two three four five,'], 'after restart it is the first piece again');
+  const e = [];
+  createSentences({onSentence: x => e.push(x)}).end('Boil it about six minutes, then cool it.');
+  assert.deepEqual(e, ['Boil it about six minutes, then cool it.'], 'a finished text is not cut');
+});
+
 test('restart forgets and a changed text is not given twice', () => {
   const [s, out] = collect();
   s.update('First answer. Then');

@@ -191,3 +191,74 @@ test('something fails', async () => {
   assert.deepEqual(y.spoken, ['Something went wrong. Please try again.']);
   assert.equal(y.s.state(), 'idle');
 });
+
+test('step 20: the text is made during the pause and used at the end', async () => {
+  const x = setup({texts: ['Lumos, hello there']});
+  x.msg(wake);
+  for (let i = 0; i < 4; i++) x.conn.emit('sound', QUIET);
+  for (let i = 0; i < 10; i++) x.conn.emit('sound', LOUD);
+  for (let i = 0; i < 7; i++) x.conn.emit('sound', QUIET);
+  await settle();
+  assert.equal(x.heard.length, 1, 'hear is called at the pause');
+  assert.ok(x.heard[0] >= 960 * 2 * 18, 'with everything so far');
+  assert.equal(x.s.state(), 'listening');
+  for (let i = 0; i < 8; i++) x.conn.emit('sound', QUIET);
+  await settle();
+  assert.deepEqual(x.asked.map(a => a.t), ['hello there']);
+  assert.equal(x.heard.length, 1, 'not heard twice');
+  x.s.stop();
+});
+
+test('step 20: he goes on after a pause', async () => {
+  const x = setup({texts: ['Lumos, turn on', 'Lumos, turn on the light']});
+  x.msg(wake);
+  for (let i = 0; i < 4; i++) x.conn.emit('sound', QUIET);
+  for (let i = 0; i < 8; i++) x.conn.emit('sound', LOUD);
+  for (let i = 0; i < 7; i++) x.conn.emit('sound', QUIET);
+  await settle();
+  assert.equal(x.heard.length, 1);
+  for (let i = 0; i < 8; i++) x.conn.emit('sound', LOUD);
+  for (let i = 0; i < 14; i++) x.conn.emit('sound', QUIET);
+  await settle();
+  assert.deepEqual(x.asked.map(a => a.t), ['turn on the light'], 'the first, unfinished text must not be used');
+  assert.equal(x.heard.length, 2);
+  assert.ok(x.heard[1] > x.heard[0] + 960 * 2 * 10, 'the second hear has everything');
+  x.s.stop();
+});
+
+test('step 20: errors and interruptions', async () => {
+  const x = setup({texts: [new Error('no service')]});
+  x.msg(wake);
+  for (let i = 0; i < 4; i++) x.conn.emit('sound', QUIET);
+  for (let i = 0; i < 8; i++) x.conn.emit('sound', LOUD);
+  for (let i = 0; i < 7; i++) x.conn.emit('sound', QUIET);
+  await settle();
+  assert.deepEqual(x.spoken, [], 'the error of the pause is ignored for now');
+  for (let i = 0; i < 8; i++) x.conn.emit('sound', QUIET);
+  await x.c.go(3000);
+  assert.deepEqual(x.spoken, ['Something went wrong. Please try again.'], 'the error counts at the end');
+  x.s.stop();
+
+  const y = setup({texts: ['Lumos, old one', 'Lumos, new one']});
+  y.msg(wake);
+  for (let i = 0; i < 4; i++) y.conn.emit('sound', QUIET);
+  for (let i = 0; i < 8; i++) y.conn.emit('sound', LOUD);
+  for (let i = 0; i < 7; i++) y.conn.emit('sound', QUIET);
+  await settle();
+  y.msg(wake); // a new listening forgets the made text
+  for (let i = 0; i < 4; i++) y.conn.emit('sound', QUIET);
+  for (let i = 0; i < 8; i++) y.conn.emit('sound', LOUD);
+  for (let i = 0; i < 14; i++) y.conn.emit('sound', QUIET);
+  await settle();
+  assert.deepEqual(y.asked.map(a => a.t), ['new one']);
+  y.s.stop();
+
+  const z = setup({texts: ['Lumos, at once']});
+  z.msg(wake);
+  for (let i = 0; i < 3; i++) z.conn.emit('sound', QUIET);
+  for (let i = 0; i < 8; i++) z.conn.emit('sound', LOUD);
+  z.msg({type: 'listen', state: 'stop'});
+  await settle();
+  assert.deepEqual(z.asked.map(a => a.t), ['at once'], 'without a pause it is heard as before');
+  z.s.stop();
+});
