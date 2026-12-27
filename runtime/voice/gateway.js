@@ -2,11 +2,14 @@
 // Only the home network may talk to it; screens arrive over /xiaozhi/ota/
 // and connect with a WebSocket on /voice using a key from runtime/voice/screens.js.
 import https from 'node:https';
+import fs from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {EventEmitter} from 'node:events';
+import {pipeline} from 'node:stream/promises';
 import {WebSocketServer} from 'ws';
 
 const MAX_BODY = 16 * 1024; // the OTA report is at most 16 KB
+const MAX_FILES = 4; // at most this many files are sent at the same time (step 33)
 const MAX_MESSAGE = 64 * 1024; // a WebSocket message is at most 64 KB
 const HELLO_AUDIO = {format: 'opus', sample_rate: 24000, channels: 1, frame_duration: 60};
 
@@ -31,10 +34,11 @@ export function isHome(address) {
   return low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
 }
 
-export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000} = {}) {
+export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null} = {}) {
   const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
   const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
   const sockets = new Set();
+  let sending = 0; // files being sent at the moment (step 33)
   let server = null, wss = null, pingTimer = null, stopping = false;
 
   const json = (res, status, value) => {
@@ -74,17 +78,63 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       return json(res, 400, {error: 'refused'});
     }
     if (result.state === 'full') return json(res, 503, {error: 'the screens are full'});
-    const base = {server_time: serverTime(), firmware: firmwareOf(result.screen, version)};
+    // Step 33: the software of the screen comes from the files when firmware()
+    // gives nothing; a known screen also hears of the animations.
+    let firmwareValue = firmwareOf(result.screen, version);
+    let lumos;
+    if (files) {
+      const program = await files.program().catch(() => null);
+      if (program && !firmware(result.screen)) firmwareValue = {version: program.version, url: 'https://' + req.headers.host + '/lumos.bin'};
+      if (result.state === 'known') {
+        const pack = await files.pack().catch(() => null);
+        if (pack) lumos = {url: 'https://' + req.headers.host + '/lumos.pack', size: pack.size, sha256: pack.sha256};
+      }
+    }
+    const base = {server_time: serverTime(), firmware: firmwareValue, ...(lumos ? {lumos} : {})};
     if (result.state === 'waiting') {
       return json(res, 200, {...base, activation: {code: result.code, message: 'Confirm in Nimbus: ' + result.code, timeout_ms: 30000}});
     }
     return json(res, 200, {...base, websocket: {url: 'wss://' + req.headers.host + '/voice', token: result.key, version: 1}});
   }
 
+  // Step 33: GET /lumos.pack (a key of a screen) and GET /lumos.bin (no key).
+  // The path is matched as it comes, without the trailing slash being cut off.
+  async function sendFile(req, res, name) {
+    const address = bare(req.socket.remoteAddress);
+    if (name === 'pack') {
+      const header = req.headers.authorization || '';
+      const key = header.startsWith('Bearer ') ? header.slice(7) : '';
+      const screen = key ? screens.open(key) : null;
+      if (!screen) {
+        guard.failed(address);
+        return json(res, 401, {error: 'unauthorized'});
+      }
+      guard.passed(address);
+    }
+    if (!files) return json(res, 404, {error: 'not found'});
+    const info = await (name === 'pack' ? files.pack() : files.program()).catch(() => null);
+    if (!info) return json(res, 404, {error: 'not found'});
+    if (sending >= MAX_FILES) return json(res, 503, {error: 'busy'});
+    sending++;
+    try {
+      res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': info.size});
+      // A screen that goes away or a file that cannot be read ends only this
+      // connection; the stream closes the file itself.
+      await pipeline(fs.createReadStream(info.file), res);
+    } catch { /* only this connection ends */ }
+    finally { sending--; }
+  }
+
   function httpHandler(req, res) {
     if (!isHome(bare(req.socket.remoteAddress))) return json(res, 403, {error: 'forbidden'});
     if (!guard.allowed(bare(req.socket.remoteAddress))) return json(res, 429, {error: 'too many attempts'});
-    const path = (req.url || '/').split('?')[0].replace(/\/+$/, '') || '/';
+    const raw = (req.url || '/').split('?')[0];
+    const path = raw.replace(/\/+$/, '') || '/';
+    if (req.method === 'GET' && (raw === '/lumos.pack' || raw === '/lumos.bin')) {
+      // An error of the file route must not end Nimbus either.
+      return sendFile(req, res, raw === '/lumos.pack' ? 'pack' : 'program')
+        .catch(() => { if (alive(res)) json(res, 500, {error: 'server error'}); });
+    }
     if ((req.method === 'GET' || req.method === 'POST') && path === '/xiaozhi/ota') {
       // A report that breaks off or any other error of ota must not end Nimbus.
       return ota(req, res).catch(() => { if (alive(res)) json(res, 400, {error: 'bad request'}); });
