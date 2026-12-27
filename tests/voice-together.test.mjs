@@ -1,0 +1,184 @@
+// Step 17: the voice put together, tested as a whole. The real TLS gateway, the
+// real Opus codec and the real session run; models, speech service and Lumos belong to the test.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {createVoice} from '../runtime/voice/index.js';
+import {VOICE_DEFAULTS, validateVoice} from '../runtime/voice-config.js';
+import {defaults, validateConfig} from '../runtime/config.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const STEPS = 'F:/Nimbus/data/projects/lumos-display/steps/';
+const req = createRequire(ROOT + '/package.json');
+const WebSocket = req('ws');
+const opus = await import(pathToFileURL(ROOT + '/node_modules/libopus-wasm/dist/index.js'));
+const ca = fs.readFileSync(STEPS + 'test-cert.pem');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+// A voice with everything the test decides: what is heard, what is said, what is asked.
+const make = async (o = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumos-together-'));
+  fs.mkdirSync(dir + '/voice/tls', {recursive: true});
+  if (!o.noCert) {
+    fs.copyFileSync(STEPS + 'test-cert.pem', dir + '/voice/tls/cert.pem');
+    fs.copyFileSync(STEPS + 'test-key.pem', dir + '/voice/tls/key.pem');
+  }
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE bots(id INTEGER PRIMARY KEY, model_waterfall TEXT); INSERT INTO bots VALUES(7, '" + (o.waterfall || '["sol","local"]') + "')");
+  const port = await new Promise(r => { const s = https.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const log = [], heard = [], sent = [], asked = [], said = [], texts = [...(o.texts || [])];
+  const conf = {voice: {...VOICE_DEFAULTS, enabled: true, port, ...o.voice}, lumos: {botId: 7, ownerName: 'Jesse'}};
+  const warm = {n: 0, stopped: 0, async prepare() { this.n++; }, stop() { this.stopped++; }};
+  const tone = Buffer.alloc(24 * 2 * 300);
+  for (let i = 0; i < tone.length / 2; i++) tone.writeInt16LE(Math.round(9000 * Math.sin(i * .12)), i * 2);
+  const turn = name => async a => { asked.push([name, a]); return o.turn ? o.turn(name, a) : 'It is Canberra.'; };
+  const v = createVoice({
+    db, getConfig: () => conf, dataDir: dir,
+    lumos: () => ({heard: async x => { heard.push(x); return {runId: 40 + heard.length}; }, recordSent: (id, text) => sent.push([id, text])}),
+    turns: {sol: turn('sol'), 'claude-sonnet': turn('claude-sonnet'), local: turn('local')},
+    speech: {hear: async b => { log.push(b.length); return texts.shift() ?? ''; }, speak: async x => { said.push(x); return tone; }, ready: async () => true},
+    warm,
+    log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
+  });
+  await v.start();
+  return {v, conf, port, log, heard, sent, asked, said, warm, db, dir};
+};
+
+const device = {'device-id': 'aa:bb:cc:dd:ee:09', 'client-id': 'client-secret-number-nine'};
+const ota = port => new Promise((ok, no) => {
+  const r = https.request({host: '127.0.0.1', port, path: '/xiaozhi/ota/', method: 'POST', headers: device, ca, agent: false}, res => {
+    let s = '';
+    res.on('data', d => s += d).on('end', () => ok(JSON.parse(s)));
+  });
+  r.on('error', no);
+  r.end();
+});
+
+// The screen comes in over the OTA report and connects with the WebSocket.
+const enter = async x => {
+  const w = await ota(x.port);
+  if (w.activation) x.v.screens.approve(w.activation.code, 'Desk');
+  const {websocket} = await ota(x.port);
+  const ws = new WebSocket(websocket.url.replace(/\/\/[^/]+/, '//127.0.0.1:' + x.port), {ca, headers: {authorization: 'Bearer ' + websocket.token}});
+  ws.json = [];
+  ws.on('message', (d, bin) => { if (!bin) ws.json.push(JSON.parse(d)); });
+  await new Promise((ok, no) => { ws.on('open', ok); ws.on('error', no); });
+  ws.send(JSON.stringify({type: 'hello', transport: 'websocket', audio_params: {format: 'opus', sample_rate: 16000, channels: 1, frame_duration: 60}}));
+  const until = async (f, what, ms = 8000) => {
+    const stop = Date.now() + ms;
+    while (!f()) { assert.ok(Date.now() < stop, 'waited in vain for ' + what); await wait(15); }
+  };
+  await until(() => ws.json.length, 'hello');
+  return {ws, until, states: () => ws.json.filter(m => m.type === 'llm').map(m => m.emotion)};
+};
+
+// A recorded sound, encoded as the screen sends it, after the wake word.
+const speakTo = async (ws, file = '2-00.raw') => {
+  const raw = fs.readFileSync(STEPS + 'sounds/' + file);
+  const all = new Int16Array(raw.length / 2 + 16000);
+  all.set(new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length)));
+  const e = await opus.createEncoder({sampleRate: 16000, channels: 1, frameSize: 960});
+  ws.send(JSON.stringify({type: 'listen', state: 'detect', text: 'Lumos'}));
+  for (let i = 0; i + 960 <= all.length; i += 960) ws.send(Buffer.from(e.encode(all.slice(i, i + 960))));
+  e.free();
+};
+
+test('settings: the defaults and every wrong field', () => {
+  assert.deepEqual(VOICE_DEFAULTS, {enabled: false, port: 8798, speechUrl: 'http://127.0.0.1:17494', speechKeyFile: 'credentials/speech-jesse-server.token', connectScript: 'host-tools/speech/Connect-Speech.ps1', quickOrder: [], rights: 'all'});
+  assert.deepEqual(defaults.voice, VOICE_DEFAULTS);
+  validateVoice(VOICE_DEFAULTS);
+  validateVoice({...VOICE_DEFAULTS, speechUrl: 'http://localhost:17494', quickOrder: ['sol', 'local'], rights: 'answers'});
+  for (const [bad, why] of [
+    [{enabled: 1}, /voice\.enabled/], [{port: 80}, /voice\.port/], [{port: 70000}, /voice\.port/],
+    [{speechUrl: 'http://example.com'}, /voice\.speechUrl/], [{speechUrl: 'https://127.0.0.1:1'}, /voice\.speechUrl/], [{speechUrl: 'x'}, /voice\.speechUrl/],
+    [{speechKeyFile: '../x'}, /voice\.speechKeyFile/], [{speechKeyFile: ''}, /voice\.speechKeyFile/],
+    [{connectScript: 'C:/x.ps1'}, /voice\.connectScript/], [{connectScript: 'a\\..\\b.ps1'}, /voice\.connectScript/],
+    [{quickOrder: ['gemini']}, /voice\.quickOrder/], [{quickOrder: ['sol', 'terra', 'luna', 'astra', 'claude-haiku', 'local']}, /voice\.quickOrder/],
+    [{rights: 'some'}, /voice\.rights/],
+  ]) assert.throws(() => validateVoice({...VOICE_DEFAULTS, ...bad}), why);
+  assert.throws(() => validateConfig({...structuredClone(defaults), voice: {...VOICE_DEFAULTS, port: 1}}), /voice\.port/);
+});
+
+test('switched off: status, screens, events and a stop that changes nothing', async () => {
+  const x = await make({voice: {enabled: false}});
+  assert.deepEqual([x.v.status().enabled, x.v.status().listening, x.v.status().lastError, x.v.status().connected], [false, false, null, []]);
+  assert.deepEqual(x.v.screens.list(), []);
+  assert.equal(x.v.voiceReply({runId: 1, say: 'x'}), false);
+  x.v.event('answer_live', {runId: 1, text: 'x'});
+  x.v.event('task_event', null);
+  x.v.event('task_event', {run_id: 1, type: 'task.error'});
+  x.v.event('nonsense', {});
+  await x.v.stop();
+  assert.equal(x.warm.stopped, 1); // stop also stops the warm client, also when nothing ran
+});
+
+test('no certificate: the failure stays in lastError and nothing listens', async () => {
+  const x = await make({noCert: true});
+  assert.equal(x.v.status().listening, false);
+  assert.match(x.v.status().lastError, /cert|ENOENT/i);
+  await x.v.stop();
+});
+
+test('a spoken question through the real connection, quick', async t => {
+  const x = await make({texts: ["Lumos, what's the capital of Australia?"], turn: async (n, a) => { a.live.push('It is Canberra. '); return 'It is Canberra.'; }});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  assert.equal(x.v.status().listening, true, x.v.status().lastError);
+  assert.equal(x.v.status().port, x.port);
+  assert.ok(x.warm.n >= 1, 'the warm client was prepared');
+  const s = await enter(x);
+  await wait(50);
+  assert.deepEqual(x.v.status().connected, [x.v.screens.list()[0].id]);
+  await speakTo(s.ws);
+  await s.until(() => s.ws.json.some(m => m.type === 'tts' && m.state === 'stop'), 'the end of the voice');
+  assert.deepEqual(x.said, ['It is Canberra.']);
+  assert.ok(x.log[0] > 40000, 'the whole sound is heard');
+  assert.equal(s.ws.json.find(m => m.type === 'stt').text, "what's the capital of Australia?");
+  assert.equal(x.asked[0][0], 'sol', 'the order comes from the waterfall');
+  assert.ok(x.asked[0][1].instructions.includes('the assistant of Jesse'));
+  assert.equal(x.sent.length, 1, 'the note went to Lumos');
+  assert.match(x.sent[0][0], /^voice-[0-9a-f-]{36}$/);
+  assert.equal(x.sent[0][1], 'A quick answer by voice. Jesse asked: "what\'s the capital of Australia?" You said: "It is Canberra."');
+  s.ws.close();
+  await wait(100);
+  assert.deepEqual(x.v.status().connected, []);
+});
+
+test('the full Lumos: live text, the reply and a failure that is said', async t => {
+  const x = await make({texts: ['Lumos, pay number one.', 'Lumos, pay all.']});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  assert.equal(x.v.voiceReply({runId: 41, say: 'x'}), false, 'nothing runs yet');
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => x.heard.length, 'the full Lumos');
+  assert.equal(x.heard[0].text, 'pay number one.');
+  assert.match(x.heard[0].id, /^[0-9a-f-]{36}$/);
+  assert.equal(x.asked.length, 0, 'a request never goes to a quick model');
+  await wait(30);
+  x.v.event('answer_live', {runId: 41, text: 'I paid Amazon. '});
+  await s.until(() => x.said.includes('I paid Amazon.'), 'the live text');
+  assert.equal(x.v.voiceReply({runId: 41, say: 'I paid Amazon. Done.'}), true);
+  await s.until(() => x.said.includes('Done.'), 'the rest');
+  assert.deepEqual(x.said, ["Sure, I'm on it.", 'I paid Amazon.', 'Done.']);
+  await s.until(() => s.states().at(-1) === 'listening', 'follow-up');
+  // The second request ends badly: the failure is spoken.
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => x.heard.length === 2, 'the second request');
+  await wait(30);
+  x.v.event('task_event', {run_id: 42, type: 'task.error'});
+  await s.until(() => x.said.includes('Something went wrong. Please try again.'), 'the failure is said');
+});
+
+test('rights answers: a request is not passed on', async t => {
+  const x = await make({texts: ['Lumos, pay all.'], voice: {rights: 'answers', quickOrder: ['local']}});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => x.said.length, 'an answer');
+  assert.deepEqual([x.said, x.heard], [['I can only answer questions by voice right now.'], []]);
+});

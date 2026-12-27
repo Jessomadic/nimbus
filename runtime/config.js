@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {validateMcpScopes,policyHash,policyView} from './mcp-scope.js';
 import path from 'node:path';
 import {validateNodes} from './node-config.js';
+import {VOICE_DEFAULTS, validateVoice} from './voice-config.js';
 import { fileURLToPath } from 'node:url';
 // Stands alone on purpose: this file is also used without the rest of the program.
 const LUMOS_FOLDER = path.resolve(process.env.NIMBUS_DATA || './data', 'hermes');
@@ -69,6 +70,7 @@ export const defaults = {
   // Claude subscription through Claude Code, used beside Codex (never instead of it).
   // Lumos (iMessage) on Nimbus. Off until the cutover switch enables it.
   lumos: LUMOS_DEFAULTS,
+  voice: VOICE_DEFAULTS,
   claude: { enabled: true, bin: 'auto', maxConcurrent: 2, disabledTiers: [],
     models: { 'claude-haiku': 'auto', 'claude-sonnet': 'auto', 'claude-opus': 'auto', 'claude-fable': 'auto' } },
   // Local inference is Unsloth Studio's OpenAI-compatible API. `managed` lets Nimbus start the
@@ -125,6 +127,7 @@ export function validateConfig(c) {
   validateNodes(c);
   validateMcpScopes(c);
   validateLumosConfig(c.lumos);
+  validateVoice(c.voice);
   if (!['bounded','progress'].includes(c.workers.executionMode)) throw new Error('Invalid execution mode');
   if (!['rules', 'all'].includes(c.workers?.permissionMode)) throw new Error('Invalid worker permission mode');
   for (const [label, value, min, max] of [
