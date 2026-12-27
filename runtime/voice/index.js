@@ -128,6 +128,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   const closeConnections = id => {
     for (const e of [...sessions]) {
       if (e.conn.screen?.id !== id) continue;
+      sessions.delete(e); // step 18c: out of the list at once
+      e.closed = true; // step 18c: one waiting for Opus never gets a session
       try { e.session?.stop(); } catch { /* the session is gone */ }
       try { e.conn.close(); } catch { /* the connection is gone */ }
     }

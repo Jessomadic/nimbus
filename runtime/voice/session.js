@@ -37,9 +37,10 @@ export function createSession({connection, hear, speak, answer, codec,
   let over = false; // the question ended by itself (later or failure)
   let premade = null; // step 20 (C): the text being made during the pause
   let silenceTimer = null; // step 13c: 8 s without a single packet end the listening
+  let stopped = false; // step 18c: after stop() nothing happens any more
 
   function setState(next) {
-    if (state === next) return;
+    if (stopped || state === next) return; // step 18c: a stopped session sends nothing
     state = next;
     connection.send({type: 'llm', emotion: next});
     if (next === 'listening') { try { onListen(); } catch {} } // step 16b: an error is ignored
@@ -106,6 +107,7 @@ export function createSession({connection, hear, speak, answer, codec,
 
   // A sound packet: kept and fed while listening, thrown away in other states.
   function onSound(packet) {
+    if (stopped) return; // step 18c: a stopped session hears nothing
     if (state !== 'listening' || !endpoint) return;
     armSilence(); // step 13c: every packet sets the time anew
     const samples = codec.decode(packet);
@@ -302,6 +304,7 @@ export function createSession({connection, hear, speak, answer, codec,
   }
 
   connection.on('message', m => {
+    if (stopped) return; // step 18c: after stop() every message is ignored
     if (!m || m.type !== 'listen' && m.type !== 'abort') return;
     if (m.type === 'abort') {
       interrupt('interrupted');
@@ -321,12 +324,20 @@ export function createSession({connection, hear, speak, answer, codec,
   });
   connection.on('sound', onSound);
   connection.on('close', () => {
+    if (stopped) return; // step 18c: stop() already ended everything
     interrupt('gone');
     setState('idle');
   });
 
   return {
     state: () => state,
-    stop() { interrupt('interrupted'); setState('idle'); },
+    // Step 18c: stop() is final. After it the state stays idle, nothing is sent
+    // and no timer is set, whatever the connection still sends.
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      interrupt('interrupted');
+      if (state !== 'idle') state = 'idle'; // no send: the device is already gone
+    },
   };
 }

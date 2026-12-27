@@ -34,22 +34,26 @@ const make = async (o = {}) => {
   }
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE TABLE bots(id INTEGER PRIMARY KEY, model_waterfall TEXT); INSERT INTO bots VALUES(7, '" + (o.waterfall || '["sol","local"]') + "')");
-  const port = await new Promise(r => {
-    let tries = 0;
-    const scan = () => {
-      const s = https.createServer().listen(0, '127.0.0.1', () => {
-        const p = s.address().port;
-        s.close(() => {
-          // Step 17b: the port must also work for UDP (the finder uses it); Windows
-          // excludes some ports, so check and try another when the bind fails.
-          const u = dgram.createSocket('udp4');
-          u.once('error', () => { try { u.close(); } catch { /* not open */ } if (++tries < 20) scan(); else r(p); });
-          u.bind(p, '0.0.0.0', () => u.close(() => r(p)));
+  // Step 18c: Windows sometimes reserves ports (bind EACCES) and hands them out in
+  // blocks of 100 or more. Choose a random port between 20000 and 48000 on which
+  // TCP and UDP (0.0.0.0) can both be opened, at most 200 tries, then throw.
+  const port = await (async () => {
+    for (let i = 0; i < 200; i++) {
+      const p = 20000 + Math.floor(Math.random() * 28001);
+      const ok = await new Promise(r => {
+        const s = https.createServer().listen(p, '127.0.0.1', () => {
+          s.close(() => {
+            const u = dgram.createSocket('udp4');
+            u.once('error', () => { try { u.close(); } catch { /* not open */ } r(false); });
+            u.bind(p, '0.0.0.0', () => u.close(() => r(true)));
+          });
         });
+        s.on('error', () => r(false));
       });
-    };
-    scan();
-  });
+      if (ok) return p;
+    }
+    throw new Error('no free port between 20000 and 48000 after 200 tries');
+  })();
   const log = [], heard = [], sent = [], asked = [], said = [], texts = [...(o.texts || [])];
   const conf = {voice: {...VOICE_DEFAULTS, enabled: true, port, ...o.voice}, lumos: {botId: 7, ownerName: 'Jesse'}};
   const warm = {n: 0, stopped: 0, async prepare() { this.n++; if (o.slow) await new Promise(() => {}); if (o.warmFails) throw new Error('no program'); }, stop() { this.stopped++; }};
@@ -365,4 +369,53 @@ test('removed in the middle of an answer; paired anew ends the old connection', 
   assert.equal(now.name, 'New');
   await wait(250);
   assert.equal(out, 1, 'the old connection of a newly paired device is closed');
+});
+
+// Step 18c: stop() is final — after it no message, sound or timer does anything.
+test('a stopped session stays out for good', async () => {
+  const {createSession} = await import('../runtime/voice/session.js');
+  const {EventEmitter} = await import('node:events');
+  const conn = new EventEmitter(), sent = [], timers = new Set();
+  let answers = 0;
+  conn.screen = {settings: {}};
+  conn.send = m => sent.push(m);
+  conn.sound = () => {};
+  const s = createSession({connection: conn, hear: async () => 'Lumos, pay all', speak: async () => Buffer.alloc(100),
+    answer: async () => { answers++; return 'x'; }, codec: {decode: () => new Int16Array(960).fill(5000)},
+    now: () => 0, later: () => { const k = {}; timers.add(k); return k; }, cancel: k => timers.delete(k)});
+  conn.emit('message', {type: 'listen', state: 'detect'});
+  s.stop();
+  const k = sent.length;
+  for (const m of [{type: 'listen', state: 'detect'}, {type: 'listen', state: 'start'}, {type: 'listen', state: 'stop'}, {type: 'abort'}]) {
+    conn.emit('message', m);
+    conn.emit('sound', Buffer.from([1]));
+  }
+  conn.emit('close');
+  await wait(20);
+  assert.equal(s.state(), 'idle');
+  assert.equal(sent.length, k, 'a stopped session sends nothing');
+  assert.equal(answers, 0, 'a stopped session answers nothing');
+  assert.equal(timers.size, 0, 'no timer is set after stop');
+});
+
+// Step 18c: a removed screen that ignores the goodbye is cut by force after 1 s.
+test('a removed screen that ignores the goodbye is terminated', async t => {
+  const x = await make({texts: ['Lumos, pay all.', 'Lumos, pay all.'], turn: async () => 'It is Canberra.'});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await s.until(() => s.ws.json.some(m => m.type === 'lumos'), 'the settings');
+  const id = x.v.screens.list()[0].id;
+  await wait(300);
+  const at = Date.now();
+  let gone = 0;
+  s.ws.on('close', () => { gone ||= Date.now() - at; });
+  s.ws.close = () => {}; // the device ignores the request to leave
+  assert.equal(x.v.removeScreen(id), true);
+  assert.deepEqual(x.v.status().connected, []);
+  await wait(60);
+  try { await speakTo(s.ws, '2-08.raw'); } catch { /* the socket may already be gone */ }
+  await wait(700);
+  assert.deepEqual([x.heard, x.said], [[], []], 'the removed screen still gives orders');
+  for (let i = 0; i < 30 && !gone; i++) await wait(100);
+  assert.ok(gone > 0 && gone < 3000, 'the connection stays open: ' + gone);
 });

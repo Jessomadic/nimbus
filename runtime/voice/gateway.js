@@ -158,29 +158,43 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     let sessionId = null, ended = false, greeted = false;
     conn.send = object => { if (!ended && ws.readyState === ws.OPEN) ws.send(JSON.stringify({...object, session_id: sessionId})); };
     conn.sound = packet => { if (!ended && ws.readyState === ws.OPEN) ws.send(packet); };
-    conn.close = () => { if (ws.readyState === ws.OPEN) ws.close(); };
-    const entry = {conn, screen, alive: true, helloTimer: null};
+    let killTimer = null;
+    // Step 18c: a manipulated device ignores the goodbye; when the connection is
+    // still there after 1 s it is cut by force. The timer is cancelled when the
+    // connection closes by itself.
+    const bye = code => {
+      if (ws.readyState !== ws.OPEN) return;
+      ws.close(code);
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        if (!ended) { try { ws.terminate(); } catch { /* already gone */ } }
+      }, 1000);
+      killTimer.unref?.();
+    };
+    conn.close = () => bye();
+    const entry = {conn, screen, alive: true, helloTimer: null, bye};
     clients.set(ws, entry);
-    entry.helloTimer = setTimeout(() => ws.close(4002), helloMs); // no hello in time
+    entry.helloTimer = setTimeout(() => bye(4002), helloMs); // no hello in time
 
     ws.on('pong', () => { entry.alive = true; });
     ws.on('message', (data, isBinary) => {
       if (!greeted) {
         // Only a proper hello may start; anything else closes with 4001.
-        if (isBinary) return ws.close(4001);
+        if (isBinary) return bye(4001);
         let msg;
-        try { msg = JSON.parse(data.toString()); } catch { return ws.close(4001); }
+        try { msg = JSON.parse(data.toString()); } catch { return bye(4001); }
         if (!msg || typeof msg !== 'object' || msg.type !== 'hello' || msg.transport !== 'websocket' ||
             !msg.audio_params || msg.audio_params.format !== 'opus' ||
-            msg.audio_params.sample_rate !== 16000 || msg.audio_params.channels !== 1) return ws.close(4001);
+            msg.audio_params.sample_rate !== 16000 || msg.audio_params.channels !== 1) return bye(4001);
         greeted = true;
         clearTimeout(entry.helloTimer);
         sessionId = conn.sessionId = randomBytes(8).toString('hex');
         ws.send(JSON.stringify({type: 'hello', transport: 'websocket', session_id: sessionId, audio_params: HELLO_AUDIO}));
         const prev = active.get(screen.id); // one connection per screen
-        if (prev && prev.ws !== ws) prev.ws.close(4000);
+        // Step 18c: the old connection gets the same forced end as any other.
+        if (prev && prev.ws !== ws) { const pe = clients.get(prev.ws); if (pe?.bye) pe.bye(4000); else prev.ws.close(4000); }
         active.set(screen.id, {ws, conn});
-        try { onConnect?.(conn); } catch { return ws.close(1011); } // an error in Nimbus stays with this connection
+        try { onConnect?.(conn); } catch { return bye(1011); } // an error in Nimbus stays with this connection
         return;
       }
       if (isBinary) return emit(conn, 'sound', Buffer.isBuffer(data) ? data : Buffer.from(data));
@@ -191,6 +205,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     });
     ws.on('close', () => {
       ended = true;
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; } // step 18c: closed by itself
       clearTimeout(entry.helloTimer);
       clients.delete(ws);
       const current = active.get(screen.id);
