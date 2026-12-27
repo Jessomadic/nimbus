@@ -61,8 +61,8 @@ export function createScreens({db, now = () => Math.floor(Date.now() / 1000), ra
     id INTEGER PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, client_hash TEXT NOT NULL,
     name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER, firmware TEXT,
     settings TEXT NOT NULL DEFAULT '{}')`);
-  const waiting = new Map(); // code -> {deviceId, clientId, since}; memory only
-  const keys = new Map(); // key -> deviceId; memory only
+  const waiting = new Map(); // code -> {deviceId, clientHash, since}; memory only
+  const keys = new Map(); // SHA-256 of the key -> deviceId; memory only, never the key itself
 
   const rowFor = deviceId => db.prepare('SELECT * FROM voice_screens WHERE device_id = ?').get(deviceId);
 
@@ -94,15 +94,18 @@ export function createScreens({db, now = () => Math.floor(Date.now() / 1000), ra
       else db.prepare('UPDATE voice_screens SET last_seen = ? WHERE id = ?').run(now(), row.id);
       forgetKeys(deviceId);
       const key = random(32).toString('hex');
-      keys.set(key, deviceId);
+      keys.set(sha(key), deviceId); // only the hash is kept, also in memory (rule 09b)
       return {state: 'known', screen: screenOf(rowFor(deviceId)), key};
     }
     prune();
-    for (const [code, w] of waiting) if (w.deviceId === deviceId) return {state: 'waiting', code};
+    // A code belongs to deviceId and clientId together (rule 09b): the same
+    // deviceId with another clientId gets a code of its own.
+    for (const [code, w] of waiting) if (w.deviceId === deviceId && sameHash(w.clientHash, clientId)) return {state: 'waiting', code};
     if (waiting.size >= MAX_WAITING) return {state: 'full'};
+    const clientHash = sha(clientId); // only the hash is kept, also in memory
     let code;
     do code = String(codes()).padStart(6, '0'); while (waiting.has(code)); // never the same twice
-    waiting.set(code, {deviceId, clientId, since: now()});
+    waiting.set(code, {deviceId, clientHash, since: now()});
     return {state: 'waiting', code};
   }
 
@@ -117,15 +120,18 @@ export function createScreens({db, now = () => Math.floor(Date.now() / 1000), ra
     if (!w) throw fail('unknown_code', 'unknown or expired code');
     const finalName = name == null || String(name).trim() === '' ? 'Lumos' : checkName(name);
     waiting.delete(code);
+    // Rule 09b: when one code is confirmed, the other codes of this deviceId
+    // are forgotten, so a stranger cannot ride along on the same deviceId.
+    for (const [other, w2] of waiting) if (w2.deviceId === w.deviceId) waiting.delete(other);
     const existing = rowFor(w.deviceId);
     if (existing) {
       // A screen already in the table is replaced, its settings stay.
       db.prepare('UPDATE voice_screens SET client_hash = ?, name = ?, created_at = ?, last_seen = NULL, firmware = NULL WHERE id = ?')
-        .run(sha(w.clientId), finalName, now(), existing.id);
+        .run(w.clientHash, finalName, now(), existing.id);
       forgetKeys(w.deviceId);
     } else {
       db.prepare('INSERT INTO voice_screens (device_id, client_hash, name, created_at, settings) VALUES (?, ?, ?, ?, ?)')
-        .run(w.deviceId, sha(w.clientId), finalName, now(), JSON.stringify(DEFAULT_SETTINGS));
+        .run(w.deviceId, w.clientHash, finalName, now(), JSON.stringify(DEFAULT_SETTINGS));
     }
     return screenOf(rowFor(w.deviceId));
   }
@@ -134,11 +140,17 @@ export function createScreens({db, now = () => Math.floor(Date.now() / 1000), ra
     return waiting.delete(code);
   }
 
+  // Rule 09b: a key that is not a text of 64 characters is refused before
+  // anything else; the hash of what is given is compared with timingSafeEqual.
   function open(key) {
-    const deviceId = typeof key === 'string' ? keys.get(key) : undefined;
-    if (!deviceId) return null;
-    const row = rowFor(deviceId);
-    return row ? screenOf(row) : null;
+    if (typeof key !== 'string' || key.length !== 64) return null;
+    const given = Buffer.from(sha(key), 'hex');
+    for (const [hash, deviceId] of keys) {
+      if (!timingSafeEqual(given, Buffer.from(hash, 'hex'))) continue;
+      const row = rowFor(deviceId);
+      return row ? screenOf(row) : null;
+    }
+    return null;
   }
 
   const list = () => db.prepare('SELECT * FROM voice_screens ORDER BY id').all().map(screenOf);

@@ -1,6 +1,7 @@
 // Tests for runtime/voice/screens.js (Lumos Display, step 09).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {createScreens, createGuard} from '../runtime/voice/screens.js';
 
@@ -118,6 +119,51 @@ test('settings and removal', () => {
   assert.equal(s.remove(id), false);
   assert.equal(s.get(id), null);
   assert.equal(s.contact(A).state, 'waiting', 'the screen is a stranger again');
+});
+
+test('step 09b: a stranger with the deviceId of the real screen gets a code of its own', () => {
+  const real = {deviceId: 'aa:bb:cc:dd:ee:01', clientId: 'the-real-screen-secret'};
+  const stranger = {deviceId: 'aa:bb:cc:dd:ee:01', clientId: 'a-stranger-with-the-same-id'};
+  for (const [first, second] of [[stranger, real], [real, stranger]]) {
+    const s = make().s;
+    const a = s.contact(first).code;
+    const b = s.contact(second).code;
+    assert.notEqual(a, b, 'two different screens must never show the same code');
+    assert.equal(s.contact(first).code, a, 'the same screen still gets its own code back');
+    assert.equal(s.contact(second).code, b);
+    const shown = first === real ? a : b, other = first === real ? b : a;
+    s.approve(shown, 'Desk');
+    assert.equal(s.contact(real).state, 'known');
+    const again = s.contact(stranger);
+    assert.equal(again.state, 'waiting');
+    assert.equal(again.key, undefined);
+    assert.throws(() => s.approve(other), e => e.code === 'unknown_code', 'the other code of this device is forgotten');
+  }
+});
+
+test('step 09b: five waiting codes altogether, even from one deviceId', () => {
+  const {s} = make();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(s.contact({deviceId: 'aa:bb:cc:dd:ee:01', clientId: 'stranger-number-' + i + '-xx'}).state, 'waiting');
+  }
+  assert.equal(s.contact({deviceId: 'aa:bb:cc:dd:ee:01', clientId: 'the-real-screen-secret'}).state, 'full');
+});
+
+test('step 09b: only hashes are kept, also in memory', () => {
+  const {s} = make();
+  s.approve(s.contact(A).code);
+  const {key} = s.contact(A);
+  assert.equal(s.open(key).name, 'Lumos');
+  const bad = ['', null, undefined, 5, ['a'], {}, key + '0', key.slice(1),
+    key.toUpperCase() === key ? 'x' : key.toUpperCase()];
+  for (const b of bad) assert.equal(s.open(b), null, JSON.stringify(b));
+  const next = s.contact(A).key;
+  assert.equal(s.open(key), null, 'the old key is over');
+  assert.ok(s.open(next));
+  const code = fs.readFileSync(new URL('../runtime/voice/screens.js', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.match(code, /timingSafeEqual/);
+  assert.doesNotMatch(code, /keys\.set\(\s*key\s*,/, 'the key itself is kept');
+  assert.doesNotMatch(code, /waiting\.set\([^;]*\bclientId\b\s*[,}]/, 'the clientId itself is kept');
 });
 
 test('the guard against guessing', () => {
