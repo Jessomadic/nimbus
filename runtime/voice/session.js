@@ -32,6 +32,7 @@ export function createSession({connection, hear, speak, answer, codec,
   let stillTimer = null;
   let laterTimer = null;
   let given = false; // the answer gave something to the player already
+  let ackOnly = false; // step 13b: only marked (ack) text has come, it is no answer
   let over = false; // the question ended by itself (later or failure)
   let premade = null; // step 20 (C): the text being made during the pause
 
@@ -140,11 +141,21 @@ export function createSession({connection, hear, speak, answer, codec,
   function ask(text, mine) {
     connection.send({type: 'stt', text});
     given = false;
+    ackOnly = false; // step 13b: the first words may be marked as no answer
     over = false;
     controller = new AbortController();
-    player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    // Step 13b: the answer player reports its quiet, so he looks thoughtful
+    // while nothing is heard, but only for this question and these two states.
+    player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel,
+      onQuiet: quiet => {
+        if (mine !== turn) return;
+        if (state !== 'talking' && state !== 'thinking') return;
+        setState(quiet ? 'thinking' : 'talking');
+      }});
     const sentences = createSentences({
-      onSentence: t => { given = true; player.say(t); },
+      // Step 13b: marked text (the first words of a long task) is spoken but
+      // does not count as given; the hints keep their time.
+      onSentence: t => { if (!ackOnly) given = true; player.say(t); },
     });
     // The done of the answer player: 'played' leads on, 'silent' is idle,
     // 'stopped' means an interruption and does nothing.
@@ -153,9 +164,11 @@ export function createSession({connection, hear, speak, answer, codec,
       if (kind === 'played') afterPlayed(mine);
       else if (kind === 'silent') { clearTimers(); player = null; setState('idle'); }
     });
+    // Step 13b: the waiting word goes through the answer player, so the
+    // answer simply follows it; sayNotice stays for the words after stop().
     stillTimer = later(() => {
       stillTimer = null;
-      if (mine === turn && !given) sayNotice(STILL, mine, () => { if (state === 'talking') setState('thinking'); });
+      if (mine === turn && !given && player) player.say(STILL);
     }, STILL_MS);
     laterTimer = later(() => {
       laterTimer = null;
@@ -172,7 +185,11 @@ export function createSession({connection, hear, speak, answer, codec,
     try {
       promise = Promise.resolve(answer(text, {
         signal: controller.signal,
-        onText: t => { if (mine === turn) sentences.update(t); },
+        onText: (t, mark) => {
+          if (mine !== turn) return;
+          ackOnly = !!(mark && mark.ack); // step 13b: marked words are no answer
+          sentences.update(t);
+        },
         onAgain: () => { if (mine === turn) sentences.restart(); },
       }));
     } catch {
@@ -181,6 +198,7 @@ export function createSession({connection, hear, speak, answer, codec,
     promise.then(
       full => {
         if (mine !== turn || over) return;
+        ackOnly = false; // step 13b: the finished text counts
         sentences.end(String(full ?? ''));
         clearTimers();
         player.finish();

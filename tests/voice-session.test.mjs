@@ -262,3 +262,68 @@ test('step 20: errors and interruptions', async () => {
   assert.deepEqual(z.asked.map(a => a.t), ['at once'], 'without a pause it is heard as before');
   z.s.stop();
 });
+
+// Step 13b: one player for everything he says to a question.
+
+test('step 13b: the waiting word comes from the answer player, the answer follows', async () => {
+  let give;
+  const x = setup({texts: ['Lumos, plan it'], settings: {followUp: false},
+    answer: () => new Promise(r => { give = r; })});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(12100);
+  assert.deepEqual(x.spoken, ["I'm still working on it."]);
+  give('It is planned.');
+  await x.c.go(3000);
+  assert.deepEqual(x.spoken, ["I'm still working on it.", 'It is planned.'], 'the answer follows the word');
+  const starts = x.sent.filter(m => m.type === 'tts' && m.state === 'start').length;
+  const stops = x.sent.filter(m => m.type === 'tts' && m.state === 'stop').length;
+  assert.deepEqual([starts, stops], [1, 1], 'one start and one stop for the whole answer');
+  assert.equal(x.s.state(), 'idle');
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('step 13b: marked first words are no answer, the hints still come', async () => {
+  const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false},
+    answer: (t, a) => { a.onText('One moment. ', {ack: true}); return new Promise(() => {}); }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(1500);
+  assert.deepEqual(x.spoken, ['One moment.'], 'the marked words are spoken');
+  await x.c.go(10600);
+  assert.deepEqual(x.spoken, ['One moment.', "I'm still working on it."], 'the hint comes although words were spoken');
+  await x.c.go(20000);
+  assert.equal(x.spoken.length, 2, 'the hint is said once');
+  await x.c.go(13000);
+  assert.equal(x.asked[0].a.signal.reason?.code, 'later');
+  assert.equal(x.spoken[2], "This takes longer. I'll send it to your phone.");
+  await x.c.go(4000);
+  assert.equal(x.s.state(), 'idle');
+  assert.equal(x.c.timers.size, 0);
+
+  const y = setup({texts: ['Lumos, pay 1'], settings: {followUp: false},
+    answer: async (t, a) => { a.onText('One moment. ', {ack: true}); a.onText('One moment. Done. '); return 'One moment. Done.'; }});
+  y.msg(wake);
+  await y.say();
+  await y.c.go(20000);
+  assert.ok(!y.spoken.includes("I'm still working on it."), 'the unmarked text counts as given');
+  assert.equal(y.s.state(), 'idle');
+  assert.equal(y.c.timers.size, 0);
+});
+
+test('step 13b: he looks thoughtful while nothing is heard', async () => {
+  const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false},
+    answer: (t, a) => { a.onText('One moment. ', {ack: true}); return new Promise(() => {}); }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(1500);
+  assert.equal(x.s.state(), 'thinking', 'nothing is heard while the answer runs on');
+  await x.c.go(10600);
+  assert.equal(x.s.state(), 'talking', 'the waiting word is spoken');
+  await x.c.go(2000);
+  assert.equal(x.s.state(), 'thinking', 'and thoughtful again after it');
+  assert.deepEqual(x.states(), ['listening', 'thinking', 'talking', 'thinking', 'talking', 'thinking']);
+  x.s.stop();
+  assert.equal(x.s.state(), 'idle');
+  assert.equal(x.c.timers.size, 0);
+});
