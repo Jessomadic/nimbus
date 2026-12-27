@@ -492,6 +492,11 @@ body.dropping .composer form { border-color: var(--accent); box-shadow: 0 0 0 3p
 .thread-inner.fade-in > :nth-last-child(2) { animation-delay: .03s; }
 .thread-inner.fade-in > :nth-last-child(1) { animation-delay: .06s; }
 
+/* An answer being written: a blinking text cursor at its end */
+.live-answer .bubble > :last-child::after { content: ''; display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: currentColor; animation: live-cursor 1s step-end infinite; }
+@keyframes live-cursor { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .live-answer .bubble > :last-child::after { animation: none; } }
+
 /* Approvals ask for attention, then settle */
 .approval:not(.decided) { animation: nudge 2.4s ease-in-out infinite; }
 @keyframes nudge { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 0%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--warn) 22%, transparent); } }

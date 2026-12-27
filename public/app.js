@@ -8,6 +8,7 @@ import {createTraceWorkerLabels} from './trace-workers.js';
 import {traceToolName} from './trace-activity.js';
 import {createStepHistory} from './step-history.js';
 import {followThreadBottom} from './thread-scroll.js';
+import {createLiveAnswers} from './live-answer.js';
 import {capabilityRequest,groupToolRequestMessages,renderToolRequestChain} from './tool-request-chain.js';
 import {hierarchyRows} from './team-tree.js';
 import {DISPLAY_GROUPS,defaultDisplayGroup} from './agent-groups.js';
@@ -495,6 +496,12 @@ function drawPlanUsage(p) {
 // ---------- main ----------
 let renderedThread = null;
 let threadScroll;
+// The answer being written: its own message until the finished one takes its place.
+const liveAnswers = createLiveAnswers({
+  thread: threadKey,
+  container: () => $('.thread-inner'),
+  render: ({botId, text}) => speakerLabel({author: String(botId)}, null) + '<div class="bubble md">' + md(text) + '</div>'
+});
 function renderMain() {
   threadScroll?.disconnect();
   if (renderedThread && $('#msg')) { sessionDraft.set(renderedThread, $('#msg').value); sessionModes.set(renderedThread, $('#message-mode')?.value || 'context'); }
@@ -561,6 +568,7 @@ function renderMain() {
   threadScroll = followThreadBottom(th, following => { latest.hidden = following; });
   latest.addEventListener('click', () => threadScroll.bottom());
   threadScroll.bottom();
+  liveAnswers.show(); // a live text is there again when the owner comes back to the chat
   const ta = $('#msg');
   const draft = sessionDraft.get(threadKey());
   if (draft) ta.value = draft;
@@ -615,6 +623,7 @@ async function refreshThreadMessages(key) {
   const inner = th?.querySelector('.thread-inner');
   if (inner) {
     inner.innerHTML = renderMessages();
+    liveAnswers.show(); // the whole list was drawn again: put the live text back, last
     if (followLatest) threadScroll.bottom();
     else th.scrollTop = previousTop;
   }
@@ -1218,6 +1227,7 @@ function connect() {
   liveEvents?.close();const es=liveEvents=new EventSource('/api/events');
   es.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
+    liveAnswers.finished(m); // the finished answer replaces its live text
     if (m.thread === threadKey() && !S.messages.some((x) => x.id === m.id)) {
       const prev = S.messages[S.messages.length - 1];
       S.messages.push(m);
@@ -1230,6 +1240,7 @@ function connect() {
         inner.insertAdjacentHTML('beforeend', renderMessage(m, prev));
         inner.lastElementChild?.classList.add('enter');
       }
+      liveAnswers.show(); // the live text stays last, after the new message
       if (m.author !== 'user' && m.kind === 'text') buzz(6);
       if (nearBottom || m.author === 'user') threadScroll.bottom();
     }
@@ -1268,6 +1279,11 @@ function connect() {
       if (nearBottom) threadScroll.bottom();
     }
   });
+  es.addEventListener('answer_live', (e) => {
+    const following = threadScroll?.following;
+    liveAnswers.update(JSON.parse(e.data));
+    if (following) threadScroll?.bottom();
+  });
   es.addEventListener('trace_live', (e) => showLiveWork(JSON.parse(e.data)));
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
@@ -1278,7 +1294,10 @@ function connect() {
   // changed while the page had no stream: on a quiet workspace a page load or reconnect costs nothing more.
   es.addEventListener('hello', (e) => {
     const { seq } = JSON.parse(e.data);
+    const was = S.helloSeq;
     S.helloSeq = seq;
+    // A different run number before the colon: Nimbus was started again; half-written answers are gone.
+    if (was && String(was).split(':')[0] !== String(seq).split(':')[0]) liveAnswers.clear();
     if (missedEvents(S.data?.event_seq, seq)) refreshState().catch(() => {});
     if (S.current && !S.loadingThread && missedEvents(S.threadSeq, seq)) refreshThreadMessages(threadKey()).catch(e => toast(e.message));
   });
