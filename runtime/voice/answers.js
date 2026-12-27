@@ -1,4 +1,4 @@
-// Lumos Display, step 15: quick answer or the full Lumos.
+// Lumos Display, steps 15 and 15b: quick answer or the full Lumos.
 // The full Lumos needs 6 s or more for his first word, so simple questions go to a
 // quick model with a short context; money, numbers and orders go to the full Lumos
 // at once with an acknowledgement spoken first.
@@ -32,7 +32,7 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
   const live = ({runId, text} = {}) => {
     const task = tasks.get(runId);
     if (task && !task.done) {
-      if (text === '') { task.onAgain(); task.onText(task.ack + ' '); return; }
+      if (text === '') { task.onAgain(); task.onText(task.ack + ' ', {ack: true}); return; }
       task.onText(task.ack + ' ' + text);
       return;
     }
@@ -45,6 +45,8 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
     const task = tasks.get(runId);
     if (!task || task.done) return false; // a reply must never get lost
     tasks.delete(runId);
+    task.done = true;
+    task.cleanup(); // the listener on the signal goes with the ended task
     task.resolve(task.ack + ' ' + String(say ?? ''));
     return true;
   };
@@ -56,6 +58,7 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
     if (!task) return;
     tasks.delete(runId);
     task.done = true;
+    task.cleanup(); // the listener on the signal goes with the ended task
     task.reject(new Error('the task ended: ' + status));
   };
 
@@ -67,32 +70,47 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
     let settle;
     const started = new Promise((resolve, reject) => { settle = {resolve, reject}; });
     started.catch(() => {}); // a rejection nobody waits for stays here
-    onText(ack + ' ');
-    const task = {ack, onText, onAgain, resolve: settle.resolve, reject: settle.reject, done: false};
+    const task = {ack, onText, onAgain, resolve: settle.resolve, reject: settle.reject, done: false, runId: undefined};
+    // The one way a task ends in an error: out of tasks, no listener left, the promise rejects.
+    const fail = err => {
+      if (task.done) return;
+      task.done = true;
+      if (task.runId !== undefined) tasks.delete(task.runId);
+      signal.removeEventListener('abort', abort);
+      settle.reject(err);
+    };
+    const abort = () => fail(signal.reason);
+    task.cleanup = () => signal.removeEventListener('abort', abort);
     let id;
     try {
       id = newId();
     } catch (err) {
-      settle.reject(err);
+      fail(err);
       return started;
     }
-    full({id, text}).then(
-      ({runId} = {}) => {
+    try {
+      onText(ack + ' ', {ack: true}); // the first words are marked; answer never throws
+    } catch (err) {
+      fail(err);
+      return started;
+    }
+    // full may throw at once or give nothing useful: every way ends in the promise of answer.
+    Promise.resolve()
+      .then(() => full({id, text}))
+      .then(res => {
+        const runId = res?.runId;
+        if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error('Lumos did not take the request');
         if (task.done) return; // aborted or ended while the task was starting
+        task.runId = runId;
         tasks.set(runId, task);
         const early = pending.get(runId); // live text that came before the runId is known
         if (early !== undefined) {
           pending.delete(runId);
-          if (early === '') { onAgain(); onText(ack + ' '); } else onText(ack + ' ' + early);
+          if (early === '') { onAgain(); onText(ack + ' ', {ack: true}); } else onText(ack + ' ' + early);
         }
-      },
-      err => { if (!task.done) settle.reject(err); });
-    const abort = () => {
-      if (task.done) return;
-      task.done = true; // nobody waits any more; the task itself is not stopped
-      settle.reject(signal.reason);
-    };
-    if (signal.aborted) abort();
+      })
+      .catch(err => fail(err));
+    if (signal.aborted) fail(signal.reason);
     else signal.addEventListener('abort', abort, {once: true});
     return started;
   };
@@ -105,7 +123,7 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
       onText: part => {
         if (signal.aborted) return;
         const p = part.replace(/^\s+/, '');
-        if (MARK.startsWith(p) || part.startsWith(MARK)) return; // the mark is never spoken
+        if (MARK.startsWith(p) || p.startsWith(MARK)) return; // the mark is never spoken, blanks before it too
         passed = true;
         onText(part);
       },

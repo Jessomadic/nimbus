@@ -1,4 +1,4 @@
-// Tests of runtime/voice/answers.js (Lumos Display, step 15).
+// Tests of runtime/voice/answers.js (Lumos Display, steps 15 and 15b).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAnswers} from '../runtime/voice/answers.js';
@@ -184,4 +184,92 @@ test('a task that ends without a reply rejects', async () => {
   const y = make({full: async () => { throw new Error('off'); }});
   const s = y.ask('pay all');
   await assert.rejects(s.p, /off/);
+});
+
+// Step 15b below.
+
+test('15b: the mark with a blank before it is never spoken', async () => {
+  const x = make({quick: async (t, {live}) => {
+    live.push(' <<full>> '); await wait(170);
+    live.push('because it needs '); await wait(170);
+    live.push('tools '); await wait(170);
+    return ' <<full>> because it needs tools ';
+  }});
+  const r = x.ask('tell me something');
+  for (let i = 0; i < 80 && !x.started.length; i++) await wait(20);
+  assert.equal(x.started.length, 1);
+  assert.ok(!r.seen.join('|').includes('<'), 'spoken: ' + JSON.stringify(r.seen));
+  x.a.voiceReply({runId: 101, say: 'Done.'});
+  assert.equal(await r.p, "Sure, I'm on it. Done.");
+});
+
+test('15b: full that gives nothing useful rejects the promise of answer', async () => {
+  for (const full of [async () => null, async () => undefined, async () => ({}),
+    async () => ({runId: null}), async () => ({runId: 0}), async () => ({runId: '12'})]) {
+    const x = make({full});
+    const r = x.ask('pay 1');
+    await assert.rejects(r.p, /Lumos did not take the request/);
+    assert.equal(x.a.voiceReply({runId: 101, say: 'x'}), false);
+  }
+});
+
+test('15b: full that throws at once, or a throw after it, rejects; answer never throws', async () => {
+  const x = make({full: () => { throw new Error('off'); }});
+  let r;
+  assert.doesNotThrow(() => { r = x.ask('pay 1'); });
+  await assert.rejects(r.p, /off/);
+  const y = make({full: async () => { throw new Error('off later'); }});
+  await assert.rejects(y.ask('pay 1').p, /off later/);
+  // the same after the quick model handed over
+  const z = make({full: () => { throw new Error('off'); }, quick: async () => '<<full>>'});
+  const s = z.ask('tell me something');
+  await assert.rejects(s.p, /off/);
+});
+
+test('15b: an aborted task leaves nothing behind', async () => {
+  const x = make();
+  const c = new AbortController();
+  let on = 0;
+  const add = c.signal.addEventListener.bind(c.signal), off = c.signal.removeEventListener.bind(c.signal);
+  c.signal.addEventListener = (...a) => { on++; return add(...a); };
+  c.signal.removeEventListener = (...a) => { on--; return off(...a); };
+  for (let i = 1; i <= 3; i++) {
+    const r = x.ask('pay ' + i, c.signal);
+    await wait(5);
+    if (i < 3) x.a.voiceReply({runId: 100 + i, say: 'ok'});
+    else x.a.ended({runId: 100 + i, status: 'error'});
+    await r.p.catch(() => {});
+  }
+  await wait(5);
+  assert.equal(on, 0, on + ' listeners stay on the signal');
+  // aborted while the task is known: out of tasks, no live text, no reply
+  const s = new AbortController();
+  const r = x.ask('pay 9', s.signal);
+  await wait(5);
+  s.abort(new Error('gone'));
+  await assert.rejects(r.p, /gone/);
+  const n = r.seen.length;
+  x.a.live({runId: 104, text: 'late'});
+  assert.equal(r.seen.length, n);
+  assert.equal(x.a.voiceReply({runId: 104, say: 'late'}), false);
+});
+
+test('15b: the first words are marked with ack', async () => {
+  const got = [];
+  const a = createAnswers({quick: async (t, {live}) => { live.push('It is blue. '); return 'It is blue.'; }, full: async () => ({runId: 7})});
+  const o = {signal: new AbortController().signal, onText: (...x) => got.push(x), onAgain: () => got.push('AGAIN')};
+  const p = a.answer('pay 1', o);
+  p.catch(() => {});
+  await wait(5);
+  assert.deepEqual(got, [["Sure, I'm on it. ", {ack: true}]]);
+  a.live({runId: 7, text: 'I paid'});   // no mark
+  a.live({runId: 7, text: ''});          // onAgain, then the acknowledgement marked again
+  a.live({runId: 7, text: 'Done'});     // no mark
+  assert.deepEqual(got.slice(1).map(x => x === 'AGAIN' ? x : [x[0], x[1]?.ack === true]),
+    [["Sure, I'm on it. I paid", false], 'AGAIN', ["Sure, I'm on it. ", true], ["Sure, I'm on it. Done", false]]);
+  a.voiceReply({runId: 7, say: 'Done.'});
+  await p;
+  got.length = 0;
+  await a.answer('tell me something', o);
+  assert.ok(got.length > 0 && got.every(x => x[1]?.ack !== true), 'a quick answer has no mark');
 });
