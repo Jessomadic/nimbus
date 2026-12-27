@@ -9,6 +9,9 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
+import dgram from 'node:dgram';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import {createVoice} from '../runtime/voice/index.js';
 import {VOICE_DEFAULTS, validateVoice} from '../runtime/voice-config.js';
 import {defaults, validateConfig} from '../runtime/config.js';
@@ -31,10 +34,25 @@ const make = async (o = {}) => {
   }
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE TABLE bots(id INTEGER PRIMARY KEY, model_waterfall TEXT); INSERT INTO bots VALUES(7, '" + (o.waterfall || '["sol","local"]') + "')");
-  const port = await new Promise(r => { const s = https.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = await new Promise(r => {
+    let tries = 0;
+    const scan = () => {
+      const s = https.createServer().listen(0, '127.0.0.1', () => {
+        const p = s.address().port;
+        s.close(() => {
+          // Step 17b: the port must also work for UDP (the finder uses it); Windows
+          // excludes some ports, so check and try another when the bind fails.
+          const u = dgram.createSocket('udp4');
+          u.once('error', () => { try { u.close(); } catch { /* not open */ } if (++tries < 20) scan(); else r(p); });
+          u.bind(p, '0.0.0.0', () => u.close(() => r(p)));
+        });
+      });
+    };
+    scan();
+  });
   const log = [], heard = [], sent = [], asked = [], said = [], texts = [...(o.texts || [])];
   const conf = {voice: {...VOICE_DEFAULTS, enabled: true, port, ...o.voice}, lumos: {botId: 7, ownerName: 'Jesse'}};
-  const warm = {n: 0, stopped: 0, async prepare() { this.n++; }, stop() { this.stopped++; }};
+  const warm = {n: 0, stopped: 0, async prepare() { this.n++; if (o.slow) await new Promise(() => {}); if (o.warmFails) throw new Error('no program'); }, stop() { this.stopped++; }};
   const tone = Buffer.alloc(24 * 2 * 300);
   for (let i = 0; i < tone.length / 2; i++) tone.writeInt16LE(Math.round(9000 * Math.sin(i * .12)), i * 2);
   const turn = name => async a => { asked.push([name, a]); return o.turn ? o.turn(name, a) : 'It is Canberra.'; };
@@ -46,6 +64,7 @@ const make = async (o = {}) => {
     warm,
     log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
   });
+  await o.before?.(dir, port); // step 17b: the test may take a port before the start
   await v.start();
   return {v, conf, port, log, heard, sent, asked, said, warm, db, dir};
 };
@@ -181,4 +200,116 @@ test('rights answers: a request is not passed on', async t => {
   await speakTo(s.ws, '2-08.raw');
   await s.until(() => x.said.length, 'an answer');
   assert.deepEqual([x.said, x.heard], [['I can only answer questions by voice right now.'], []]);
+});
+
+// Step 17b: the finder answers a UDP question with the port it listens on.
+const find = (port, ms = 400) => new Promise(ok => {
+  const u = dgram.createSocket('udp4');
+  const got = [];
+  u.on('message', m => got.push(m.toString()));
+  u.bind(0, '127.0.0.1', () => {
+    u.send('LUMOS? 1', port, '127.0.0.1');
+    setTimeout(() => { u.close(); ok(got); }, ms);
+  });
+});
+
+test('load late: a missing package ends nothing', () => {
+  const file = f => JSON.stringify('file:///' + ROOT + '/' + f);
+  const code = `import module from 'node:module'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import {DatabaseSync} from 'node:sqlite';
+const missing = new Set();
+module.registerHooks({resolve(s, c, n) { if (/^ws$|libopus-wasm/.test(s)) { missing.add(s); throw new Error('Cannot find package ' + s); } return n(s, c); }});
+const {createVoice} = await import(${file('runtime/voice/index.js')});
+const {VOICE_DEFAULTS} = await import(${file('runtime/voice-config.js')});
+await new Promise(r => setTimeout(r, 100));
+if (missing.size) { console.log('loaded too early: ' + [...missing]); process.exit(3); }
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumos-missing-'));
+fs.mkdirSync(dir + '/voice/tls', {recursive: true});
+fs.copyFileSync(${JSON.stringify(STEPS + 'test-cert.pem')}, dir + '/voice/tls/cert.pem');
+fs.copyFileSync(${JSON.stringify(STEPS + 'test-key.pem')}, dir + '/voice/tls/key.pem');
+const v = createVoice({db: new DatabaseSync(':memory:'), getConfig: () => ({voice: {...VOICE_DEFAULTS, enabled: true, port: 28798}, lumos: {}}), dataDir: dir, lumos: () => null, turns: {}, speech: null, warm: null, log: {error() {}, warn() {}, log() {}}});
+await v.start();
+await new Promise(r => setTimeout(r, 100));
+console.log(JSON.stringify(v.status()));
+await v.stop();
+process.exit(0);`;
+  const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', code], {encoding: 'utf8', timeout: 20000});
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-900));
+  const st = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(st.listening, false);
+  assert.match(st.lastError, /ws/);
+});
+
+test('rights answers: a hand-over of the quick model is refused too', async t => {
+  const x = await make({texts: ['Lumos, switch on the light.', 'Lumos, tell me a joke.'], voice: {rights: 'answers'},
+    turn: async (n, a) => /joke/.test(a.messages.at(-1).content) ? 'A short one.' : '<<full>>'});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => s.ws.json.filter(m => m.type === 'tts' && m.state === 'stop').length === 1, 'the refusal');
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => s.ws.json.filter(m => m.type === 'tts' && m.state === 'stop').length === 2, 'the quick answer');
+  assert.deepEqual(x.said, ['I can only answer questions by voice right now.', 'A short one.']);
+  assert.deepEqual(x.heard, []);
+});
+
+test('start does not wait, twice is once, listening prepares', async t => {
+  const at = Date.now();
+  const x = await make({slow: true, texts: ['Lumos, hello.']});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  assert.ok(Date.now() - at < 4000, 'start does not wait for the warm client');
+  assert.equal(x.v.status().listening, true);
+  await x.v.start();
+  assert.equal(x.v.status().lastError, null);
+  assert.equal(x.v.status().listening, true);
+  const s = await enter(x);
+  const n = x.warm.n;
+  await speakTo(s.ws);
+  await s.until(() => x.warm.n > n, 'the quick model is prepared while he listens');
+});
+
+test('a warm client that fails stays quiet', async t => {
+  const lost = [];
+  const on = e => lost.push(e);
+  process.on('unhandledRejection', on);
+  const y = await make({warmFails: true, texts: ['Lumos, hello.']});
+  t.after(async () => { process.off('unhandledRejection', on); await y.v.stop(); y.db.close(); fs.rmSync(y.dir, {recursive: true, force: true}); });
+  const z = await enter(y);
+  await speakTo(z.ws);
+  await z.until(() => z.ws.json.some(m => m.type === 'tts' && m.state === 'stop'), 'an answer');
+  assert.deepEqual(lost.map(e => e.message), []);
+});
+
+test('the finder answers the UDP question and the files go out', async t => {
+  const PACK = Buffer.concat([Buffer.from('LUMOS1\0\0', 'latin1'), Buffer.alloc(5000, 3)]);
+  const x = await make({before: dir => fs.writeFileSync(dir + '/voice/lumos.pack', PACK)});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  assert.deepEqual(await find(x.port), ['LUMOS! 1 ' + x.port + '\n']);
+  const w = await ota(x.port);
+  x.v.screens.approve(w.activation.code, 'Desk');
+  const k = await ota(x.port);
+  assert.equal(k.lumos.size, PACK.length);
+  assert.equal(k.lumos.sha256, createHash('sha256').update(PACK).digest('hex'));
+  await x.v.stop();
+  assert.deepEqual(await find(x.port), [], 'the finder stops with the voice');
+  await x.v.start();
+  assert.equal((await find(x.port)).length, 1, 'after a new start');
+});
+
+test('a taken port: the finder failure stays in lastError and the gateway goes on', async t => {
+  let taken;
+  const y = await make({before: async (dir, port) => {
+    taken = dgram.createSocket('udp4');
+    taken.on('error', () => {}); // a later error never becomes unhandled
+    // Step 17b: dgram bind is not a promise; wait for its real result so the port is
+    // truly held before the voice starts. Windows excludes some ports from binding;
+    // there the bind fails and the finder fails on that port too, so the test still
+    // sees a finder failure either way.
+    try {
+      await new Promise((res, rej) => { taken.once('error', rej); taken.bind(port, '0.0.0.0', res); });
+    } catch { /* an excluded port: the finder fails on it anyway */ }
+  }});
+  t.after(async () => { try { taken.close(); } catch { /* not open */ } await y.v.stop(); y.db.close(); fs.rmSync(y.dir, {recursive: true, force: true}); });
+  try { taken.close(); } catch { /* not open */ }
+  assert.equal(y.v.status().listening, true);
+  assert.match(y.v.status().lastError || '', /^finder: /);
 });

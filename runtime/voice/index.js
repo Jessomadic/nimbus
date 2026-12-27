@@ -6,8 +6,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createGateway} from './gateway.js';
 import {createScreens, createGuard} from './screens.js';
+import {createFinder} from './finder.js';
+import {createFiles} from './files.js';
 import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
@@ -16,17 +17,26 @@ import {needsFull} from './words.js';
 const ONLY_ANSWERS = 'I can only answer questions by voice right now.';
 const RECENT_MS = 30 * 60 * 1000; // the quick questions and answers are kept half an hour
 const RECENT_MAX = 6; // at most this many texts
-// Opus lives next to the program; the path is fixed so the import never depends on package exports.
-const opusP = import(new URL('../../node_modules/libopus-wasm/dist/index.js', import.meta.url).href);
+// Step 17b: Opus and the gateway load late (on the first connection and inside
+// start()), so a missing package never ends Nimbus before the voice runs. The
+// Opus path stays fixed next to the program so the import never depends on package exports.
+const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.meta.url).href;
+// Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
+const REFUSE = new Error('rights: only answers');
 
 export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, log = console}) {
   let gateway = null;
+  let finder = null;
   let screens = null;
   let lastError = null;
   const sessions = new Set(); // one entry per connection: {conn, session, closed, decoder, encoder}
   const recent = []; // {who, text, at} of the quick questions and answers
 
   const getScreens = () => screens || (screens = createScreens({db}));
+
+  // Step 17b: the warm client is prepared without waiting; its errors, also of
+  // the promise, are ignored.
+  const prepareWarm = () => { try { warm?.prepare?.()?.catch?.(() => {}); } catch { /* ignored */ } };
 
   // The name the prompts use for the person Lumos serves.
   const ownerName = () => {
@@ -71,7 +81,12 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // The answers of step 15. A note remembers the exchange and tells Lumos what was said.
   const answers = createAnswers({
     quick: createQuick({order, turns, context}),
-    full: x => lumos().heard(x),
+    // Step 17b: the setting is read anew for each request; with 'answers' nothing
+    // ever reaches the full Lumos.
+    full: x => {
+      if (getConfig().voice?.rights === 'answers') throw REFUSE;
+      return lumos().heard(x);
+    },
     note: (asked, said) => {
       remember('owner', asked);
       remember('lumos', said);
@@ -80,13 +95,24 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     },
   });
 
-  // With rights 'answers' a text that needs the full Lumos is not passed on.
+  // With rights 'answers' a text that needs the full Lumos is not passed on, and a
+  // hand-over of the quick model is refused too: the first words are not said, what
+  // was passed on is taken back by answers itself, and the refusal answers.
   const answerFor = (text, opts) => {
-    if (getConfig().voice?.rights === 'answers' && needsFull(text)) {
+    const only = getConfig().voice?.rights === 'answers';
+    if (only && needsFull(text)) {
       opts.onText(ONLY_ANSWERS);
       return Promise.resolve(ONLY_ANSWERS);
     }
-    return answers.answer(text, opts);
+    if (!only) return answers.answer(text, opts);
+    return answers.answer(text, {
+      ...opts,
+      onText: (t, mark) => { if (!(mark && mark.ack)) opts.onText(t, mark); }, // no 'One moment.'
+    }).catch(err => {
+      if (err !== REFUSE) throw err;
+      opts.onText(ONLY_ANSWERS);
+      return ONLY_ANSWERS;
+    });
   };
 
   // One connection: the codec is made while the screen may already send; the sound
@@ -105,7 +131,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       try { entry.encoder?.free(); } catch { /* already freed */ }
     });
     (async () => {
-      const m = await opusP;
+      const m = await import(opusUrl); // step 17b: loaded when the screen connects
       const decoder = await m.createDecoder({sampleRate: 16000, channels: 1});
       const encoder = await m.createEncoder({sampleRate: 24000, channels: 1, frameSize: 1440, application: m.Application.Voip, bitrate: 32000});
       if (entry.closed) { // the screen went while the codec was made
@@ -128,15 +154,22 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         now: () => performance.now(),
         later: (fn, ms) => setTimeout(fn, ms),
         cancel: t => clearTimeout(t),
+        onListen: prepareWarm, // step 17b: the quick model is prepared while he listens
       });
       attached = true;
       for (const [ev, arg] of held.splice(0)) conn.emit(ev, arg);
-    })().catch(() => { try { conn.close(); } catch { /* the connection is gone */ } });
+    })().catch(err => {
+      // Step 17b: a codec that cannot load ends this connection only.
+      lastError = String(err?.message ?? err);
+      log.error?.('voice: codec failed:', lastError);
+      try { conn.close(); } catch { /* the connection is gone */ }
+    });
   }
 
   return {
     // Never throws: a failure stays in status().lastError.
     async start() {
+      if (gateway) return; // step 17b: a second start does nothing
       try {
         const v = getConfig().voice || {};
         if (v.enabled !== true) return;
@@ -144,11 +177,23 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
           cert: fs.readFileSync(path.join(dataDir, 'voice', 'tls', 'cert.pem')),
           key: fs.readFileSync(path.join(dataDir, 'voice', 'tls', 'key.pem')),
         };
-        const gw = createGateway({screens: getScreens(), guard: createGuard(), tls, port: v.port, onConnect: connect});
+        // Step 17b: the gateway loads here, so a missing package ends nothing.
+        const {createGateway} = await import('./gateway.js');
+        const gw = createGateway({screens: getScreens(), guard: createGuard(), tls, port: v.port, onConnect: connect,
+          files: createFiles({dir: path.join(dataDir, 'voice')})}); // step 33: the animations and the screen software
         await gw.start();
         gateway = gw;
         lastError = null;
-        await warm?.prepare?.();
+        prepareWarm(); // step 17b: start does not wait for the warm client
+        // Step 26/17b: the finder answers the UDP question; when it fails the
+        // gateway goes on and the failure stays in lastError.
+        try {
+          finder = createFinder({port: gw.port()});
+          await finder.start();
+        } catch (err) {
+          lastError = 'finder: ' + String(err?.message ?? err);
+          log.warn?.('voice: finder failed:', lastError);
+        }
       } catch (err) {
         lastError = String(err?.message ?? err);
         log.error?.('voice: start failed:', lastError);
@@ -159,6 +204,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       sessions.clear();
       const gw = gateway;
       gateway = null;
+      const fd = finder;
+      finder = null;
+      try { await fd?.stop(); } catch { /* the finder is gone */ }
       try { await gw?.stop(); } catch { /* the gateway is gone */ }
       try { warm?.stop?.(); } catch { /* the warm client is gone */ }
     },
