@@ -722,3 +722,21 @@ select option { background: var(--panel); color: var(--text); }
 .backup-list .two { display: flex; gap: 8px; }
 .backup-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--line); }
 .backup-row p { flex-basis: 100%; margin: 0; }
+
+/* Lumos screens panel in the settings window (step 19). */
+.voice-section h3{margin:0 0 6px;}
+.voice-section .voice-state{margin:0 0 4px;font-weight:600;font-size:13px;line-height:1.35;}
+.voice-section .voice-empty{font-size:13px;line-height:1.35;}
+.voice-state{margin:4px 0 10px;font-weight:600;}
+.voice-new,.voice-screen{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 10px;max-width:100%;box-sizing:border-box;}
+.voice-new p{margin:0 0 8px;}
+.voice-screen-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;}
+.voice-seen{color:var(--muted);font-size:13px;}
+.voice-field{display:flex;align-items:center;gap:8px;margin:6px 0;max-width:100%;}
+.voice-field>span{flex:0 0 auto;color:var(--muted);font-size:13px;min-width:110px;}
+.voice-field input[type=range]{flex:1 1 auto;min-width:0;max-width:100%;}
+.voice-field input[type=number],.voice-field input:not([type]){flex:1 1 auto;min-width:0;max-width:100%;}
+.voice-field output{flex:0 0 auto;min-width:2.5em;text-align:right;font-variant-numeric:tabular-nums;}
+.voice-toggle{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:13px;color:var(--muted);max-width:100%;}
+.voice-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+.voice-empty{color:var(--muted);}
