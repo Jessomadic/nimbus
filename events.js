@@ -17,9 +17,18 @@ const run = Math.random().toString(36).slice(2, 10);
 export const eventSequence = () => run + ':' + sequence;
 export const helloLine = () => `event: hello\ndata: ${JSON.stringify({ seq: eventSequence() })}\n\n`;
 
+// Step 18: listeners hear every broadcast (after the pages); an error in one
+// listener must not come out of broadcast nor stop the others.
+const listeners = new Set();
+export function listen(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
 export function broadcast(type, data) {
   const line = `id: ${++sequence}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   revalidateClients();for (const res of clients.keys()) res.write(line);
+  for (const fn of [...listeners]) { try { fn(type, data); } catch { /* a broken listener stays broken alone */ } }
 }
 
 setInterval(() => { revalidateClients();for (const res of clients.keys()) res.write(': ping\n\n'); }, 10000).unref();

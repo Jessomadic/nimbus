@@ -17,7 +17,7 @@ import {normalizeSidebarLayout,moveSidebarGroup,normalizeSidebarOrder,moveSideba
 import https from 'node:https';
 import os from 'node:os';
 import { redact, encodeRedacted } from './redact.js';
-import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, helloLine } from './events.js';
+import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, helloLine, listen } from './events.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,parkedQuestionRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
 import { config, saveConfig, ROOT } from './runtime/config.js';
@@ -36,15 +36,21 @@ import {insertQueuedRun} from './runtime/run-create.js';
 import {claudeQuick} from './runtime/claude-quick.js';
 import {discoverSkills} from './runtime/skills.js';
 import {localChat} from './runtime/local.js';
-import {claudeStatus} from './runtime/claude.js';
+import {claudeStatus, claudeTurn, resolveClaudeModel} from './runtime/claude.js';
 import {validateWaterfall,customWaterfall,effectiveWaterfall} from './runtime/provider-catalog.js';
 import {waterfallStatus} from './runtime/waterfall.js';
 import {openaiCatalogTiers} from './runtime/plan-models.js';
-import { cloudStatus, CodexClient } from './runtime/codex.js';
+import { cloudStatus, CodexClient, codexTurn } from './runtime/codex.js';
+import {nodeChat} from './runtime/nodes.js';
+import {resolveCloudModel} from './runtime/model-selection.js';
+import {createVoice} from './runtime/voice/index.js';
+import {createSpeech} from './runtime/voice/speech.js';
+import {createWarm} from './runtime/voice/warm.js';
+import {createTurns} from './runtime/voice/turns.js';
 import { localCatalog } from './runtime/local.js';
 import { resources } from './runtime/resources.js';
 import { browsers, connectors, migrateConnectorSecrets, coreTools, maintenance, terminals } from './runtime/tools.js';
-import { protect, unprotect } from './runtime/credentials.js';
+import { protect, unprotect, unprotectWindows } from './runtime/credentials.js';
 import { events as taskEvents, event as taskEvent } from './runtime/journal.js';
 import { registerRuntimeRoutes } from './runtime/http.js';
 import { watchPool } from './runtime/server-pool.js';
@@ -992,6 +998,24 @@ for(const endpoint of ['create','tick'])route('POST','/private/scheduler/'+endpo
 // Lumos (iMessage) on Nimbus. The listener always runs on loopback so the relay can
 // probe it; it accepts requests only while lumos.enabled is true.
 const lumosContext=createLumosContext({db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,redact});
+// Voice (step 18): the screens talk to Nimbus over TLS; quick answers use a warm
+// codex client kept in DATA_DIR/voice/quick. What the owner says is never logged.
+const voiceQuickDir=path.join(DATA_DIR,'voice','quick');
+fs.mkdirSync(voiceQuickDir,{recursive:true});
+const speech=createSpeech({
+  url:config().voice.speechUrl,
+  key:async()=>String(await unprotectWindows(path.join(DATA_DIR,config().voice.speechKeyFile))).trim(),
+  connect:()=>new Promise((resolve,reject)=>{
+    execFile('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(DATA_DIR,config().voice.connectScript)],{windowsHide:true,timeout:180000},error=>error?reject(error):resolve());
+  }),
+});
+const voice=createVoice({db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,
+  warm:createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})}),
+  speech,
+  turns:createTurns({getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,
+    cloudModel:async name=>resolveCloudModel(name,await cloudStatus(),config()),
+    claudeModel:name=>resolveClaudeModel(name,config())}),
+});
 const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
   insertRun:args=>insertQueuedRun(db,args,redact),enqueue:runId=>enqueueCommittedRun(runId),
   memory:lumosMemoryHooks(),goesOn:id=>selfRecovery.goesOn(id),
@@ -1001,7 +1025,7 @@ const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:confi
     if(c.local.enabled)return (await localChat([{role:'system',content:system},{role:'user',content:prompt}],{c})).message.content;
     if((await claudeStatus()).ok)return claudeQuick({system,prompt,c});
     throw new Error('No topic classifier is available');
-  }});
+  },voiceReply:x=>voice.voiceReply(x)});
 const lumosSchedules=createLumosSchedules({db,getConfig:config,send:async(text,tempGuid)=>{
   const l=config().lumos,r=loadLumosRoute(l);
   const response=await fetch(l.bridgeUrl+'/api/v1/message/text',{method:'POST',headers:{authorization:'Bearer '+r.token,'content-type':'application/json'},body:JSON.stringify({chatGuid:r.chat,message:text.slice(0,3900),tempGuid})});
@@ -1009,8 +1033,19 @@ const lumosSchedules=createLumosSchedules({db,getConfig:config,send:async(text,t
   try{lumos.recordSent('sched:'+tempGuid,text);}catch(error){console.error('Lumos schedule record:',error.message);}
 }});
 setLumos(lumos);
+listen((type,data)=>voice.event(type,data));
 // History first, so a reply that was in progress can still be checked against it.
-lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message));
+// The voice starts after lumos.start() has ended, also when that failed.
+lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message)).then(()=>voice.start());
+// Voice routes (step 18): only the owner, with a text of their own; codes and
+// names of screens are never written to the log.
+const voiceOwner=(req,res)=>adminAuth(req)||(OWNER_MODE?req.user?.username===OWNER_USERNAME:!ACCOUNTS)||(json(res,403,{error:'Only the owner may use the voice controls'}),false);
+const voiceScreenError=(error,res)=>json(res,error.code==='unknown_code'||error.code==='not_found'?404:400,{error:error.message});
+route('GET','/api/voice',async(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,{...voice.status(),speech:await speech.ready(),screens:voice.screens.list(),waiting:voice.screens.waiting(),rights:config().voice.rights});});
+route('POST','/api/voice/approve',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.screens.approve(b.code,b.name));}catch(error){voiceScreenError(error,res);}});
+route('POST','/api/voice/refuse',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);json(res,200,{ok:voice.screens.refuse(b.code)===true});});
+route('PATCH','/api/voice/screens/:id',async(req,res,p)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.screens.update(Number(p.id),b));}catch(error){voiceScreenError(error,res);}});
+route('DELETE','/api/voice/screens/:id',(req,res,p)=>{if(!voiceOwner(req,res))return;json(res,200,{ok:voice.screens.remove(Number(p.id))===true});});
 lumosSchedules.start();
 route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
 // The lumos-memory server's CLI modes (integration/lumos-memory/server.py).
@@ -1592,6 +1627,6 @@ server.listen(PORT, HOST, () => {
 });
 
 let closing=false;
-async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
+async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await voice.stop().catch(()=>{});await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
 process.on('SIGTERM',()=>shutdown());
 process.on('SIGINT',()=>shutdown());

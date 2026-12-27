@@ -1,0 +1,51 @@
+// Lumos Display, step 18: one turn for each quick model.
+// createTurns({getConfig, cwd, codexTurn, claudeTurn, nodeChat, cloudModel, claudeModel, warm})
+// returns a function per model (sol, terra, luna, astra, claude-haiku, claude-sonnet,
+// claude-opus, local). Each takes {instructions, messages, tools, callTool, signal, live}
+// and is a promise for the text. Paid use is never allowed here, whatever the settings say.
+export function createTurns({getConfig, cwd, codexTurn, claudeTurn, nodeChat, cloudModel, claudeModel, warm = null}) {
+  // The codex family: sol, terra, luna, astra. After the turn is over (also after
+  // an error) the warm client is prepared again, without waiting for it.
+  const codexFamily = name => async ({instructions, messages, tools, callTool, signal, live}) => {
+    const base = {
+      model: await cloudModel(name), effort: 'low', instructions, messages, tools, callTool,
+      cwd, signal, live, allowPaid: false,
+    };
+    const opts = warm ? {...base, clientFactory: () => warm.take()} : base;
+    try {
+      return (await codexTurn(opts)).text;
+    } finally {
+      if (warm) Promise.resolve(warm.prepare()).catch(() => {}); // errors are ignored
+    }
+  };
+  // The claude family. No warm client is prepared for these.
+  const claudeFamily = name => async ({instructions, messages, tools, callTool, signal, live}) => {
+    const opts = {
+      model: claudeModel(name), effort: 'low', instructions, messages, tools, callTool,
+      cwd, signal, live, allowPaid: false,
+    };
+    return (await claudeTurn(opts)).text;
+  };
+  // The local model through nodeChat; full_lumos hands the request to the full Lumos.
+  const localTurn = async ({instructions, messages, tools, callTool, signal, live}) => {
+    const res = await nodeChat(
+      [{role: 'system', content: instructions}, ...messages],
+      {c: getConfig(), tools, signal, session: 'voice', priority: true, think: false, live},
+    );
+    const calls = res?.message?.tool_calls;
+    if (Array.isArray(calls) && calls.some(tc => tc?.function?.name === 'full_lumos')) {
+      await callTool('full_lumos', {});
+    }
+    return res?.message?.content;
+  };
+  return {
+    sol: codexFamily('sol'),
+    terra: codexFamily('terra'),
+    luna: codexFamily('luna'),
+    astra: codexFamily('astra'),
+    'claude-haiku': claudeFamily('claude-haiku'),
+    'claude-sonnet': claudeFamily('claude-sonnet'),
+    'claude-opus': claudeFamily('claude-opus'),
+    local: localTurn,
+  };
+}
