@@ -1,0 +1,103 @@
+// Tests of runtime/voice/endpoint.js (Lumos Display, step 11).
+// Sound is made here: 16,000 per second, pieces of 960 samples (60 ms).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createEndpoint} from '../runtime/voice/endpoint.js';
+
+const SOUNDS = 'F:/Nimbus/data/projects/lumos-display/steps/sounds/';
+// A quiet room: little noise, so the loudness of a piece is easy to reason about.
+const quietPiece = (amp = 8) => { const p = new Int16Array(960); for (let i = 0; i < 960; i++) p[i] = amp * Math.sin(i * 0.7); return p; };
+// A loud voice: a tone of about -12 dB, far above the room.
+const loudPiece = (phase = 0) => { const p = new Int16Array(960); for (let i = 0; i < 960; i++) p[i] = Math.round(8000 * Math.sin((i + phase) * 0.05)); return p; };
+// Feeds pieces until the endpoint gives a final answer; returns ms and answers.
+function untilDone(ep, pieces) {
+  const seen = [];
+  for (let k = 0; k < pieces.length; k++) {
+    const r = ep.feed(pieces[k]);
+    seen.push(r);
+    if (r === 'end' || r === 'nothing') return {r, ms: (k + 1) * 60, seen};
+  }
+  return {r: seen.at(-1), ms: null, seen};
+}
+
+test('nobody speaks: nothing after startMs, and it keeps its answer', () => {
+  const ep = createEndpoint();
+  const x = untilDone(ep, Array.from({length: 130}, () => quietPiece()));
+  assert.equal(x.r, 'nothing');
+  assert.ok(Math.abs(x.ms - 6000) <= 60, `nothing at ${x.ms} ms`);
+  assert.equal(ep.feed(loudPiece()), 'nothing'); // keeps its answer
+});
+
+test('speech then a pause: end soon after the last loud piece', () => {
+  const ep = createEndpoint();
+  const pieces = [...Array.from({length: 20}, () => quietPiece()), // 1200 ms room
+    ...Array.from({length: 30}, (_, i) => loudPiece(i * 960)),      // 1800 ms voice
+    ...Array.from({length: 40}, () => quietPiece())];                // room again
+  const seen = [];
+  let endAt = null;
+  for (let k = 0; k < pieces.length && endAt === null; k++) {
+    const r = ep.feed(pieces[k]);
+    seen.push(r);
+    if (r === 'end') endAt = (k + 1) * 60;
+  }
+  assert.ok(seen.includes('speech'), 'speech was seen');
+  assert.ok(seen.includes('waiting'), 'waiting was seen');
+  const voiceEnd = 20 * 60 + 30 * 60; // ms when the voice stopped
+  assert.ok(endAt !== null, 'it ended');
+  assert.ok(endAt >= voiceEnd + 700 - 60 && endAt <= voiceEnd + 700 + 120, `end at ${endAt}, voice ended at ${voiceEnd}`);
+});
+
+test('one short click is not speech', () => {
+  const ep = createEndpoint();
+  const pieces = [...Array.from({length: 10}, () => quietPiece()), loudPiece(),
+    ...Array.from({length: 120}, () => quietPiece())];
+  const x = untilDone(ep, pieces);
+  assert.equal(x.r, 'nothing'); // a single loud piece does not start speech
+  assert.ok(!x.seen.includes('speech'));
+});
+
+test('mostMs ends a request that never stops', () => {
+  const ep = createEndpoint({mostMs: 3000});
+  const x = untilDone(ep, Array.from({length: 80}, (_, i) => loudPiece(i * 960)));
+  assert.equal(x.r, 'end');
+  assert.ok(x.ms <= 3060, `end at ${x.ms} ms`);
+  assert.equal(ep.feed(loudPiece()), 'end'); // keeps its answer
+});
+
+test('quietMs can be shorter', () => {
+  const ep = createEndpoint({quietMs: 300});
+  const pieces = [...Array.from({length: 20}, () => quietPiece()),
+    ...Array.from({length: 20}, (_, i) => loudPiece(i * 960)),
+    ...Array.from({length: 30}, () => quietPiece())];
+  const x = untilDone(ep, pieces);
+  assert.equal(x.r, 'end');
+  const voiceEnd = 40 * 60;
+  assert.ok(x.ms >= voiceEnd + 300 - 60 && x.ms <= voiceEnd + 300 + 120, `end at ${x.ms}`);
+});
+
+test('a real spoken request ends soon after the voice', () => {
+  const b = fs.readFileSync(SOUNDS + '2-00.raw');
+  const sound = new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+  let last = 0;
+  for (let i = 0; i < sound.length; i++) if (Math.abs(sound[i]) > 700) last = i;
+  const ep = createEndpoint();
+  const seen = [];
+  let endAt = null;
+  const total = Math.ceil((sound.length + 16000) / 960); // the request, then room
+  for (let k = 0; k < total && endAt === null; k++) {
+    const p = new Int16Array(960);
+    for (let i = 0; i < 960; i++) {
+      const n = k * 960 + i;
+      p[i] = n < sound.length ? sound[n] : Math.round(8 * Math.sin(n * 0.7));
+    }
+    const r = ep.feed(p);
+    seen.push(r);
+    if (r === 'end') endAt = (k + 1) * 60;
+  }
+  assert.ok(seen.includes('speech'), 'speech was seen');
+  assert.ok(endAt !== null, 'it ended');
+  const voiceEnd = last / 16;
+  assert.ok(endAt > voiceEnd + 350, 'not too early');
+  assert.ok(endAt < voiceEnd + 1250, `not too late: ${endAt} vs ${voiceEnd}`);
+});

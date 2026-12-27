@@ -1,0 +1,96 @@
+// Lumos Display, step 11: what a text from the speech recognition means.
+// afterWake(text) -> {woken, rest}: true when the text begins with his name,
+// possibly after one of hey hi hello ok okay so um uh. The name is heard in
+// many ways; not his name: lemons limos lots loans most.
+// repair(text) -> corrects what is often heard wrong (a firm -> Affirm,
+// payol/pay al/pay oil -> pay all). needsFull(text) -> true when only the
+// full Lumos may answer. quit(text) -> 'stop', 'thanks' or null.
+// parts(reply) -> {say, send}: before and after the first line of 3+ dashes.
+
+// One word of his name as it is often heard (step 11 rule A).
+const NAMES = [
+  "lumos's", "lumo's", 'lumos', 'lumus', 'lumas', 'lumis', 'lumoss', 'loomis',
+  'loomos', 'loomus', 'lomos', 'lomas', 'lewmos', 'lumous', 'luminous',
+  'illumos', 'illumas',
+];
+// The name as two words: lou moss, lu mos, loo mos, loo moss, loom us, lum os.
+const TWO = '(?:lou|lu|loo|loom|lum)\\s+(?:moss|mos|us|os)';
+// Words that may stand before the name.
+const FILLER = '(?:hey|hi|hello|okay|ok|so|um|uh)(?![a-z])'; // 'okay' before 'ok'
+// Punctuation that does not matter at the start of the rest.
+const LEAD = /^[\s,.!?:]+/; // blanks and , . ! ? : at the beginning
+
+export function afterWake(text) {
+  const t = String(text ?? '').replace(/’/g, "'").trim(); // the rest keeps its case
+  let low = t.toLowerCase();
+  let cut = 0; // how much of t the filler words have used up
+  // Skip the filler words that may stand before the name (rule A).
+  for (;;) {
+    const m = low.slice(cut).match(new RegExp(`^${FILLER}[\\s,]*`));
+    if (!m) break;
+    cut += m[0].length;
+  }
+  // The name as one word, or as two words; a whole word only, so 'lumosity'
+  // is not 'lumos' and 'limos' is not 'lumis'.
+  const one = new RegExp(`^(?:${NAMES.join('|')})(?![a-z'])`);
+  const two = new RegExp(`^${TWO}(?![a-z])`);
+  const m = low.slice(cut).match(one) || low.slice(cut).match(two);
+  if (!m) return {woken: false, rest: t};
+  // Filler and name occupy the same length in t as in low, so the rest is
+  // taken from t and keeps its capital letters.
+  return {woken: true, rest: t.slice(cut + m[0].length).replace(LEAD, '')};
+}
+
+// Words after which 'a firm' is Affirm, and words before which it is too.
+const AFTER = '\\b(?:owe|pay|my|on|with|to|for)\\s+';
+const BEFORE = '\\s+(?:payments?|loans?|account)\\b';
+
+export function repair(text) {
+  let t = String(text ?? '');
+  // 'a firm'/'a firms' becomes Affirm only in these places (rule A).
+  t = t.replace(new RegExp(`${AFTER}a\\s+firms?\\b`, 'gi'), (all, ...rest) => all.replace(/a\s+firms?\b/i, 'Affirm'));
+  t = t.replace(new RegExp(`\\ba\\s+firms?(?=${BEFORE})`, 'gi'), 'Affirm');
+  // payol, pay al and pay oil become pay all; whole words only.
+  t = t.replace(/\bpay\s?ol\b/gi, 'pay all').replace(/\bpay\s+al\b/gi, 'pay all').replace(/\bpay\s+oil\b/gi, 'pay all');
+  return t;
+}
+
+// Words that only the full Lumos may answer (rule A).
+const FULL = new Set(['pay', 'pays', 'paid', 'paying', 'payment', 'payments', 'affirm',
+  'owe', 'owes', 'owed', 'due', 'loan', 'loans', 'bill', 'bills', 'buy', 'order',
+  'send', 'text', 'message', 'email', 'call', 'remind', 'reminder', 'cancel',
+  'delete', 'stop', 'book', 'schedule', 'turn']);
+// Numbers and number words a text may consist of to be only a number.
+const NUM = new Set(['and', 'number', 'the', 'first', 'second', 'third', 'fourth', 'fifth',
+  'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five',
+  'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen',
+  'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty']);
+
+const words = text => String(text ?? '').toLowerCase().match(/[a-z0-9]+(?:'[a-z]+)?/g) ?? [];
+
+export function needsFull(text) {
+  const ws = words(text);
+  if (ws.some(w => FULL.has(w))) return true; // a whole word: 'repay' is not 'pay'
+  // True when the text consists only of numbers and number words.
+  return ws.length > 0 && ws.every(w => NUM.has(w) || /^\d+$/.test(w));
+}
+
+// 'stop' and 'thanks' exactly, each also with Lumos after it (rule A).
+const STOP = /^(?:stop|be quiet|quiet|shut up|never mind|nevermind|cancel|enough|that's enough)(?: lumos)?$/;
+const THANKS = /^(?:thanks|thank you|that's all|that's it|no thanks|no thank you|goodbye|bye|good night)(?: lumos)?$/;
+
+export function quit(text) {
+  // Commas, points and the like do not matter; the apostrophe stays.
+  const t = String(text ?? '').toLowerCase().replace(/[’]/g, "'").replace(/[, .!?;:]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (STOP.test(t)) return 'stop';
+  if (THANKS.test(t)) return 'thanks';
+  return null;
+}
+
+// What stands before and after the first line of three or more dashes.
+export function parts(reply) {
+  const lines = String(reply ?? '').split('\n');
+  const i = lines.findIndex(l => /^\s*-{3,}\s*$/.test(l));
+  if (i < 0) return {say: String(reply ?? '').trim(), send: ''};
+  return {say: lines.slice(0, i).join('\n').trim(), send: lines.slice(i + 1).join('\n').trim()};
+}
