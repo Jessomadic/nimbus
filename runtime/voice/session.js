@@ -1,0 +1,244 @@
+// Lumos Display, step 13: one conversation.
+// createSession({connection, hear, speak, answer, codec, now, later, cancel})
+// walks a question from the wake word to the spoken answer. States are idle,
+// listening, thinking and talking; every change is sent once as
+// {type:'llm', emotion: state}. It begins with idle, which is not sent.
+import {afterWake, repair, quit} from './words.js';
+import {createEndpoint} from './endpoint.js';
+import {createPlayer} from './player.js';
+import {createSentences} from './sentences.js';
+
+const YES = 'Yes?';
+const STILL = "I'm still working on it.";
+const PHONE = "This takes longer. I'll send it to your phone.";
+const FAILED = 'Something went wrong. Please try again.';
+const STILL_MS = 12000; // a word after this long a wait
+const LATER_MS = 45000; // then the question goes to the phone
+
+export function createSession({connection, hear, speak, answer, codec, now, later, cancel}) {
+  let state = 'idle';
+  let withWord = false; // the listening waits for his name
+  let endpoint = null; // the endpoint of the current listening
+  let pieces = []; // every decoded packet kept since the listening began
+  let turn = 0; // every question gets its own number; old work checks it
+  let controller = null; // the abort controller of the running answer
+  let player = null; // the player of the running answer
+  let notice = null; // the player that says a waiting word
+  let stillTimer = null;
+  let laterTimer = null;
+  let given = false; // the answer gave something to the player already
+  let over = false; // the question ended by itself (later or failure)
+
+  function setState(next) {
+    if (state === next) return;
+    state = next;
+    connection.send({type: 'llm', emotion: next});
+  }
+
+  // The players send through this, so the session sees their start message.
+  const proxy = {
+    screen: connection.screen,
+    sound: p => connection.sound(p),
+    send(m) {
+      if (m && m.type === 'tts' && m.state === 'start') setState('talking');
+      connection.send(m);
+    },
+  };
+
+  function clearTimers() {
+    if (stillTimer) { cancel(stillTimer); stillTimer = null; }
+    if (laterTimer) { cancel(laterTimer); laterTimer = null; }
+  }
+
+  // Interrupt: abort the running answer, stop the player, and everything that
+  // still comes from before is ignored (turn counts it out).
+  function interrupt(code) {
+    turn += 1;
+    clearTimers();
+    if (controller) {
+      const err = new Error(code);
+      err.code = code;
+      controller.abort(err);
+      controller = null;
+    }
+    if (player) { player.stop(); player = null; }
+    if (notice) { notice.stop(); notice = null; }
+    endpoint = null;
+  }
+
+  function startListening(checkWord) {
+    withWord = checkWord;
+    endpoint = createEndpoint();
+    pieces = [];
+    setState('listening');
+  }
+
+  // A sound packet: kept and fed while listening, thrown away in other states.
+  function onSound(packet) {
+    if (state !== 'listening' || !endpoint) return;
+    const samples = codec.decode(packet);
+    pieces.push(samples);
+    const result = endpoint.feed(samples);
+    if (result === 'nothing') { endpoint = null; setState('idle'); }
+    else if (result === 'end') evaluate();
+  }
+
+  // All kept pieces as one 16-bit Buffer for hear().
+  function heardBuffer() {
+    let n = 0;
+    for (const p of pieces) n += p.length;
+    const all = new Int16Array(n);
+    let at = 0;
+    for (const p of pieces) { all.set(p, at); at += p.length; }
+    pieces = [];
+    return Buffer.from(all.buffer, all.byteOffset, all.byteLength);
+  }
+
+  // A waiting word goes out on its own player, so the answer player is not
+  // touched. `after` says what follows the word: thinking while the question
+  // runs on, or idle when the question is over.
+  function sayNotice(text, mine, after) {
+    if (notice) notice.stop();
+    const p = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    notice = p;
+    p.say(text);
+    p.finish();
+    p.done.then(() => {
+      if (notice === p) notice = null;
+      if (mine === turn && after) after();
+    });
+  }
+
+  // The question is asked: the answer text grows through createSentences into
+  // the player, and the waiting words keep their time.
+  function ask(text, mine) {
+    connection.send({type: 'stt', text});
+    given = false;
+    over = false;
+    controller = new AbortController();
+    player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    const sentences = createSentences({
+      onSentence: t => { given = true; player.say(t); },
+    });
+    // The done of the answer player: 'played' leads on, 'silent' is idle,
+    // 'stopped' means an interruption and does nothing.
+    player.done.then(kind => {
+      if (mine !== turn) return;
+      if (kind === 'played') afterPlayed(mine);
+      else if (kind === 'silent') { clearTimers(); player = null; setState('idle'); }
+    });
+    stillTimer = later(() => {
+      stillTimer = null;
+      if (mine === turn && !given) sayNotice(STILL, mine, () => { if (state === 'talking') setState('thinking'); });
+    }, STILL_MS);
+    laterTimer = later(() => {
+      laterTimer = null;
+      if (mine !== turn || given) return;
+      over = true;
+      const err = new Error('later');
+      err.code = 'later';
+      controller.abort(err);
+      controller = null;
+      if (player) { player.stop(); player = null; }
+      sayNotice(PHONE, mine, () => setState('idle'));
+    }, LATER_MS);
+    let promise;
+    try {
+      promise = Promise.resolve(answer(text, {
+        signal: controller.signal,
+        onText: t => { if (mine === turn) sentences.update(t); },
+        onAgain: () => { if (mine === turn) sentences.restart(); },
+      }));
+    } catch {
+      promise = Promise.reject(new Error('answer failed'));
+    }
+    promise.then(
+      full => {
+        if (mine !== turn || over) return;
+        sentences.end(String(full ?? ''));
+        clearTimers();
+        player.finish();
+      },
+      () => {
+        if (mine !== turn || over) return; // an interrupted answer says nothing
+        clearTimers();
+        if (player) { player.stop(); player = null; }
+        sayNotice(FAILED, mine, () => setState('idle'));
+      },
+    );
+  }
+
+  // The answer was played: with followUp listen again without the word.
+  function afterPlayed(mine) {
+    if (mine !== turn) return;
+    clearTimers();
+    player = null;
+    if (connection.screen?.settings?.followUp) startListening(false);
+    else setState('idle');
+  }
+
+  // He has finished talking: the kept pieces are heard and understood.
+  async function evaluate() {
+    const mine = turn;
+    endpoint = null;
+    const buffer = heardBuffer();
+    setState('thinking');
+    let text;
+    try {
+      text = repair(await hear(buffer));
+    } catch {
+      if (mine !== turn) return; // interrupted while hearing
+      sayNotice(FAILED, mine, () => setState('idle'));
+      return;
+    }
+    if (mine !== turn) return;
+    const woken = afterWake(text);
+    let rest = woken.rest; // a name at the beginning is left out in both ways
+    if (withWord && !woken.woken) { setState('idle'); return; } // a false alarm
+    if (withWord && !rest) { // only his name: Yes?, then listen without the word
+      controller = new AbortController();
+      player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+      player.say(YES);
+      player.finish();
+      player.done.then(kind => {
+        if (mine !== turn) return;
+        player = null;
+        if (kind === 'played') startListening(false);
+        else setState('idle');
+      });
+      return;
+    }
+    if (!rest) { setState('idle'); return; }
+    if (quit(rest) !== null) { setState('idle'); return; } // stop or thanks
+    ask(rest, mine);
+  }
+
+  connection.on('message', m => {
+    if (!m || m.type !== 'listen' && m.type !== 'abort') return;
+    if (m.type === 'abort') {
+      interrupt('interrupted');
+      setState('idle');
+      return;
+    }
+    if (m.state === 'detect') {
+      interrupt('interrupted');
+      startListening(true);
+    } else if (m.state === 'start') {
+      if (state === 'listening') return; // already listening
+      interrupt('interrupted');
+      startListening(false);
+    } else if (m.state === 'stop') {
+      if (state === 'listening' && endpoint) evaluate();
+    }
+  });
+  connection.on('sound', onSound);
+  connection.on('close', () => {
+    interrupt('gone');
+    setState('idle');
+  });
+
+  return {
+    state: () => state,
+    stop() { interrupt('interrupted'); setState('idle'); },
+  };
+}

@@ -1,0 +1,193 @@
+// Tests of step 13: one conversation, from the wake word to the answer.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {createSession} from '../runtime/voice/session.js';
+
+const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(r => setImmediate(r)); };
+const clock = () => {
+  let at = 0, id = 0;
+  const timers = new Map();
+  return {
+    now: () => at,
+    later: (f, ms) => { timers.set(++id, {f, at: at + Math.max(0, ms || 0)}); return id; },
+    cancel: n => timers.delete(n),
+    timers,
+    async go(ms) {
+      const end = at + ms;
+      for (;;) {
+        await settle();
+        const n = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!n) break;
+        at = Math.max(at, n[1].at);
+        timers.delete(n[0]);
+        n[1].f();
+      }
+      at = end;
+      await settle();
+    },
+  };
+};
+const LOUD = Buffer.from([1]), QUIET = Buffer.from([0]);
+const DEFAULT = async (t, o) => { o.onText('One. Two '); return 'One. Two three.'; };
+
+function setup(o = {}) {
+  const c = clock(), sent = [], spoken = [], asked = [], heard = [];
+  const conn = new EventEmitter();
+  conn.screen = {settings: {followUp: true, ...o.settings}};
+  conn.send = m => sent.push(m);
+  conn.sound = () => {};
+  const texts = [...(o.texts || [])];
+  const s = createSession({
+    connection: conn,
+    hear: async b => { heard.push(b.length); const t = texts.shift(); if (t instanceof Error) throw t; return typeof t === 'function' ? t() : t ?? ''; },
+    speak: async t => { spoken.push(t); return Buffer.alloc(24 * 2 * 120, 1); },
+    answer: (t, a) => { asked.push({t, a}); return (o.answer || DEFAULT)(t, a); },
+    now: c.now, later: c.later, cancel: c.cancel,
+    codec: {
+      decode: p => { const x = new Int16Array(960); if (p[0]) for (let i = 0; i < 960; i++) x[i] = i % 2 ? 6000 : -6000; return x; },
+      encode: () => Buffer.from([1]),
+    },
+  });
+  const msg = m => conn.emit('message', m);
+  const say = async (loud = 10) => {
+    for (let i = 0; i < 4; i++) conn.emit('sound', QUIET);
+    for (let i = 0; i < loud; i++) conn.emit('sound', LOUD);
+    for (let i = 0; i < 14; i++) conn.emit('sound', QUIET);
+    await settle();
+  };
+  const states = () => sent.filter(m => m.type === 'llm').map(m => m.emotion);
+  return {c, s, conn, sent, spoken, asked, heard, msg, say, states};
+}
+const wake = {type: 'listen', state: 'detect'}, tap = {type: 'listen', state: 'start'};
+
+test('a question from beginning to end, with the states in order', async () => {
+  const x = setup({texts: ["Lumos, what's the weather?"]});
+  assert.equal(x.s.state(), 'idle', 'it begins with idle');
+  x.msg(wake);
+  assert.equal(x.s.state(), 'listening');
+  await x.say();
+  assert.deepEqual(x.asked.map(a => a.t), ["what's the weather?"]);
+  assert.ok(x.heard[0] >= 960 * 2 * 18, 'all pieces are heard');
+  assert.deepEqual(x.sent.find(m => m.type === 'stt'), {type: 'stt', text: "what's the weather?"});
+  assert.equal(x.s.state(), 'talking');
+  await x.c.go(3000);
+  assert.deepEqual(x.spoken, ['One.', 'Two three.']);
+  assert.deepEqual(x.states(), ['listening', 'thinking', 'talking', 'listening']);
+  assert.equal(x.c.timers.size, 0, 'no timer stays');
+});
+
+test('a false alarm ends silently', async () => {
+  const x = setup({texts: ['The lamp is broken.']});
+  x.msg(wake);
+  await x.say();
+  assert.deepEqual([x.asked, x.spoken], [[], []]);
+  assert.deepEqual(x.states(), ['listening', 'thinking', 'idle']);
+  assert.equal(x.sent.some(m => m.type === 'stt' || m.type === 'tts'), false);
+});
+
+test('only his name: Yes?, then the request', async () => {
+  const x = setup({texts: ['Lumos.', 'what time is it'], settings: {followUp: false}});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(2000);
+  assert.deepEqual(x.spoken, ['Yes?']);
+  assert.equal(x.s.state(), 'listening');
+  await x.say();
+  assert.equal(x.asked[0].t, 'what time is it');
+  await x.c.go(3000);
+  assert.equal(x.s.state(), 'idle', 'without followUp it ends after the answer');
+});
+
+test('a tap needs no word; stop evaluates at once; mishearings are repaired', async () => {
+  const x = setup({texts: ['what do I owe a firm this month']});
+  x.msg(tap);
+  assert.equal(x.s.state(), 'listening');
+  for (let i = 0; i < 6; i++) x.conn.emit('sound', LOUD);
+  x.msg({type: 'listen', state: 'stop'});
+  await settle();
+  assert.equal(x.asked[0].t, 'what do I owe Affirm this month');
+});
+
+test('stop and thanks end it without a word', async () => {
+  for (const t of ['Lumos, stop.', 'Lumos, never mind', 'Lumos thank you']) {
+    const x = setup({texts: [t]});
+    x.msg(wake);
+    await x.say();
+    assert.equal(x.s.state(), 'idle', t);
+    assert.deepEqual([x.asked, x.spoken], [[], []], t);
+  }
+});
+
+test('interrupted while he talks, and while he thinks', async () => {
+  const x = setup({
+    texts: ['Lumos, tell me a story', 'Lumos, the weather'],
+    answer: async (t, a) => { a.onText('Once upon a time. '); return t.includes('story') ? new Promise(() => {}) : 'Sunny.'; },
+  });
+  x.msg(wake);
+  await x.say();
+  await x.c.go(100);
+  assert.equal(x.s.state(), 'talking');
+  x.msg({type: 'abort'});
+  await settle();
+  assert.equal(x.s.state(), 'idle');
+  assert.equal(x.asked[0].a.signal.aborted, true);
+  assert.equal(x.asked[0].a.signal.reason.code, 'interrupted');
+  const n = x.spoken.length;
+  x.asked[0].a.onText('Once upon a time. It was blue. ');
+  await x.c.go(3000);
+  assert.equal(x.spoken.length, n, 'nothing more is played');
+  assert.equal(x.s.state(), 'idle');
+});
+
+test('the screen goes away', async () => {
+  const x = setup({texts: ['Lumos, long one'], answer: () => new Promise(() => {})});
+  x.msg(wake);
+  await x.say();
+  x.conn.emit('close');
+  await settle();
+  assert.equal(x.asked[0].a.signal.reason.code, 'gone');
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('text that is taken back is not spoken', async () => {
+  const x = setup({texts: ['Lumos, hi'], answer: async (t, a) => { a.onText('I look that'); a.onAgain(); a.onText('Here it is. '); return 'Here it is.'; }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(2000);
+  assert.deepEqual(x.spoken, ['Here it is.']);
+});
+
+test('a long wait: a word after 12 s, the phone after 45 s', async () => {
+  const x = setup({texts: ['Lumos, plan my trip'], answer: () => new Promise(() => {})});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(11900);
+  assert.deepEqual(x.spoken, []);
+  await x.c.go(200);
+  assert.deepEqual(x.spoken, ["I'm still working on it."]);
+  await x.c.go(20000);
+  assert.equal(x.spoken.length, 1, 'the word is said once');
+  assert.equal(x.asked[0].a.signal.aborted, false);
+  await x.c.go(13000);
+  assert.equal(x.asked[0].a.signal.reason?.code, 'later');
+  assert.equal(x.spoken[1], "This takes longer. I'll send it to your phone.");
+  await x.c.go(3000);
+  assert.equal(x.s.state(), 'idle');
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('something fails', async () => {
+  const x = setup({texts: ['Lumos, hi'], answer: async () => { throw new Error('model broke'); }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(3000);
+  assert.deepEqual(x.spoken, ['Something went wrong. Please try again.']);
+  assert.equal(x.s.state(), 'idle');
+  const y = setup({texts: [new Error('no service')]});
+  y.msg(wake);
+  await y.say();
+  await y.c.go(3000);
+  assert.deepEqual(y.spoken, ['Something went wrong. Please try again.']);
+  assert.equal(y.s.state(), 'idle');
+});
