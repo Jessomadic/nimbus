@@ -115,11 +115,30 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     });
   };
 
+  // Step 18b: the settings a screen must apply, sent as one message. An error of
+  // a connection never comes out.
+  const sendSettings = conn => {
+    const s = conn.screen?.settings;
+    if (!s) return;
+    try { conn.send?.({type: 'lumos', volume: s.volume, brightness: s.brightness, dim_minutes: s.dimMinutes}); } catch { /* the connection is gone */ }
+  };
+
+  // Step 18b: end every open connection of this screen, also one that is still
+  // waiting for Opus (without a session) and one that is just being answered.
+  const closeConnections = id => {
+    for (const e of [...sessions]) {
+      if (e.conn.screen?.id !== id) continue;
+      try { e.session?.stop(); } catch { /* the session is gone */ }
+      try { e.conn.close(); } catch { /* the connection is gone */ }
+    }
+  };
+
   // One connection: the codec is made while the screen may already send; the sound
   // that arrives before is kept. After close both are freed.
   function connect(conn) {
     const entry = {conn, session: null, closed: false, decoder: null, encoder: null};
     sessions.add(entry);
+    sendSettings(conn); // step 18b: once at the beginning of every connection
     const held = [];
     let attached = false;
     conn.on('message', m => { if (!attached) held.push(['message', m]); });
@@ -222,6 +241,27 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     },
     // The screens are made when they are first needed, also while voice is off.
     get screens() { return getScreens(); },
+    // Step 18b: the screen controls of the owner. Errors of screens (unknown_code,
+    // not_found ...) come out as they are; an error of a connection never does.
+    approveScreen(code, name) {
+      const screen = getScreens().approve(code, name);
+      closeConnections(screen.id); // the same device paired anew: its old connection ends
+      return screen;
+    },
+    updateScreen(id, {name, settings} = {}) {
+      const screen = getScreens().update(id, {name, settings});
+      for (const e of [...sessions]) {
+        if (e.conn.screen?.id !== id) continue;
+        e.conn.screen = screen; // followUp counts from the next answer on
+        if (settings !== undefined) sendSettings(e.conn); // step 18b: B
+      }
+      return screen;
+    },
+    removeScreen(id) {
+      const existed = getScreens().remove(id);
+      if (existed) closeConnections(id); // also when it is just being answered
+      return existed;
+    },
     // True when somebody still waits for this task; false when nothing runs.
     voiceReply(x) { return answers.voiceReply(x); },
     // Events of Nimbus that concern a spoken answer. Never throws.

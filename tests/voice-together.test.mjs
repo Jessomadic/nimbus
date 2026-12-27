@@ -313,3 +313,56 @@ test('a taken port: the finder failure stays in lastError and the gateway goes o
   assert.equal(y.v.status().listening, true);
   assert.match(y.v.status().lastError || '', /^finder: /);
 });
+
+// Step 18b: the settings reach the screen, and a removed or re-paired screen is
+// out at once, also in the middle of an answer.
+test('settings: the screen gets them at the start, after an update, and never for a name', async t => {
+  const x = await make({texts: ['Lumos, hello.'], turn: async () => { await new Promise(() => {}); }});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await s.until(() => s.ws.json.some(m => m.type === 'lumos'), 'the settings');
+  const settings = () => s.ws.json.filter(m => m.type === 'lumos');
+  assert.deepEqual([settings()[0].volume, settings()[0].brightness, settings()[0].dim_minutes], [70, 80, 5]);
+  const id = x.v.screens.list()[0].id;
+  x.v.updateScreen(id, {settings: {volume: 55, dimMinutes: 9}});
+  await s.until(() => settings().length === 2, 'the changed settings');
+  assert.deepEqual([settings()[1].volume, settings()[1].brightness, settings()[1].dim_minutes], [55, 80, 9]);
+  x.v.updateScreen(id, {name: 'Kitchen'});
+  await wait(100);
+  assert.equal(settings().length, 2, 'a new name is no setting');
+  assert.equal(x.v.screens.get(id).name, 'Kitchen');
+});
+
+test('removed in the middle of an answer; paired anew ends the old connection', async t => {
+  let live;
+  const x = await make({texts: ['Lumos, tell me a story.'], turn: async (n, a) => { live = a; await new Promise(() => {}); }});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await s.until(() => s.ws.json.some(m => m.type === 'lumos'), 'the settings');
+  const id = x.v.screens.list()[0].id;
+  await speakTo(s.ws);
+  await s.until(() => live, 'the answer starts');
+  let gone = 0;
+  s.ws.on('close', () => gone++);
+  assert.equal(x.v.removeScreen(id), true);
+  await wait(250);
+  assert.equal(gone, 1, 'the removed screen is out at once');
+  assert.equal(live.signal.aborted, true, 'the answer stops with it');
+  assert.deepEqual(x.v.status().connected, []);
+  assert.equal(x.v.removeScreen(id), false);
+  assert.throws(() => x.v.updateScreen(id, {name: 'x'}), e => e.code === 'not_found');
+  assert.throws(() => x.v.approveScreen('000000', 'x'), e => e.code === 'unknown_code');
+  // The same device paired anew keeps its id and ends its old connection.
+  const y = await make({texts: ['Lumos, hello.'], turn: async () => { await new Promise(() => {}); }});
+  t.after(async () => { await y.v.stop(); y.db.close(); fs.rmSync(y.dir, {recursive: true, force: true}); });
+  const q = await enter(y);
+  const old = y.v.screens.list()[0];
+  let out = 0;
+  q.ws.on('close', () => out++);
+  const {code} = y.v.screens.contact({deviceId: device['device-id'], clientId: 'another-client-secret-number'});
+  const now = y.v.approveScreen(code, 'New');
+  assert.equal(now.id, old.id);
+  assert.equal(now.name, 'New');
+  await wait(250);
+  assert.equal(out, 1, 'the old connection of a newly paired device is closed');
+});

@@ -1042,10 +1042,10 @@ lumosContext.start().catch(error=>console.error('Lumos history:',error.message))
 const voiceOwner=(req,res)=>adminAuth(req)||(OWNER_MODE?req.user?.username===OWNER_USERNAME:!ACCOUNTS)||(json(res,403,{error:'Only the owner may use the voice controls'}),false);
 const voiceScreenError=(error,res)=>json(res,error.code==='unknown_code'||error.code==='not_found'?404:400,{error:error.message});
 route('GET','/api/voice',async(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,{...voice.status(),speech:await speech.ready(),screens:voice.screens.list(),waiting:voice.screens.waiting(),rights:config().voice.rights});});
-route('POST','/api/voice/approve',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.screens.approve(b.code,b.name));}catch(error){voiceScreenError(error,res);}});
+route('POST','/api/voice/approve',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.approveScreen(b.code,b.name));}catch(error){voiceScreenError(error,res);}});
 route('POST','/api/voice/refuse',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);json(res,200,{ok:voice.screens.refuse(b.code)===true});});
-route('PATCH','/api/voice/screens/:id',async(req,res,p)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.screens.update(Number(p.id),b));}catch(error){voiceScreenError(error,res);}});
-route('DELETE','/api/voice/screens/:id',(req,res,p)=>{if(!voiceOwner(req,res))return;json(res,200,{ok:voice.screens.remove(Number(p.id))===true});});
+route('PATCH','/api/voice/screens/:id',async(req,res,p)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.updateScreen(Number(p.id),b));}catch(error){voiceScreenError(error,res);}});
+route('DELETE','/api/voice/screens/:id',(req,res,p)=>{if(!voiceOwner(req,res))return;json(res,200,{ok:voice.removeScreen(Number(p.id))===true});});
 lumosSchedules.start();
 route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
 // The lumos-memory server's CLI modes (integration/lumos-memory/server.py).
