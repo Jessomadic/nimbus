@@ -91,6 +91,29 @@ test('step 20: a pause is told once, and again after more speech', () => {
   assert.equal(ep.feed(LOUD), 'end');
 });
 
+test('step 38: cut tells whether the end came from mostMs while he spoke', () => {
+  // Cut off: mostMs ends the listening while the last piece is still loud.
+  const ep = createEndpoint({mostMs: 3000});
+  assert.equal(ep.cut(), false, 'before any end');
+  for (let i = 0; i < 5; i++) ep.feed(quietPiece());
+  let r;
+  for (let i = 0; i < 60; i++) r = ep.feed(loudPiece(i * 960));
+  assert.equal(r, 'end');
+  assert.equal(ep.cut(), true, 'he was still speaking');
+  // Not cut off: the end came from the quiet after his voice.
+  const y = createEndpoint();
+  for (let i = 0; i < 5; i++) y.feed(quietPiece());
+  for (let i = 0; i < 20; i++) y.feed(loudPiece(i * 960));
+  let r2;
+  for (let i = 0; i < 20; i++) r2 = y.feed(quietPiece());
+  assert.equal(r2, 'end');
+  assert.equal(y.cut(), false);
+  // 'nothing' is no end of speech, so nothing is cut.
+  const z = createEndpoint();
+  for (let i = 0; i < 130; i++) z.feed(quietPiece());
+  assert.equal(z.cut(), false);
+});
+
 test('a real spoken request ends soon after the voice', () => {
   const b = fs.readFileSync(SOUNDS + '2-00.raw');
   const sound = new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));

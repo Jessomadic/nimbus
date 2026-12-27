@@ -72,13 +72,24 @@ export function findWake(text) {
 const AFTER = '\\b(?:owe|pay|my|on|with|to|for)\\s+';
 const BEFORE = '\\s+(?:payments?|loans?|account)\\b';
 
+// Step 38: 'pay al' and the like become 'pay all' only where the phrase
+// stands alone: the sentence ends there, or only please/now follows (with or
+// without a comma) and then it ends, or due payment(s)/my due payment(s)
+// follows. 'pay Al 50 dollars' and 'pay oil bill' stay the same.
+const ALONE = '(?=\\s*(?:[.!?]|$)'
+  + '|\\s*,?\\s+(?:please|now)\\s*(?:[.!?]|$)'
+  + '|\\s+(?:my\\s+)?due\\s+payments?\\b)';
+
 export function repair(text) {
   let t = String(text ?? '');
   // 'a firm'/'a firms' becomes Affirm only in these places (rule A).
   t = t.replace(new RegExp(`${AFTER}a\\s+firms?\\b`, 'gi'), (all, ...rest) => all.replace(/a\s+firms?\b/i, 'Affirm'));
   t = t.replace(new RegExp(`\\ba\\s+firms?(?=${BEFORE})`, 'gi'), 'Affirm');
-  // payol, pay al and pay oil become pay all; whole words only.
-  t = t.replace(/\bpay\s?ol\b/gi, 'pay all').replace(/\bpay\s+al\b/gi, 'pay all').replace(/\bpay\s+oil\b/gi, 'pay all');
+  // payol, pay ol, pay al and pay oil become pay all; whole words only, and
+  // only where the phrase stands alone (step 38).
+  t = t.replace(new RegExp(`\\bpay\\s?ol\\b${ALONE}`, 'gi'), 'pay all');
+  t = t.replace(new RegExp(`\\bpay\\s+al\\b${ALONE}`, 'gi'), 'pay all');
+  t = t.replace(new RegExp(`\\bpay\\s+oil\\b${ALONE}`, 'gi'), 'pay all');
   return t;
 }
 

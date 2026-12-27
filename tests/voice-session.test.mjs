@@ -461,3 +461,54 @@ test('step 16b: onListen is called when the state changes to listening, errors i
   s.stop();
   assert.equal(s.state(), 'idle');
 });
+
+// Step 38: a listening lasts up to 60 s, and a cut-off request is never asked.
+const shout = (x, loud) => {
+  for (let i = 0; i < 4; i++) x.conn.emit('sound', QUIET);
+  for (let i = 0; i < loud; i++) x.conn.emit('sound', LOUD);
+};
+
+test('step 38: a long request is heard completely, up to sixty seconds', async () => {
+  const x = setup({texts: ['Lumos, pay all my due payments'], settings: {followUp: false}});
+  x.msg(wake);
+  shout(x, 950); // 57 s of voice, less than the 60 s limit
+  for (let i = 0; i < 14; i++) x.conn.emit('sound', QUIET); // then quiet: the end
+  await settle();
+  assert.equal(x.asked.length, 1, 'the long request is asked');
+  assert.equal(x.asked[0].t, 'pay all my due payments');
+  assert.ok(x.heard[0] >= 950 * 1920, 'only ' + x.heard[0] + ' bytes were heard');
+  await x.c.go(3000);
+  assert.equal(x.s.state(), 'idle');
+  x.s.stop();
+});
+
+test('step 38: cut off with his name, the request is not asked and too long is said', async () => {
+  const x = setup({texts: ['Lumos, pay all my due payments'], settings: {followUp: false}});
+  x.msg(wake);
+  shout(x, 1000); // 60 s of voice: mostMs ends it while he still speaks
+  await settle();
+  assert.deepEqual(x.asked, [], 'a cut-off request is carried out');
+  await x.c.go(3000);
+  assert.deepEqual(x.spoken, ['That was too long for me. Please say it in shorter pieces.']);
+  assert.equal(x.s.state(), 'idle');
+  x.s.stop();
+});
+
+test('step 38: cut off is the television without his name, and a false alarm with', async () => {
+  // Without the word check: idle at once, no word, nothing heard.
+  const x = setup({texts: ['Lumos, pay all my due payments']});
+  x.msg(tap);
+  shout(x, 1000);
+  await settle();
+  assert.deepEqual([x.asked, x.spoken, x.heard], [[], [], []], 'the television is answered');
+  assert.equal(x.s.state(), 'idle');
+  x.s.stop();
+  // With the word check but no name in it: idle like every false alarm.
+  const y = setup({texts: ['and now the weather']});
+  y.msg(wake);
+  shout(y, 1000);
+  await settle();
+  assert.deepEqual([y.asked, y.spoken], [[], []]);
+  assert.equal(y.s.state(), 'idle');
+  y.s.stop();
+});

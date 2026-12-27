@@ -18,6 +18,8 @@
 // for all kept pieces each time, because the noise is only known after a
 // moment. Speech has begun when among the last 12 pieces two loud ones lie
 // at most 4 apart; the quiet time counts from the last loud piece.
+// Step 38: the object also has cut(): true when the end came only because of
+// mostMs while the last piece was still loud, so he was cut off mid-speech.
 
 const PIECE_MS = 60; // 960 samples at 16,000 per second
 
@@ -33,6 +35,7 @@ export function createEndpoint({quietMs = 660, startMs = 6000, mostMs = 15000, p
   let pieces = 0; // pieces fed so far
   let lastLoudMs = -1; // when the last loud piece ended
   let paused = false; // the pause has already been told
+  let cutOff = false; // step 38: the end came from mostMs while he spoke
 
   function feed(samples) {
     if (state === 'end' || state === 'nothing') return state; // keeps its answer
@@ -68,12 +71,15 @@ export function createEndpoint({quietMs = 660, startMs = 6000, mostMs = 15000, p
     }
     if (state === 'speech') {
       // Step 20 (B): the pause is told once; a loud piece arms it again.
-      if (elapsed - lastLoudMs >= quietMs || elapsed >= mostMs) state = 'end';
+      // Step 38: an end from mostMs while the last piece is loud means he was
+      // still speaking; cut() then tells it.
+      if (elapsed >= mostMs) { state = 'end'; cutOff = loud[loud.length - 1]; }
+      else if (elapsed - lastLoudMs >= quietMs) state = 'end';
       else if (loud[loud.length - 1]) paused = false;
       else if (!paused && elapsed - lastLoudMs >= pauseMs) { paused = true; return 'pause'; }
     }
     return state;
   }
 
-  return {feed};
+  return {feed, cut: () => cutOff}; // step 38: cut() is true after a cut-off end
 }

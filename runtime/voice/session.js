@@ -12,6 +12,7 @@ const YES = 'Yes?';
 const STILL = "I'm still working on it.";
 const PHONE = "This takes longer. I'll send it to your phone.";
 const FAILED = 'Something went wrong. Please try again.';
+const TOOLONG = 'That was too long for me. Please say it in shorter pieces.'; // step 38
 const STILL_MS = 12000; // a word after this long a wait
 const LATER_MS = 45000; // then the question goes to the phone
 
@@ -98,7 +99,8 @@ export function createSession({connection, hear, speak, answer, codec,
 
   function startListening(checkWord) {
     withWord = checkWord;
-    endpoint = createEndpoint();
+    endpoint = createEndpoint({mostMs: 60000}); // step 38: up to 60 s of listening
+
     pieces = [];
     premade = null; // step 20 (C): a new listening forgets it
     setState('listening');
@@ -263,8 +265,12 @@ export function createSession({connection, hear, speak, answer, codec,
   // He has finished talking: the kept pieces are heard and understood.
   async function evaluate() {
     const mine = turn;
+    const cutOff = endpoint ? endpoint.cut() : false; // step 38: was he cut off?
     endpoint = null;
     clearSilence(); // step 13c: the listening has ended
+    // Step 38: a listening cut off by mostMs is no request. Without his name
+    // it is the television: idle at once, without a word.
+    if (cutOff && !withWord) { setState('idle'); return; }
     // Step 20 (C): the text made during the pause is used instead of a new
     // call of hear(); an error of it counts like an error of hear().
     const pending = premade;
@@ -285,6 +291,9 @@ export function createSession({connection, hear, speak, answer, codec,
     const woken = withWord ? findWake(text) : afterWake(text);
     let rest = woken.rest; // a name at the beginning is left out in both ways
     if (withWord && !woken.woken) { setState('idle'); return; } // a false alarm
+    // Step 38: cut off with his name: the sound was heard, but the request is
+    // never asked, not even a part of it; too long, in shorter pieces.
+    if (cutOff && withWord) { sayNotice(TOOLONG, mine, () => setState('idle')); return; }
     if (withWord && !rest) { // only his name: Yes?, then listen without the word
       controller = new AbortController();
       player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});

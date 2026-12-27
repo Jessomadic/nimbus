@@ -60,8 +60,27 @@ test('repair fixes Affirm and pay all only in their places', () => {
   assert.equal(repair('a firm grip'), 'a firm grip'); // no trigger
   assert.equal(repair('payol.'), 'pay all.');
   assert.equal(repair('Pay al now'), 'pay all now');
-  assert.equal(repair('pay oil for me'), 'pay all for me');
+  assert.equal(repair('pay oil for me'), 'pay oil for me'); // step 38: not alone
   assert.equal(repair('play oil music'), 'play oil music'); // not pay oil
+});
+
+test('step 38: pay all is repaired only where the phrase stands alone', () => {
+  // Nothing else may change: a payment request must never get another meaning.
+  for (const t of ['pay Al 50 dollars', 'pay Al back', 'pay oil bill', 'pay the oil bill',
+    'Pay Al for the couch', 'pay Al and 3', 'pay Al, 50 dollars', 'pay Al please and Bob']) {
+    assert.equal(repair(t), t, 'changed: ' + t);
+  }
+  // The sentence ends, or only please/now follows, or due payment(s) follows.
+  assert.equal(repair('pay al'), 'pay all');
+  assert.equal(repair('Pay oil.'), 'pay all.');
+  assert.equal(repair('payol'), 'pay all');
+  assert.equal(repair('pay ol!'), 'pay all!');
+  assert.equal(repair('Lumos, pay al please.'), 'Lumos, pay all please.');
+  assert.equal(repair('pay al, please'), 'pay all, please');
+  assert.equal(repair('Pay al now'), 'pay all now');
+  assert.equal(repair('pay al my due payments'), 'pay all my due payments');
+  assert.equal(repair('pay al due payments for December'), 'pay all due payments for December');
+  assert.equal(repair('pay all 50'), 'pay all 50');
 });
 
 test('needsFull sees the words that need the full Lumos', () => {
