@@ -125,6 +125,21 @@ export function quit(text) {
   return null;
 }
 
+// Step 44: the feelings the screen can show. A model may begin an answer with
+// one of them in square brackets; the word is never spoken, sent or remembered.
+export const MOODS = ['happy', 'excited', 'proud', 'confused', 'sorry', 'surprised'];
+
+// splitMood(text) -> {mood, text}: when the text begins (blanks allowed) with
+// one of MOODS in square brackets, in any case, mood is the word in lower case
+// and text is what follows without blanks in front. Otherwise mood is null and
+// the text is unchanged; no text at all gives ''.
+export function splitMood(text) {
+  const t = String(text ?? '');
+  const m = t.match(new RegExp(`^\\s*\\[(${MOODS.join('|')})\\]`, 'i'));
+  if (!m) return {mood: null, text: t};
+  return {mood: m[1].toLowerCase(), text: t.slice(m[0].length).replace(/^\s+/, '')};
+}
+
 // What stands before and after the first line of three or more dashes.
 export function parts(reply) {
   const lines = String(reply ?? '').split('\n');

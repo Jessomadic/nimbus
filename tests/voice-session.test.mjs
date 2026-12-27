@@ -622,3 +622,57 @@ test('spoken on after a noise in the pause: all pieces are heard again', async (
   assert.ok(heard.at(-1) >= 60 * 1920, 'the beginning is missing: ' + heard.map(n => n / 1920));
   s.stop();
 });
+
+// --- Step 44: the feeling that fits the answer ---------------------------------
+const emos = x => x.sent.filter(m => m.type === 'llm').map(m => m.emotion);
+
+test('step 44: the feeling goes out right after talking, only the first one', async () => {
+  const x = setup({texts: ["Lumos, what's the weather?"], answer: async (t, a) => {
+    a.onMood('happy');
+    a.onMood('excited'); // only the first feeling of a question counts
+    return 'One. Two three.';
+  }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(3000);
+  const e = emos(x);
+  const at = e.indexOf('talking');
+  assert.ok(at >= 0, 'he talks');
+  assert.equal(e[at + 1], 'happy', 'the feeling follows the talking state');
+  assert.equal(e.filter(v => v === 'happy').length, 1);
+  assert.equal(e.includes('excited'), false, 'the second feeling is ignored');
+  x.s.stop();
+});
+
+test('step 44: an interruption forgets the waiting feeling', async () => {
+  const x = setup({texts: ["Lumos, what's the weather?", 'Lumos, and the sun?'], answer: async (t, a) => {
+    if (t === "what's the weather?") { a.onMood('sorry'); return new Promise(() => {}); }
+    return 'Sunny.';
+  }});
+  x.msg(wake);
+  await x.say();
+  assert.equal(x.asked.length, 1, 'the first question is asked');
+  x.msg({type: 'abort'}); // the interruption forgets the waiting feeling
+  assert.equal(x.s.state(), 'idle');
+  x.msg(wake); // a new question
+  await x.say();
+  await x.c.go(3000);
+  const e = emos(x);
+  assert.equal(e.includes('sorry'), false, 'the waiting feeling is forgotten');
+  assert.ok(e.includes('talking'), 'the new answer is talked');
+  x.s.stop();
+});
+
+test('step 44: a failure forgets the waiting feeling', async () => {
+  const x = setup({texts: ["Lumos, what's the weather?"], answer: async (t, a) => {
+    a.onMood('sorry');
+    throw new Error('no');
+  }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(3000);
+  assert.equal(emos(x).includes('sorry'), false, 'the failure forgets the feeling');
+  assert.match(x.spoken.join(' '), /went wrong/, 'the failure is spoken');
+  assert.equal(x.s.state(), 'idle');
+  x.s.stop();
+});

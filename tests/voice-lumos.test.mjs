@@ -275,3 +275,48 @@ test('step 43: the prompt keeps the last eight quick answers and the notices, in
   assert.ok(!p.includes('thing number 2.'),'only the last eight quick answers');
   assert.ok(p.indexOf('garage door')>p.indexOf('thing number 6.')&&p.indexOf('garage door')<p.indexOf('thing number 7.'),'together in order of time');
 });
+
+// --- Step 44: the feeling word never leaves the screen -------------------------
+test('step 44: the reply goes to the voice without the word, with the mood',async t=>{
+  const f=await make(t);
+  const run=(await f.lumos.heard({id:id(1),text:'how did it go'})).runId;
+  f.finishRun(run,'[proud] Everything is paid.');
+  await f.lumos.deliver();
+  assert.deepEqual(f.spoken,[{runId:run,say:'Everything is paid.',mood:'proud'}]);
+  assert.deepEqual(notes(f),[{id:'cmd-spoken-'+run,text:'Everything is paid.',state:'speaking'}],'the note keeps the spoken text without the word');
+  assert.equal(f.delivery(run).state,'replied');
+});
+
+test('step 44: without a feeling the voice call stays as it was',async t=>{
+  const f=await make(t);
+  const run=(await f.lumos.heard({id:id(1),text:'how are you'})).runId;
+  f.finishRun(run,'I am fine.');
+  await f.lumos.deliver();
+  assert.deepEqual(f.spoken,[{runId:run,say:'I am fine.'}],'no mood key when there is none');
+});
+
+test('step 44: the prompt tells the model about the six feelings',async t=>{
+  const f=await make(t);
+  const run=(await f.lumos.heard({id:id(1),text:'hello'})).runId;
+  const p=f.runs().find(r=>r.id===run).prompt;
+  assert.match(p,/Your body can show a feeling/);
+  for(const m of ['happy','excited','proud','confused','sorry','surprised'])assert.ok(p.includes('['+m+']'),m);
+  assert.ok(p.includes('It is not read aloud'));
+});
+
+test('step 44: the word never reaches iMessage or the memory',async t=>{
+  const f=await on(t);
+  const replies=['[Sorry] Nike has failed.\n---\n1 Nike $20','[Happy] All done.','[Proud] Look at this.'];
+  for(let i=1;i<=3;i++){
+    const run=(await f.lumos.heard({id:id(i),text:'question '+i})).runId;
+    f.finishRun(run,replies[i-1]);
+    await f.lumos.deliver();
+  }
+  const all=f.texts().map(x=>JSON.stringify(x)).join(' ');
+  assert.doesNotMatch(all,/sorry|happy|proud/i,'the word is never sent by iMessage');
+  assert.equal(reviews(f).length,1,'the third reply starts the review');
+  const x=JSON.parse(reviews(f)[0].exchanges);
+  const lumos=x.map(e=>e.lumos||'').join(' ');
+  assert.doesNotMatch(lumos,/sorry|happy|proud/i,'the memory keeps the reply without the word');
+  assert.match(lumos,/Nike has failed/,'the reply is still remembered');
+});

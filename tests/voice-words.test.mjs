@@ -1,7 +1,7 @@
 // Tests of runtime/voice/words.js (Lumos Display, step 11).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {afterWake, findWake, repair, needsFull, quit, parts} from '../runtime/voice/words.js';
+import {afterWake, findWake, repair, needsFull, quit, parts, MOODS, splitMood} from '../runtime/voice/words.js';
 
 test('afterWake finds the name and keeps what follows', () => {
   assert.deepEqual(afterWake('Lumos, what is the time?'), {woken: true, rest: 'what is the time?'});
@@ -110,6 +110,20 @@ test('quit knows stop and thanks and nothing else', () => {
     'good night lamp off', 'quiet down later']) {
     assert.equal(quit(t), null, t);
   }
+});
+
+test('step 44: splitMood takes the feeling word at the beginning', () => {
+  assert.deepEqual(MOODS, ['happy', 'excited', 'proud', 'confused', 'sorry', 'surprised']);
+  assert.deepEqual(splitMood('[Sorry]\nI can not.'), {mood: 'sorry', text: 'I can not.'});
+  assert.deepEqual(splitMood('[happy] It is Canberra.'), {mood: 'happy', text: 'It is Canberra.'});
+  assert.deepEqual(splitMood('  [EXCITED]  Yes!'), {mood: 'excited', text: 'Yes!'});
+  for (const m of MOODS) assert.equal(splitMood('[' + m + '] x').mood, m, m);
+  assert.deepEqual(splitMood('Yes [happy] it is.'), {mood: null, text: 'Yes [happy] it is.'});
+  assert.deepEqual(splitMood('[angry] No.'), {mood: null, text: '[angry] No.'}); // not one of the six
+  assert.deepEqual(splitMood('[happyish] x'), {mood: null, text: '[happyish] x'}); // whole words only
+  assert.deepEqual(splitMood(''), {mood: null, text: ''});
+  assert.deepEqual(splitMood(null), {mood: null, text: ''});
+  assert.deepEqual(splitMood(undefined), {mood: null, text: ''});
 });
 
 test('parts splits at the first line of three dashes', () => {

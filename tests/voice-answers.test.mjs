@@ -273,3 +273,63 @@ test('15b: the first words are marked with ack', async () => {
   await a.answer('tell me something', o);
   assert.ok(got.length > 0 && got.every(x => x[1]?.ack !== true), 'a quick answer has no mark');
 });
+
+// --- Step 44: the feeling word -------------------------------------------------
+test('step 44: a quick answer with a feeling calls onMood and passes the text without it', async () => {
+  const moods = [], seen = [];
+  const x = make({quick: async () => '[Happy] It is Canberra.'});
+  const p = x.a.answer('what city', {signal: new AbortController().signal,
+    onText: t => seen.push(t), onMood: m => moods.push(m)});
+  assert.equal(await p, 'It is Canberra.');
+  assert.deepEqual(moods, ['happy']);
+  assert.ok(seen.every(s => !/\[happy\]/i.test(s)), seen.join('|'));
+  assert.deepEqual(x.notes, [['what city', 'It is Canberra.']], 'the note is without the word');
+});
+
+test('step 44: the live parts give the feeling and pass on only the rest', async () => {
+  const moods = [], seen = [];
+  const a = createAnswers({quick: async (t, {live}) => {
+    live.push('[Sorry] I can not. ');
+    return 'I can not.';
+  }});
+  const p = a.answer('can you', {signal: new AbortController().signal,
+    onText: t => seen.push(t), onMood: m => moods.push(m)});
+  assert.equal(await p, 'I can not.');
+  assert.deepEqual(moods, ['sorry']);
+  assert.deepEqual(seen, ['I can not.'], 'only the rest goes on, without the word');
+});
+
+test('step 44: a hand-over behind a feeling still hands over, without a mood', async () => {
+  const moods = [];
+  const a = createAnswers({quick: async () => '[sorry] <<full>>', full: async () => ({runId: 42})});
+  const p = a.answer('tell me something', {signal: new AbortController().signal,
+    onText: () => {}, onAgain: () => {}, onMood: m => moods.push(m)});
+  await wait(5);
+  assert.equal(a.voiceReply({runId: 42, say: 'ok'}), true);
+  assert.equal(await p, "Sure, I'm on it. ok");
+  assert.deepEqual(moods, [], 'a hand-over gives no feeling');
+});
+
+test('step 44: the full Lumos live text gives the feeling, onText only with text left', async () => {
+  const moods = [], seen = [];
+  const a = createAnswers({quick: async () => 'Fine.', full: async () => ({runId: 5})});
+  const p = a.answer('pay 1', {signal: new AbortController().signal,
+    onText: t => seen.push(t), onMood: m => moods.push(m)});
+  await wait(5);
+  a.live({runId: 5, text: '[proud]'}); // only the word: no onText
+  a.live({runId: 5, text: '[proud] All paid.'});
+  assert.equal(a.voiceReply({runId: 5, say: 'All paid.', mood: 'proud'}), true);
+  assert.equal(await p, "Sure, I'm on it. All paid.");
+  assert.equal(moods[0], 'proud');
+  assert.ok(seen.every(s => !/proud/i.test(s)), seen.join('|'));
+});
+
+test('step 44: voiceReply carries the mood to the task', async () => {
+  const moods = [];
+  const a = createAnswers({quick: async () => 'Fine.', full: async () => ({runId: 9})});
+  const p = a.answer('pay 9', {signal: new AbortController().signal, onMood: m => moods.push(m)});
+  await wait(5);
+  assert.equal(a.voiceReply({runId: 9, say: 'All paid.', mood: 'surprised'}), true);
+  assert.deepEqual(moods, ['surprised']);
+  assert.equal(await p, "Sure, I'm on it. All paid.");
+});

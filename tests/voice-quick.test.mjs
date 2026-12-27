@@ -112,6 +112,18 @@ test('an abort rejects at once with no further model and no timer', async () => 
   assert.equal(x.timers.size, 0);
 });
 
+test('step 44: the quick model is told about the six feelings', async () => {
+  const x = make({sol: async () => 'Fine.'});
+  assert.equal(await x.ask('hm?'), 'Fine.');
+  const a = x.asked[0][1];
+  assert.ok(a.instructions.includes('Your body can show a feeling'));
+  for (const m of ['happy', 'excited', 'proud', 'confused', 'sorry', 'surprised']) {
+    assert.ok(a.instructions.includes('[' + m + ']'), m);
+  }
+  assert.ok(a.instructions.includes('It is not read aloud'));
+  assert.ok(a.instructions.includes('Most answers need none'));
+});
+
 test('an already-aborted signal rejects without asking any model', async () => {
   const c = new AbortController(); c.abort(new Error('gone'));
   const x = make({sol: async () => 'no'});

@@ -25,7 +25,7 @@ import {serviceManualRequested,MANUAL_ROUTE} from './lumos-manual.js';
 import {reviewedReadOnly} from './mcp-scope.js';
 import {isResumeRequest,candidateState,contextReply,heldNote,activeNote,noMatchNote,clarifyNote,pauseNotice,RESUME_MAX_AGE,RESUME_SCAN_DEPTH} from './lumos-continuity.js';
 import {createOneChatRouter} from './one-chat.mjs';
-import {parts as voiceParts} from './voice/words.js';
+import {parts as voiceParts, splitMood} from './voice/words.js';
 import {lookupContext,formatContext} from './lumos-context/host-bind.mjs';
 import {createContextDeliveryFence} from './lumos-context/delivery-fence.mjs';
 
@@ -47,7 +47,7 @@ const NOTE_TRIES=20;
 const digest=value=>createHash('sha256').update(value).digest('hex');
 // Step 14: a request spoken to the screen. The answer is read aloud, so what is better
 // read than heard goes after a line that is only --- and is sent by iMessage instead.
-const voiceNote=name=>'\n\n<spoken-request>\n'+name+' said this aloud to the screen; speech recognition wrote it down, so a word can be wrong. Your answer is read aloud: at most three short sentences, no list, no link, no markdown. What is better read than heard (a list, amounts to choose from, a link, a receipt) goes after a line that is only ---; that part is sent by iMessage, and you say that you sent it. When the request can mean two things and acting on it would cost money or could not be undone, ask first.\n</spoken-request>';
+const voiceNote=name=>'\n\n<spoken-request>\n'+name+' said this aloud to the screen; speech recognition wrote it down, so a word can be wrong. Your answer is read aloud: at most three short sentences, no list, no link, no markdown. What is better read than heard (a list, amounts to choose from, a link, a receipt) goes after a line that is only ---; that part is sent by iMessage, and you say that you sent it. Your body can show a feeling. Only when one clearly fits the answer, begin with it in square brackets: [happy], [excited], [proud], [confused], [sorry] or [surprised]. It is not read aloud. Most answers need none. When the request can mean two things and acting on it would cost money or could not be undone, ask first.\n</spoken-request>';
 
 // iMessage shows plain text: drop Markdown markers but keep link targets, then
 // one bubble per paragraph (Hermes bluebubbles.py format_message + send).
@@ -928,7 +928,9 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
           AND r.bot_id=? AND m.author=? AND m.kind IN ('text','quiet')
         ORDER BY m.id DESC LIMIT 1
       `).get(d.run_id,requestId,lumosBotId,String(lumosBotId))?.body;
-      const parts=bubbles(reply);
+      // Step 44: the feeling word is taken out before anything else sees the reply.
+      const {mood,text:plain}=splitMood(reply);
+      const parts=bubbles(plain);
       if(!parts.length){
         // The run is marked done before its authored row is written. A context-bound completion with no same run/thread/bot
         // authored row yet is held for a bounded, durable window (never answered from another row or the prompt); the stamp
@@ -940,12 +942,13 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       // Step 14: a spoken request. The short part is spoken; what is better read goes to
       // iMessage. When nothing is left for iMessage the delivery simply ends as replied.
       if(String(d.guid).startsWith('voice:')){
-        const {say,send}=voiceParts(reply);
+        const {say,send}=voiceParts(plain); // step 44: never with the feeling word
         // Step 40: the text is saved before he speaks, so a reply is never lost when
         // the speech service is down or the screen disconnects mid-sentence.
         if(say)q("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES(?,?,'speaking',?) ON CONFLICT(id) DO NOTHING").run('cmd-spoken-'+d.run_id,say,now());
         let spoken=false;
-        try{spoken=voiceReply({runId:d.run_id,say})===true;}catch{spoken=false;}
+        // Step 44: the mood goes with the reply only when there is one.
+        try{spoken=voiceReply(mood?{runId:d.run_id,say,mood}:{runId:d.run_id,say})===true;}catch{spoken=false;}
         if(say&&!spoken)q("DELETE FROM lumos_notes WHERE id=? AND state='speaking'").run('cmd-spoken-'+d.run_id);
         const text=spoken?send:say&&send?say+'\n\n'+send:say||send;
         parts.length=0;
@@ -986,7 +989,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     const notes=q("SELECT text,updated_at FROM lumos_notes WHERE id LIKE 'voice-%' AND updated_at>=? ORDER BY updated_at,rowid").all(last);
     const items=[...turns.map(t=>({at:t.updated_at,turn:t})),...notes.map(n=>({at:n.updated_at,note:n}))].sort((a,b)=>a.at-b.at);
     if(items.length<(l.reviewEvery||3))return;
-    const exchanges=items.slice(-6).map(it=>it.turn?{owner:String(JSON.parse(it.turn.payload).data?.text||'').slice(0,1500),lumos:String(q("SELECT body FROM messages WHERE run_id=? AND kind='text' ORDER BY id DESC LIMIT 1").get(it.turn.run_id)?.body||'').slice(0,1500)}:{spoken:String(it.note.text||'').slice(0,3000)});
+    // Step 44: the reply of Lumos in the exchanges is without the feeling word.
+    const exchanges=items.slice(-6).map(it=>it.turn?{owner:String(JSON.parse(it.turn.payload).data?.text||'').slice(0,1500),lumos:String(splitMood(q("SELECT body FROM messages WHERE run_id=? AND kind='text' ORDER BY id DESC LIMIT 1").get(it.turn.run_id)?.body||'').text).slice(0,1500)}:{spoken:String(it.note.text||'').slice(0,3000)});
     let memoryText='';try{memoryText=fs.readFileSync(path.join(dataDir,'bots',String(l.botId),'MEMORY.md'),'utf8').slice(0,6000);}catch{}
     const prompt=['Quiet memory review for Lumos. Do not message anyone and do not call tools.',
       'Propose at most 5 durable memory updates supported by what '+ownerName()+' said or confirmed below: lasting preferences, facts about '+ownerName()+', their devices, home, work or routines, and corrections. Skip one-off details, secrets, credentials, guesses and anything already in memory.',

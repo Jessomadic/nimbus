@@ -45,11 +45,15 @@ export function createSession({connection, hear, speak, answer, codec,
   let tailResolve = null; // step 39: the resolve of tailOver
   let tailTimer = null; // step 39: 1000 ms without a packet end the tail
   let heardLoud = -1; // step 39: lastLoud when the sound was given to hear
+  let moodWord = null; // step 44: the feeling kept until he talks
+  let moodTaken = false; // step 44: a feeling has already come for this question
 
   function setState(next) {
     if (stopped || state === next) return; // step 18c: a stopped session sends nothing
     state = next;
     connection.send({type: 'llm', emotion: next});
+    // Step 44: the kept feeling goes right after the talking state was sent.
+    if (next === 'talking' && moodWord) { const w = moodWord; moodWord = null; connection.send({type: 'llm', emotion: w}); }
     if (next === 'listening') { try { onListen(); } catch {} } // step 16b: an error is ignored
   }
 
@@ -128,6 +132,7 @@ export function createSession({connection, hear, speak, answer, codec,
     if (notice) { notice.stop(); notice = null; }
     endpoint = null;
     premade = null; // step 20 (C): an interruption forgets the made text
+    moodWord = null; // step 44: an interruption forgets the waiting feeling
   }
 
   function startListening(checkWord) {
@@ -220,6 +225,7 @@ export function createSession({connection, hear, speak, answer, codec,
     given = false;
     ackOnly = false; // step 13b: the first words may be marked as no answer
     over = false;
+    moodWord = null; moodTaken = false; // step 44: a new question has no feeling yet
     controller = new AbortController();
     // Step 13b: the answer player reports its quiet, so he looks thoughtful
     // while nothing is heard, but only for this question and these two states.
@@ -261,6 +267,7 @@ export function createSession({connection, hear, speak, answer, codec,
       controller.abort(err);
       controller = null;
       if (player) { player.stop(); player = null; }
+      moodWord = null; // step 44: the phone message forgets the waiting feeling
       sayNotice(PHONE, mine, () => setState('idle'));
     }, LATER_MS);
     let promise;
@@ -274,6 +281,14 @@ export function createSession({connection, hear, speak, answer, codec,
           sentences.update(t);
         },
         onAgain: () => { if (mine === turn) sentences.restart(); },
+        // Step 44: keep the first feeling of this question; it goes out while
+        // he talks. An old question or an ended one is ignored.
+        onMood: word => {
+          if (mine !== turn || over || moodTaken) return;
+          moodTaken = true;
+          moodWord = word;
+          if (state === 'talking') { const w = moodWord; moodWord = null; connection.send({type: 'llm', emotion: w}); }
+        },
       }));
     } catch {
       promise = Promise.reject(new Error('answer failed'));
@@ -289,6 +304,7 @@ export function createSession({connection, hear, speak, answer, codec,
       () => {
         if (mine !== turn || over) return; // an interrupted answer says nothing
         clearTimers();
+        moodWord = null; // step 44: a failure forgets the waiting feeling
         if (player) { player.stop(); player = null; }
         sayNotice(FAILED, mine, () => setState('idle'));
       },
