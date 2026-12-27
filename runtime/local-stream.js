@@ -3,7 +3,7 @@
 const REPORT_MS=1000,WINDOW_MS=5000;
 const positive=value=>Number.isFinite(value)&&value>0;
 const rate=value=>positive(value)?Math.round(value*10)/10:undefined;
-export function createAnswerStream({onProgress=()=>{},now=()=>Date.now()}={}){
+export function createAnswerStream({onProgress=()=>{},now=()=>Date.now(),live=null}={}){
   const started=now(),message={role:'assistant',content:''},calls=[],marks=[];
   let rest='',finish=null,usage=null,timings=null,model=null,failure=null,firstAt=null,lastAt=null,pieces=0,reported=-Infinity,reading=null;
   const report=(value,force=false)=>{const at=now();if(!force&&at-reported<REPORT_MS)return;reported=at;try{onProgress(value);}catch{}};
@@ -25,9 +25,11 @@ export function createAnswerStream({onProgress=()=>{},now=()=>Date.now()}={}){
     const choice=data.choices?.[0];if(!choice)return;
     if(choice.finish_reason)finish=choice.finish_reason;
     const delta=choice.delta||{};let wrote=false;
-    if(typeof delta.content==='string'&&delta.content){message.content+=delta.content;wrote=true;}
+    if(typeof delta.content==='string'&&delta.content){message.content+=delta.content;live?.push(delta.content);wrote=true;}
     const thought=delta.reasoning_content??delta.reasoning;
     if(typeof thought==='string'&&thought){message.reasoning_content=(message.reasoning_content||'')+thought;wrote=true;}
+    // The first part of the first tool call: what was written before is not the answer.
+    if(delta.tool_calls?.length&&!calls.length)live?.restart();
     for(const part of delta.tool_calls||[]){
       const call=calls[part.index??Math.max(0,calls.length-1)]??={id:'',type:'function',function:{name:'',arguments:''}};
       if(part.id)call.id=part.id;

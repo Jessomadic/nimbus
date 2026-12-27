@@ -80,7 +80,7 @@ export async function fitWindow(c,messages,tools,budget,signal,earlier=0,session
 // disk (see ensureModel). `guard` is only an admission hook for tests and callers.
 // session: the task asking. Consecutive steps of one task keep the single local slot (see
 // Slots) so the model's prompt cache stays valid instead of being replaced by another task's.
-export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, thinkingTokens = THINKING_TOKENS, earlier = 0, onProgress = null, priority = false, slots: queue = localSlots } = {}) {
+export async function localChat(messages, { model, tools, jsonSchema, signal, guard = async () => {}, c = config(), getConfig = config, session = null, recovering = false, think = true, thinkingTokens = THINKING_TOKENS, earlier = 0, onProgress = null, live = null, priority = false, slots: queue = localSlots } = {}) {
   // Task configuration may predate an owner's toggle. Never interrupt an in-flight
   // request, but recheck eligibility at every new dispatch and after queue waits.
   const requireEnabled=()=>{if(!c.local.enabled||!getConfig().local.enabled)throw new Error('Local inference is disabled');};
@@ -146,12 +146,13 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     requireEnabled();
     // No time limit: a long prompt on a partly offloaded model can take many minutes.
     // Stopping the task (signal) cancels it.
-    // With a listener the answer is streamed, so its progress and real speed can be shown.
-    const answer = onProgress ? createAnswerStream({ onProgress: value => onProgress({ model: selected, ...value }) }) : null;
+    // With a listener or a live text the answer is streamed, so its progress, real speed and pieces can be shown.
+    const answer = onProgress || live ? createAnswerStream({ onProgress: value => onProgress?.({ model: selected, ...value }), live }) : null;
     onProgress?.({ phase: 'reading', model: selected });
     if (answer) Object.assign(body, { stream: true, stream_options: { include_usage: true }, return_progress: true });
     const enough = new AbortController();
     const listen = text => { answer.push(text); if (think && !jsonSchema && answer.thought().tokens > thinkingTokens) enough.abort(); };
+    live?.restart(); // what comes now is the answer; nothing written before this request counts
     const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal: signal ? AbortSignal.any([signal, enough.signal]) : enough.signal, ...(answer ? { onText: listen } : {}) }).catch(error => {
       if (!enough.signal.aborted || signal?.aborted) throw error;
       const { tokens, message, prompt, cached } = answer.thought();

@@ -30,6 +30,7 @@ import { RETRY_ONCE_CODES } from './runtime/provider-limits.js';
 import { getLumos } from './runtime/lumos-registry.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import { nodeChat, releaseNode, restNode, yieldNode, nodeQueues, prefersMain } from './runtime/nodes.js';
+import {createLiveText} from './runtime/live-text.js';
 import { buildTools, executeTool,coreTools,maintenance } from './runtime/tools.js';
 import {ToolDevelopment} from './runtime/tool-development.js';
 import {developmentHost} from './runtime/tool-development-host.js';
@@ -564,6 +565,7 @@ async function execute(runId,prompt) {
   const assignment=run.delegation_scope==='execution' && !!run.parent_run;
   const controller=new AbortController(),signal=controller.signal; controllers.set(runId,controller);
   let release, timer, trace, state,parkedForTool=null,pendingToolFeedback='';
+  let live=null; // the pieces of the unfinished answer for the screen (step 05)
   const save=()=>{checkpoint(runId,state);};
   const takeContext=()=>{
     const corrections=childContext.consume(runId,state);
@@ -1054,6 +1056,7 @@ async function execute(runId,prompt) {
       const now=value.model&&value.model+(value.node?' on '+value.node:'');
       if(now&&now!==liveModel){liveModel=now;setStatus(bot.id,'working',`Working with ${now}`);}
     };
+    if(!run.quiet)live=createLiveText({onText:text=>broadcast('answer_live',{runId,thread:run.thread,botId:bot.id,text})});
     let tier=route.tier,reply=null;
     for(;;) {
       signal.throwIfAborted();
@@ -1082,7 +1085,7 @@ async function execute(runId,prompt) {
               event(runId,'local.cut_off',{kind,count,tool:partial.tool||null,argumentChars:partial.argumentChars||0,thinkingCharacters:(partial.thinking||'').length});
             };
             let r;
-            try{r=await nodeChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+localBrief({tools,fastReader:fastReaderOn(c),coordinator:bot.template==='orchestrator'})},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,priority:bot.template==='orchestrator',main:prefersMain(bot),recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
+            try{r=await nodeChat([{role:'system',content:state.instructions+'\n'+currentExecutionPreflight(tools)+localBrief({tools,fastReader:fastReaderOn(c),coordinator:bot.template==='orchestrator'})},...withActivity(input)],{tools,signal,c,session:'run:'+runId,earlier:earlier(),onProgress:showLive,live,priority:bot.template==='orchestrator',main:prefersMain(bot),recovering:!!recovery?.notice,...afterCutoff(state.localCutoffs)});}
             catch(error){if(error.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});if(error.code!=='local_truncated'||signal.aborted)throw error;if(error.usage)recordUsage(runId,error.usage,body);smallerStep(error.kind||'length',error.partial||{},error);continue;}
             if(r.shortened&&historyShortened(state))event(runId,'local.history_shortened',{});
             signal.throwIfAborted();
@@ -1134,7 +1137,7 @@ async function execute(runId,prompt) {
           {const off=providerOff(tier,agentSettings(bot.id,config()));if(off)throw Object.assign(new Error(off+'; this task stays paused instead of using it. Checkpoint retained.'),{pause:true,code:'provider_disabled'});}
           q("UPDATE runs SET status='waiting_cloud' WHERE id=?").run(runId);
           scopedDispatch(runId);
-          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:withActivity(state.messages),earlier:earlier(),tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,
+          const r=await (isClaudeTier(tier)?claudeTurn:codexTurn)({model,effort:route.effort,allowPaid:allowPaidNow(),instructions:state.instructions+'\n'+currentExecutionPreflight(),messages:withActivity(state.messages),earlier:earlier(),tools:available.tools,callTool,contextFeedback:takeContext,toolFeedback:()=>{const note=pendingToolFeedback;pendingToolFeedback='';return note;},cwd,signal,live,
             onThread:id=>{q('UPDATE runs SET session_id=? WHERE id=?').run(id,runId);event(runId,isClaudeTier(tier)?'claude.session':'codex.thread',{id});},
             onEvent:(name,data)=>{if(name==='provider_error')event(runId,'provider.error',data);else if(name==='provider_activity')event(runId,'provider.activity',{phase:data.phase,kind:data.kind,activitySequence:data.activitySequence,activityAtMs:data.activityAtMs});else if(name==='provider_limit')event(runId,'provider.limit',{tier,code:data.code,reason:data.reason,resetAt:data.resetAt,paid:data.paid});else if(name==='provider_silence')event(runId,'provider.silence',{code:data.code,phase:data.phase,silentMs:data.silentMs});else if(name==='native_tool_refused')event(runId,'provider.native_tool_refused',{name:String(data.name||'').slice(0,80),count:data.count});}});
           signal.throwIfAborted();
@@ -1185,6 +1188,7 @@ async function execute(runId,prompt) {
     body.status='done';body.ended=Date.now();updateMessage(trace.id,body);
     const scheduledQuiet=run.source==='schedule'&&run.quiet;
     const quiet=scheduledQuiet||(run.quiet&&/^\s*ALL_CLEAR\b/.test(reply));
+    live?.finish(); // the finished message replaces the live text; nothing is sent for it
     const final=addMessage(run.thread,bot.id,quiet?'quiet':'text',quiet&&!scheduledQuiet?reply.replace(/^\s*ALL_CLEAR\b[\s:—-]*/,''):reply,runId);
     event(runId,'task.completed',{model:q('SELECT actual_model FROM runs WHERE id=?').get(runId).actual_model});
     if(run.source!=='openbubbles'&&isRoom&&final.kind==='text'&&run.depth<4&&q('SELECT bots_can_talk FROM rooms WHERE id=?').get(Number(run.thread.slice(5)))?.bots_can_talk) {
@@ -1221,6 +1225,7 @@ async function execute(runId,prompt) {
     if(outcome==='paused'&&!e.hostDenied)selfRecovery.paused(runId,e.code);
     event(runId,'task.'+outcome,{error:outcome==='waiting_tool'?undefined:e.message,requestId:e.requestId,code:e.code,budget:e.budget});
   } finally {
+    live?.restart(); // a task that ends without an answer takes the shown text away
     clearInterval(timer);release?.();controllers.delete(runId);traces.delete(runId);releaseNode('run:'+runId);
     if(bot.template==='orchestrator'&&!shuttingDown)queueMicrotask(()=>{try{reconcileQuestionAttention();}catch(error){console.error('Question attention reconciliation failed:',redact(error.message));}});
     q("UPDATE approvals SET status='expired',decided_at=unixepoch() WHERE run_id=? AND status='pending'").run(runId);broadcast('approvals_changed',{});
