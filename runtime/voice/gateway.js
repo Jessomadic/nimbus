@@ -10,6 +10,7 @@ import {WebSocketServer} from 'ws';
 
 const MAX_BODY = 16 * 1024; // the OTA report is at most 16 KB
 const MAX_FILES = 4; // at most this many files are sent at the same time (step 33)
+const MAX_PER_ADDR = 16; // at most this many open connections of one address (step 37)
 const MAX_MESSAGE = 64 * 1024; // a WebSocket message is at most 64 KB
 const HELLO_AUDIO = {format: 'opus', sample_rate: 24000, channels: 1, frame_duration: 60};
 
@@ -38,7 +39,10 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
   const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
   const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
   const sockets = new Set();
-  let sending = 0; // files being sent at the moment (step 33)
+  const perAddr = new Map(); // address -> open connections (step 37)
+  // Step 37: the two kinds of downloads are counted separately, so a stranger
+  // holding /lumos.bin cannot keep a screen from its animations.
+  let sendingPack = 0, sendingProgram = 0;
   let server = null, wss = null, pingTimer = null, stopping = false;
 
   const json = (res, status, value) => {
@@ -71,7 +75,8 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     } catch { /* a broken body simply has no version */ }
     const address = bare(req.socket.remoteAddress);
     let result;
-    try { result = screens.contact({deviceId: req.headers['device-id'], clientId: req.headers['client-id'], firmware: version || ''}); }
+    // Step 37: the address goes along, so screens can hold at most two codes of one address.
+    try { result = screens.contact({deviceId: req.headers['device-id'], clientId: req.headers['client-id'], firmware: version || '', address}); }
     catch { if (alive(res)) json(res, 500, {error: 'server error'}); return; } // an error of the database must not end Nimbus
     if (result.state === 'refused') {
       guard.failed(address);
@@ -114,8 +119,8 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     if (!files) return json(res, 404, {error: 'not found'});
     const info = await (name === 'pack' ? files.pack() : files.program()).catch(() => null);
     if (!info) return json(res, 404, {error: 'not found'});
-    if (sending >= MAX_FILES) return json(res, 503, {error: 'busy'});
-    sending++;
+    if (name === 'pack' ? sendingPack >= MAX_FILES : sendingProgram >= MAX_FILES) return json(res, 503, {error: 'busy'});
+    if (name === 'pack') sendingPack++; else sendingProgram++;
     try {
       res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': info.size});
       // Step 26b: a screen that stops reading keeps a place for ever; when
@@ -126,7 +131,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       // connection; the stream closes the file itself.
       await pipeline(fs.createReadStream(info.file), res);
     } catch { /* only this connection ends */ }
-    finally { sending--; }
+    finally { if (name === 'pack') sendingPack--; else sendingProgram--; }
   }
 
   function httpHandler(req, res) {
@@ -150,7 +155,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
   const emit = (conn, event, arg) => { try { conn.emit(event, arg); } catch { /* a broken listener is ignored */ } };
 
   // C. The WebSocket on /voice.
-  function attach(ws, screen, address) {
+  function attach(ws, screen, key, address) {
     ws.on('error', () => {}); // a message above 64 KB or a broken frame closes only this connection
     guard.passed(address);
     const conn = new EventEmitter();
@@ -172,7 +177,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       killTimer.unref?.();
     };
     conn.close = () => bye();
-    const entry = {conn, screen, alive: true, helloTimer: null, bye};
+    const entry = {conn, screen, alive: true, helloTimer: null, bye, greeted: false};
     clients.set(ws, entry);
     entry.helloTimer = setTimeout(() => bye(4002), helloMs); // no hello in time
 
@@ -186,14 +191,22 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
         if (!msg || typeof msg !== 'object' || msg.type !== 'hello' || msg.transport !== 'websocket' ||
             !msg.audio_params || msg.audio_params.format !== 'opus' ||
             msg.audio_params.sample_rate !== 16000 || msg.audio_params.channels !== 1) return bye(4001);
+        // Step 37: the key is looked at again with the hello; a screen removed
+        // or paired anew in between gets no answer and is ended with 4003.
+        let fresh;
+        try { fresh = screens.open(key); } catch { return bye(4003); }
+        if (!fresh || fresh.id !== screen.id) return bye(4003);
         greeted = true;
+        entry.greeted = true;
+        entry.screen = fresh;
+        conn.screen = fresh;
         clearTimeout(entry.helloTimer);
         sessionId = conn.sessionId = randomBytes(8).toString('hex');
         ws.send(JSON.stringify({type: 'hello', transport: 'websocket', session_id: sessionId, audio_params: HELLO_AUDIO}));
-        const prev = active.get(screen.id); // one connection per screen
+        const prev = active.get(fresh.id); // one connection per screen
         // Step 18c: the old connection gets the same forced end as any other.
         if (prev && prev.ws !== ws) { const pe = clients.get(prev.ws); if (pe?.bye) pe.bye(4000); else prev.ws.close(4000); }
-        active.set(screen.id, {ws, conn});
+        active.set(fresh.id, {ws, conn});
         try { onConnect?.(conn); } catch { return bye(1011); } // an error in Nimbus stays with this connection
         return;
       }
@@ -208,8 +221,8 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       if (killTimer) { clearTimeout(killTimer); killTimer = null; } // step 18c: closed by itself
       clearTimeout(entry.helloTimer);
       clients.delete(ws);
-      const current = active.get(screen.id);
-      if (current && current.conn === conn) active.delete(screen.id);
+      const current = active.get(entry.screen?.id);
+      if (current && current.conn === conn) active.delete(entry.screen?.id);
       emit(conn, 'close');
     });
   }
@@ -224,19 +237,41 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     if (path !== '/voice') return reject(404, 'Not Found');
     const header = req.headers.authorization || '';
     const key = header.startsWith('Bearer ') ? header.slice(7) : '';
-    const screen = key ? screens.open(key) : null;
+    // Step 37: a locked database must not end Nimbus; this connection gets a 500.
+    let screen;
+    try { screen = key ? screens.open(key) : null; }
+    catch { return reject(500, 'Internal Server Error'); }
     if (!screen) {
       guard.failed(address);
       return reject(401, 'Unauthorized');
     }
-    wss.handleUpgrade(req, socket, head, ws => attach(ws, screen, address));
+    wss.handleUpgrade(req, socket, head, ws => attach(ws, screen, key, address));
+  }
+
+  // Step 37: end every connection of this screen. One that has said hello gets
+  // the polite 4000; one that has not is ended at once.
+  function drop(id) {
+    for (const [ws, entry] of clients) {
+      if (entry.screen?.id !== id) continue;
+      if (entry.greeted) entry.bye(4000);
+      else { try { ws.terminate(); } catch { /* already gone */ } }
+    }
   }
 
   return {
     async start() {
       wss = new WebSocketServer({noServer: true, maxPayload: MAX_MESSAGE});
       server = https.createServer(tls, httpHandler);
-      server.on('connection', s => { sockets.add(s); s.on('error', () => {}); s.on('close', () => sockets.delete(s)); });
+      // Step 37: at most MAX_PER_ADDR open connections of one address; another
+      // is destroyed at once and never gets a place in sockets.
+      server.on('connection', s => {
+        const addr = bare(s.remoteAddress);
+        if ((perAddr.get(addr) || 0) >= MAX_PER_ADDR) { s.on('error', () => {}); return s.destroy(); }
+        perAddr.set(addr, (perAddr.get(addr) || 0) + 1);
+        sockets.add(s);
+        s.on('error', () => {});
+        s.on('close', () => { sockets.delete(s); perAddr.set(addr, Math.max(0, (perAddr.get(addr) || 1) - 1)); });
+      });
       server.on('upgrade', upgradeHandler);
       await new Promise((ok, no) => { server.once('error', no); server.listen(port, host, ok); });
       server.on('error', () => {}); // an error of the server itself must not end Nimbus
@@ -261,5 +296,6 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       server = null;
     },
     port() { return server?.address()?.port ?? null; },
+    drop,
   };
 }

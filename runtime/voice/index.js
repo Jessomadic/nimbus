@@ -126,6 +126,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // Step 18b: end every open connection of this screen, also one that is still
   // waiting for Opus (without a session) and one that is just being answered.
   const closeConnections = id => {
+    // Step 37: the gateway ends its connections first, also one that has not
+    // said hello yet and never reached a session here.
+    try { gateway?.drop(id); } catch { /* the gateway is gone */ }
     for (const e of [...sessions]) {
       if (e.conn.screen?.id !== id) continue;
       sessions.delete(e); // step 18c: out of the list at once

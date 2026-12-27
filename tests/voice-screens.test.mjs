@@ -188,3 +188,21 @@ test('the guard against guessing', () => {
   assert.equal(g.allowed('d'), true, 'old failures do not count');
   for (let i = 0; i < 5000; i++) g.failed('x' + i); // at most 1,000 addresses stay
 });
+
+// Step 37: at most two waiting codes of one address; every waiting entry
+// names the known screen it would replace.
+test('codes: two for each address, and which screen would be replaced', () => {
+  const id = n => ({deviceId: 'aa:bb:cc:00:0' + n, clientId: 'secret-secret-number-' + n});
+  let {s} = make();
+  assert.deepEqual([1, 2, 3].map(n => s.contact({...id(n), address: '10.0.0.5'}).state), ['waiting', 'waiting', 'full']);
+  assert.equal(s.contact({...id(1), address: '10.0.0.5'}).state, 'waiting', 'the same screen keeps its code');
+  assert.equal(s.contact({...id(4), address: '10.0.0.6'}).state, 'waiting', 'another address is not held up');
+  ({s} = make());
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => s.contact(id(n)).state), ['waiting', 'waiting', 'waiting', 'waiting', 'waiting', 'full'], 'without an address the limit of 5 stays');
+  ({s} = make());
+  const a = s.contact(id(1));
+  assert.equal(s.waiting()[0].replaces, null, 'a new device replaces nothing');
+  s.approve(a.code, 'Desk');
+  s.contact({...id(1), clientId: 'a-completely-other-one'});
+  assert.equal(s.waiting()[0].replaces, 'Desk', 'the known screen with the same deviceId is named');
+});

@@ -82,7 +82,7 @@ export function createScreens({db, now = () => Math.floor(Date.now() / 1000), ra
     for (const [key, device] of keys) if (device === deviceId) keys.delete(key);
   }
 
-  function contact({deviceId, clientId, firmware = ''} = {}) {
+  function contact({deviceId, clientId, firmware = '', address} = {}) {
     if (typeof deviceId !== 'string' || !DEVICE_RE.test(deviceId) ||
         typeof clientId !== 'string' || clientId.length < 16 || clientId.length > 128) {
       return {state: 'refused'};
@@ -101,17 +101,22 @@ export function createScreens({db, now = () => Math.floor(Date.now() / 1000), ra
     // A code belongs to deviceId and clientId together (rule 09b): the same
     // deviceId with another clientId gets a code of its own.
     for (const [code, w] of waiting) if (w.deviceId === deviceId && sameHash(w.clientHash, clientId)) return {state: 'waiting', code};
+    // Step 37: at most two waiting codes of one address, so a stranger cannot
+    // hold all five places; without an address everything is as before.
+    if (typeof address === 'string' && [...waiting.values()].filter(w => w.address === address).length >= 2) return {state: 'full'};
     if (waiting.size >= MAX_WAITING) return {state: 'full'};
     const clientHash = sha(clientId); // only the hash is kept, also in memory
     let code;
     do code = String(codes()).padStart(6, '0'); while (waiting.has(code)); // never the same twice
-    waiting.set(code, {deviceId, clientHash, since: now()});
+    waiting.set(code, {deviceId, clientHash, since: now(), address: typeof address === 'string' ? address : undefined});
     return {state: 'waiting', code};
   }
 
   const waitingList = () => {
     prune();
-    return [...waiting].map(([code, w]) => ({code, deviceId: w.deviceId, since: w.since}));
+    // Step 37: replaces names the known screen with the same deviceId that
+    // this code would replace, so the owner sees what he would lose.
+    return [...waiting].map(([code, w]) => ({code, deviceId: w.deviceId, since: w.since, replaces: rowFor(w.deviceId)?.name ?? null}));
   };
 
   function approve(code, name) {

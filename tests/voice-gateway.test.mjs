@@ -218,3 +218,84 @@ test('a silent connection is ended', async t => {
   const code = await Promise.race([w.gone, wait(1500).then(() => 'still there')]);
   assert.notEqual(code, 'still there');
 });
+
+// Step 37: the key is looked at again with the hello, drop(), separate
+// download counters, at most 16 connections of one address, the address in
+// the report.
+test('the key is looked at again with the hello (step 37)', async t => {
+  const d = await door(t), key = await enter(d);
+  const w = connect(d.port, key); await w.opened;
+  d.screens.remove(d.screens.list()[0].id); // the key is not valid any more
+  w.send(JSON.stringify(hello));
+  assert.equal(await Promise.race([w.gone, wait(1500).then(() => 'still open')]), 4003, 'ended with 4003');
+  assert.equal(w.got.length, 0, 'no answer to the hello');
+  assert.equal(d.seen.length, 0, 'no onConnect');
+});
+
+test('drop ends the connections of one screen (step 37)', async t => {
+  const d = await door(t), key = await enter(d);
+  const greeted = await ready(d, key);
+  const quiet = connect(d.port, key); await quiet.opened; // no hello yet
+  d.g.drop(d.screens.list()[0].id);
+  assert.equal(await greeted.gone, 4000, 'the greeted one gets the polite end');
+  assert.ok(await Promise.race([quiet.gone, wait(1500).then(() => 'still open')]) !== 'still open', 'the quiet one is terminated at once');
+});
+
+test('slow downloads of one kind do not hold up the other (step 37)', async t => {
+  const os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumos-gate-'));
+  fs.writeFileSync(dir + '/big', Buffer.alloc(40e6));
+  fs.writeFileSync(dir + '/small', 'pack');
+  const screen = {id: 1, name: 'Desk', settings: {}};
+  const g = createGateway({screens: {open: k => (k === 'good' ? screen : null), contact: () => ({state: 'refused'})},
+    guard: {allowed: () => true, failed() {}, passed() {}}, tls, host: '127.0.0.1', port: 0,
+    files: {program: async () => ({file: dir + '/big', size: 40e6, version: '9.9.9'}), pack: async () => ({file: dir + '/small', size: 4, sha256: 'x'})}});
+  await g.start();
+  const held = [];
+  t.after(async () => { for (const s of held) s.destroy(); await g.stop(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const get = (p, headers = {}, slow) => new Promise((ok, no) => {
+    const r = https.get({host: '127.0.0.1', port: g.port(), path: p, ca, agent: false, headers}, res => {
+      held.push(res.socket);
+      if (slow) { res.pause(); return ok(res.statusCode); }
+      res.resume().on('end', () => ok(res.statusCode));
+    });
+    r.on('error', no);
+  });
+  for (let i = 0; i < 4; i++) assert.equal(await get('/lumos.bin', {}, true), 200);
+  assert.equal(await get('/lumos.bin'), 503, 'a fifth of the same kind waits');
+  assert.equal(await get('/lumos.pack', {authorization: 'Bearer good'}), 200, 'the other kind still goes');
+});
+
+test('at most 16 connections of one address (step 37)', async t => {
+  const d = await door(t), tlsSock = require('tls'), held = [];
+  const one = () => new Promise(r => {
+    const s = tlsSock.connect({host: '127.0.0.1', port: d.port, ca, checkServerIdentity: () => undefined});
+    s.dead = false;
+    s.on('error', () => {});
+    s.on('close', () => { s.dead = true; r(s); });
+    s.on('secureConnect', () => r(s));
+    held.push(s);
+  });
+  const all = [];
+  for (let i = 0; i < 16; i++) all.push(await one());
+  await wait(200);
+  assert.equal(all.filter(s => s.dead).length, 0, '16 are allowed');
+  const more = await one();
+  await wait(200);
+  assert.ok(more.dead, 'the 17th is destroyed');
+  all[0].destroy();
+  await wait(200);
+  const again = await one();
+  await wait(200);
+  assert.ok(!again.dead, 'a place that is free again is given');
+});
+
+test('the gateway names the address of the report (step 37)', async t => {
+  let seen;
+  const screens = createScreens({db: new DatabaseSync(':memory:')});
+  const g = createGateway({screens: {...screens, contact: x => { seen = x; return {state: 'refused'}; }}, guard: createGuard(), tls, host: '127.0.0.1', port: 0});
+  await g.start();
+  t.after(() => g.stop());
+  await ask(g.port(), '/xiaozhi/ota/', {headers: A});
+  assert.equal(seen?.address, '127.0.0.1');
+});
