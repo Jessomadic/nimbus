@@ -45,6 +45,9 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
 
   const serverTime = () => ({timestamp: Date.now(), timezone_offset: -new Date().getTimezoneOffset()});
 
+  // An answer may still go out: nothing sent yet and the connection is there.
+  const alive = res => !res.headersSent && !res.writableEnded && !res.destroyed;
+
   const firmwareOf = (screen, version) => firmware(screen) || {version: screen?.firmware ?? (version || null), url: ''};
 
   // B. A screen reports on GET or POST /xiaozhi/ota/ (with or without the last /).
@@ -63,7 +66,9 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       if (body && typeof body === 'object') version = body.application?.version ?? '';
     } catch { /* a broken body simply has no version */ }
     const address = bare(req.socket.remoteAddress);
-    const result = screens.contact({deviceId: req.headers['device-id'], clientId: req.headers['client-id'], firmware: version || ''});
+    let result;
+    try { result = screens.contact({deviceId: req.headers['device-id'], clientId: req.headers['client-id'], firmware: version || ''}); }
+    catch { if (alive(res)) json(res, 500, {error: 'server error'}); return; } // an error of the database must not end Nimbus
     if (result.state === 'refused') {
       guard.failed(address);
       return json(res, 400, {error: 'refused'});
@@ -80,7 +85,10 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     if (!isHome(bare(req.socket.remoteAddress))) return json(res, 403, {error: 'forbidden'});
     if (!guard.allowed(bare(req.socket.remoteAddress))) return json(res, 429, {error: 'too many attempts'});
     const path = (req.url || '/').split('?')[0].replace(/\/+$/, '') || '/';
-    if ((req.method === 'GET' || req.method === 'POST') && path === '/xiaozhi/ota') return ota(req, res);
+    if ((req.method === 'GET' || req.method === 'POST') && path === '/xiaozhi/ota') {
+      // A report that breaks off or any other error of ota must not end Nimbus.
+      return ota(req, res).catch(() => { if (alive(res)) json(res, 400, {error: 'bad request'}); });
+    }
     json(res, 404, {error: 'not found'});
   }
 
@@ -89,6 +97,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
 
   // C. The WebSocket on /voice.
   function attach(ws, screen, address) {
+    ws.on('error', () => {}); // a message above 64 KB or a broken frame closes only this connection
     guard.passed(address);
     const conn = new EventEmitter();
     conn.screen = screen;
@@ -108,7 +117,8 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
         let msg;
         try { msg = JSON.parse(data.toString()); } catch { return ws.close(4001); }
         if (!msg || typeof msg !== 'object' || msg.type !== 'hello' || msg.transport !== 'websocket' ||
-            !msg.audio_params || msg.audio_params.format !== 'opus') return ws.close(4001);
+            !msg.audio_params || msg.audio_params.format !== 'opus' ||
+            msg.audio_params.sample_rate !== 16000 || msg.audio_params.channels !== 1) return ws.close(4001);
         greeted = true;
         clearTimeout(entry.helloTimer);
         sessionId = conn.sessionId = randomBytes(8).toString('hex');
@@ -116,7 +126,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
         const prev = active.get(screen.id); // one connection per screen
         if (prev && prev.ws !== ws) prev.ws.close(4000);
         active.set(screen.id, {ws, conn});
-        onConnect?.(conn);
+        try { onConnect?.(conn); } catch { return ws.close(1011); } // an error in Nimbus stays with this connection
         return;
       }
       if (isBinary) return emit(conn, 'sound', Buffer.isBuffer(data) ? data : Buffer.from(data));
@@ -136,6 +146,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
   }
 
   function upgradeHandler(req, socket, head) {
+    socket.on('error', () => {}); // a connection that is reset while it asks must not end Nimbus
     const address = bare(req.socket.remoteAddress);
     const reject = (status, text) => { socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
     if (!isHome(address)) return reject(403, 'Forbidden');
@@ -156,9 +167,11 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     async start() {
       wss = new WebSocketServer({noServer: true, maxPayload: MAX_MESSAGE});
       server = https.createServer(tls, httpHandler);
-      server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+      server.on('connection', s => { sockets.add(s); s.on('error', () => {}); s.on('close', () => sockets.delete(s)); });
       server.on('upgrade', upgradeHandler);
       await new Promise((ok, no) => { server.once('error', no); server.listen(port, host, ok); });
+      server.on('error', () => {}); // an error of the server itself must not end Nimbus
+      wss.on('error', () => {}); // the same for the WebSocket server
       pingTimer = setInterval(() => {
         for (const [ws, entry] of clients) {
           if (!entry.alive) ws.terminate(); // no pong since the ping before

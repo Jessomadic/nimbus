@@ -139,6 +139,73 @@ test('one connection per screen; strange beginnings are closed', async t => {
   assert.equal(d.seen.length, 2);
 });
 
+test('a device that behaves badly does not end the gateway', async t => {
+  const net = require('net'), tlsSock = require('tls');
+  const d = await door(t), key = await enter(d);
+  // 1. A message above 64 KB and a broken frame close only this connection.
+  const big = connect(d.port, key); await big.opened;
+  big.send(Buffer.alloc(200000));
+  assert.ok(await Promise.race([big.gone, wait(2000).then(() => 'still open')]) !== 'still open', 'the 200 KB message ends the connection');
+  const broken = connect(d.port, key); await broken.opened;
+  broken._socket.write(Buffer.from([0xff, 0xff, 0xff, 0xff, 0x00, 0x01]));
+  assert.ok(await Promise.race([broken.gone, wait(2000).then(() => 'still open')]) !== 'still open', 'the broken frame ends the connection');
+  // 2. A connection that is reset while it asks for /voice, and a report that breaks off.
+  const reset = (text, after) => new Promise(done => {
+    const plain = net.connect(d.port, '127.0.0.1');
+    const s = tlsSock.connect({socket: plain, ca, servername: 'localhost'}, async () => {
+      s.write(text); await wait(40); plain.resetAndDestroy(); await wait(40); done();
+    });
+    plain.on('error', done); s.on('error', done);
+  });
+  await reset('GET /voice HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+  await reset(`POST /xiaozhi/ota/ HTTP/1.1\r\nHost: x\r\nDevice-Id: aa:bb:cc:dd:ee:77\r\nClient-Id: client-secret-number-77\r\nContent-Length: 5000\r\n\r\n{"half":`);
+  await new Promise(done => { const s = net.connect(d.port, '127.0.0.1', () => { s.write('GET / HTTP/1.1\r\n\r\n'); setTimeout(() => { s.destroy(); done(); }, 60); }); s.on('error', done); });
+  // The gateway still works after all of that.
+  const w = await ready(d, key);
+  assert.equal(w.readyState, 1, 'the gateway lives');
+  w.close();
+});
+
+test('errors inside Nimbus stay with this one connection', async t => {
+  const screens = createScreens({db: new DatabaseSync(':memory:')});
+  const real = screens.contact.bind(screens);
+  const wrapped = {...screens, open: k => screens.open(k), contact: x => { if (x.deviceId === 'boom:boom') throw new Error('database is locked'); return real(x); }};
+  let throwing = false;
+  const g = createGateway({screens: wrapped, guard: createGuard(), tls, host: '127.0.0.1', port: 0,
+    onConnect: c => { c.on('message', m => { if (m.type === 'throw-next') throwing = true; }); if (throwing) { throwing = false; throw new Error('no session'); } }});
+  await g.start();
+  t.after(() => g.stop());
+  // 3. An error of the database: 500, and the gateway lives.
+  assert.equal((await ask(g.port(), '/xiaozhi/ota/', {headers: {'device-id': 'boom:boom', 'client-id': 'client-secret-number-88'}})).status, 500);
+  // 4. onConnect throws: this connection closes with 1011, the next one still works.
+  const first = await ask(g.port(), '/xiaozhi/ota/', {headers: A});
+  screens.approve(first.value.activation.code, 'Desk');
+  const key = (await ask(g.port(), '/xiaozhi/ota/', {headers: A})).value.websocket.token;
+  const w = connect(g.port(), key); await w.opened;
+  w.send(JSON.stringify(hello));
+  await wait(60);
+  w.send(JSON.stringify({type: 'throw-next'})); // the next onConnect will throw
+  await wait(60);
+  w.terminate();
+  const x = connect(g.port(), key); await x.opened;
+  x.send(JSON.stringify(hello)); // onConnect throws for this one
+  assert.equal(await Promise.race([x.gone, wait(2000).then(() => 'still open')]), 1011, 'onConnect threw: closed with 1011');
+  const y = connect(g.port(), key); await y.opened;
+  y.send(JSON.stringify(hello));
+  await wait(100);
+  assert.equal(y.readyState, 1, 'the next connection still works');
+  y.close();
+});
+
+test('hello with the wrong audio is closed with 4001', async t => {
+  const d = await door(t), key = await enter(d);
+  for (const audio of [{sample_rate: 48000}, {channels: 2}]) {
+    const w = connect(d.port, key); await w.opened;
+    w.send(JSON.stringify({...hello, audio_params: {...hello.audio_params, ...audio}}));
+    assert.equal(await Promise.race([w.gone, wait(1500).then(() => 'still open')]), 4001, JSON.stringify(audio));
+  }
+});
+
 test('a silent connection is ended', async t => {
   const d = await door(t, {gateway: {pingMs: 80}}), key = await enter(d);
   const good = await ready(d, key);
