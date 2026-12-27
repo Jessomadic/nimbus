@@ -194,3 +194,84 @@ test('the search for uncertain messages begins at a number of the bridge',async 
   await f.lumos.deliver().catch(()=>{});
   assert.ok(f.net.find(n=>n.p.startsWith('/api/v1/events')),'it looks in the bridge');
 });
+
+// --- Step 43: what was spoken is remembered -----------------------------------
+const vid=n=>'voice-'+id(n);
+const on=async t=>{
+  const f=await make(t);
+  f.db.prepare("INSERT OR IGNORE INTO bots(id, name) VALUES(8, 'reviewer'), (9, 'validator')").run();
+  Object.assign(f.conf.lumos,{reviewerBotId:8,validatorBotId:9,reviewEvery:3});
+  return f;
+};
+const say=(f,n,text)=>f.lumos.recordSent(vid(n),'A quick answer by voice. Jesse asked: "'+text+'" You said: "Good to know."');
+const reviews=f=>f.db.prepare('SELECT * FROM lumos_reviews ORDER BY id').all();
+
+test('step 43: three quick exchanges are looked at for the memory',async t=>{
+  const f=await on(t);
+  say(f,1,'my car is a blue Honda');
+  say(f,2,'how far is Mars');
+  assert.equal(reviews(f).length,0,'two together are not enough');
+  say(f,3,'I get up at six');
+  assert.equal(reviews(f).length,1,'the third one starts the review');
+  const x=JSON.parse(reviews(f)[0].exchanges);
+  assert.equal(x.length,3);
+  assert.match(JSON.stringify(x),/blue Honda.*Mars.*up at six/,'in order of time');
+  const p=f.runs().find(r=>r.id===reviews(f)[0].reviewer_run).prompt;
+  assert.match(p,/blue Honda/,'the reviewer sees what was spoken');
+});
+
+test('step 43: the review keeps the last six, and a quick answer is at most 3000',async t=>{
+  const f=await on(t);
+  const base=f.db.prepare('SELECT unixepoch() t').get().t-100;
+  const add=(n,text,at)=>f.db.prepare("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES(?,?,'sent',?)").run(vid(n),text,at);
+  for(let i=1;i<=5;i++)add(i,'A quick answer by voice. Jesse asked: "q" You said: "thing number '+i+'"',base+i);
+  add(6,'A quick answer by voice. Jesse asked: "q" You said: "'+'x'.repeat(4000)+'"',base+6);
+  say(f,7,'last one');
+  assert.equal(reviews(f).length,1);
+  const x=JSON.parse(reviews(f)[0].exchanges);
+  assert.equal(x.length,6,'only the last six count');
+  assert.ok(x[0].spoken.includes('thing number 2'),'the oldest kept is number 2');
+  assert.ok(!x[0].spoken.includes('thing number 1'),'the oldest is pushed out');
+  assert.ok(x[5].spoken.includes('last one'));
+  assert.ok(x.every(e=>e.spoken.length<=3000),'a quick answer is at most 3000 characters');
+  assert.equal(x[4].spoken.length,3000,'the long one is cut');
+});
+
+test('step 43: a review error is logged and never breaks the note',async t=>{
+  const f=await on(t);
+  f.db.exec('DROP TABLE lumos_reviews');
+  f.lumos.recordSent('sched:1','A scheduled check');
+  assert.deepEqual(f.logs,[],'other notes start no review');
+  f.lumos.recordSent(vid(1),'A quick answer by voice. Jesse asked: "x" You said: "y"');
+  assert.ok(f.db.prepare('SELECT text FROM lumos_notes WHERE id=?').get(vid(1)),'the note is there');
+  assert.ok(f.logs.some(l=>l.includes('Lumos review:')),'the error is logged');
+});
+
+test('step 43: a spoken-only reply counts for the memory review',async t=>{
+  const f=await on(t);
+  say(f,1,'first thing');
+  f.db.prepare('UPDATE lumos_notes SET updated_at=updated_at-10').run();
+  const a=(await f.lumos.heard({id:id(2),text:'pay all'})).runId;
+  f.finishRun(a,'Everything is paid.');
+  await f.lumos.deliver();
+  assert.equal(reviews(f).length,0,'two together are not enough');
+  const b=(await f.lumos.heard({id:id(3),text:'remind me of the third thing'})).runId;
+  f.finishRun(b,'I will.');
+  await f.lumos.deliver();
+  assert.equal(reviews(f).length,1,'the spoken-only replies count too');
+  assert.match(reviews(f)[0].exchanges,/first thing.*pay all.*Everything is paid.*third thing/,'quick and spoken turns in order');
+});
+
+test('step 43: the prompt keeps the last eight quick answers and the notices, in time order',async t=>{
+  const f=await make(t);
+  const base=f.db.prepare('SELECT unixepoch() t').get().t-200;
+  const add=(id_,text,at)=>f.db.prepare("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES(?,?,'sent',?)").run(id_,text,at);
+  for(let i=1;i<11;i++)add(vid(i),'A quick answer by voice. Jesse asked: "q" You said: "thing number '+i+'."',base+2*i);
+  add('sched:1','The garage door is open',base+13);
+  const run=(await f.lumos.heard({id:id(50),text:'and now?'})).runId;
+  const p=f.runs().find(r=>r.id===run).prompt;
+  assert.match(p,/garage door/,'the notice is not pushed out');
+  for(const n of [3,6,10])assert.ok(p.includes('thing number '+n+'.'),'number '+n+' is missing');
+  assert.ok(!p.includes('thing number 2.'),'only the last eight quick answers');
+  assert.ok(p.indexOf('garage door')>p.indexOf('thing number 6.')&&p.indexOf('garage door')<p.indexOf('thing number 7.'),'together in order of time');
+});

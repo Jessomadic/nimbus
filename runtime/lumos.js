@@ -582,8 +582,12 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     const previous=q("SELECT MAX(received_at) t FROM lumos_inbox WHERE guid NOT IN (SELECT value FROM json_each(?)) AND received_at<=?").get(JSON.stringify(row.guids||[row.guid]),row.received_at)?.t||0;
     // Resume status replies are excluded as well: they quote an earlier request, and
     // that text must never reach a later run as input.
-    const own=q("SELECT text,updated_at FROM lumos_notes WHERE state='sent' AND id NOT LIKE 'cmd-%' AND id NOT LIKE 'resume-%' AND updated_at>=? ORDER BY updated_at DESC LIMIT 3")
-      .all(Math.max(previous,row.received_at-86400)).reverse();
+    // Step 43: quick answers by voice are kept for a short while (the last 8); other
+    // notices keep their last 3. Both together in order of time.
+    const since=Math.max(previous,row.received_at-86400);
+    const own=[...q("SELECT text,updated_at FROM lumos_notes WHERE state='sent' AND id NOT LIKE 'cmd-%' AND id NOT LIKE 'resume-%' AND id NOT LIKE 'voice-%' AND updated_at>=? ORDER BY updated_at DESC,rowid DESC LIMIT 3").all(since),
+      ...q("SELECT text,updated_at FROM lumos_notes WHERE state='sent' AND id NOT LIKE 'cmd-%' AND id NOT LIKE 'resume-%' AND id LIKE 'voice-%' AND updated_at>=? ORDER BY updated_at DESC,rowid DESC LIMIT 8").all(since)]
+      .sort((a,b)=>a.updated_at-b.updated_at);
     return own.length?'\n\n<messages-you-sent>\nMessages you (Lumos) sent '+ownerName()+' outside this conversation since their previous message, such as scheduled checks and notices. They are NOT part of their message; it may be a reply to one of them.\n'+own.map(m=>`[sent ${new Date(m.updated_at*1000).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})}]\n`+String(m.text).slice(0,1500).replace(/<\/?messages-you-sent>/gi,'')).join('\n\n')+'\n</messages-you-sent>':'';
   }
   // Fenced and labeled: unfenced, the model read these facts as more of the owner's
@@ -814,6 +818,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   // the next owner turn can see what Lumos said.
   function recordSent(id,text){
     q("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES(?,?,'sent',?) ON CONFLICT(id) DO NOTHING").run(String(id),String(text),now());
+    // Step 43: what was spoken is remembered; a review error never breaks the note.
+    if(String(id).startsWith('voice-'))try{maybeReview();}catch(error){log.error('Lumos review:',error.message);}
   }
   async function note(guid,id,text,outcome){
     const state=await sendNote(id,text);
@@ -944,7 +950,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
         const text=spoken?send:say&&send?say+'\n\n'+send:say||send;
         parts.length=0;
         if(text)parts.push(...bubbles(text));
-        if(!parts.length){finish(d.run_id,'replied','success',null);continue;}
+        // Step 43: a spoken reply that ends here still counts for the memory review.
+        if(!parts.length){finish(d.run_id,'replied','success',null);maybeReview();continue;}
       }
       if(q("UPDATE lumos_delivery SET state='replying',updated_at=? WHERE run_id=? AND state='waiting'").run(now(),d.run_id).changes!==1)continue;
       const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id));
@@ -973,9 +980,13 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   function maybeReview(){
     const l=cfg();if(!l.reviewerBotId||!l.validatorBotId)return;
     const last=q("SELECT MAX(created_at) t FROM lumos_reviews").get().t||0;
-    const turns=q("SELECT d.run_id,i.payload FROM lumos_delivery d JOIN lumos_inbox i ON i.run_id=d.run_id WHERE d.state='replied' AND d.updated_at>=? GROUP BY d.run_id ORDER BY d.updated_at").all(last);
-    if(turns.length<(l.reviewEvery||3))return;
-    const exchanges=turns.slice(-6).map(t=>({owner:String(JSON.parse(t.payload).data?.text||'').slice(0,1500),lumos:String(q("SELECT body FROM messages WHERE run_id=? AND kind='text' ORDER BY id DESC LIMIT 1").get(t.run_id)?.body||'').slice(0,1500)}));
+    // Step 43: quick answers by voice live only in lumos_notes; they count together
+    // with the turns, and both kinds go in order of time.
+    const turns=q("SELECT d.run_id,d.updated_at,i.payload FROM lumos_delivery d JOIN lumos_inbox i ON i.run_id=d.run_id WHERE d.state='replied' AND d.updated_at>=? GROUP BY d.run_id ORDER BY d.updated_at,d.run_id").all(last);
+    const notes=q("SELECT text,updated_at FROM lumos_notes WHERE id LIKE 'voice-%' AND updated_at>=? ORDER BY updated_at,rowid").all(last);
+    const items=[...turns.map(t=>({at:t.updated_at,turn:t})),...notes.map(n=>({at:n.updated_at,note:n}))].sort((a,b)=>a.at-b.at);
+    if(items.length<(l.reviewEvery||3))return;
+    const exchanges=items.slice(-6).map(it=>it.turn?{owner:String(JSON.parse(it.turn.payload).data?.text||'').slice(0,1500),lumos:String(q("SELECT body FROM messages WHERE run_id=? AND kind='text' ORDER BY id DESC LIMIT 1").get(it.turn.run_id)?.body||'').slice(0,1500)}:{spoken:String(it.note.text||'').slice(0,3000)});
     let memoryText='';try{memoryText=fs.readFileSync(path.join(dataDir,'bots',String(l.botId),'MEMORY.md'),'utf8').slice(0,6000);}catch{}
     const prompt=['Quiet memory review for Lumos. Do not message anyone and do not call tools.',
       'Propose at most 5 durable memory updates supported by what '+ownerName()+' said or confirmed below: lasting preferences, facts about '+ownerName()+', their devices, home, work or routines, and corrections. Skip one-off details, secrets, credentials, guesses and anything already in memory.',
