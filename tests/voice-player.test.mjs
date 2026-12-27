@@ -1,0 +1,165 @@
+// Tests of runtime/voice/player.js (step 12). The clock belongs to the test:
+// a fake `now`, `later` and `cancel` drive every timer, no real waiting.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createPlayer} from '../runtime/voice/player.js';
+
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(r => setImmediate(r)); };
+
+// A clock the test moves by hand: timers fire in order when `go` runs.
+const clock = () => {
+  let at = 0, id = 0;
+  const timers = new Map();
+  return {
+    now: () => at,
+    later: (f, ms) => { timers.set(++id, {f, at: at + Math.max(0, ms || 0)}); return id; },
+    cancel: n => timers.delete(n),
+    timers,
+    async go(ms) {
+      const end = at + ms;
+      for (;;) {
+        await settle();
+        const n = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!n) break;
+        at = Math.max(at, n[1].at);
+        timers.delete(n[0]);
+        n[1].f();
+      }
+      at = end;
+      await settle();
+    },
+  };
+};
+
+// 16-bit mono sound at 24,000 per second, `ms` long, every sample `v`.
+const pcm = (ms, v = 1000) => {
+  const b = Buffer.alloc(ms * 24 * 2);
+  for (let i = 0; i < b.length; i += 2) b.writeInt16LE(v, i);
+  return b;
+};
+
+const setup = (speak, o = {}) => {
+  const c = clock(), log = [], encoded = [];
+  const p = createPlayer({
+    connection: {send: m => log.push({at: c.now(), m}), sound: s => log.push({at: c.now(), s})},
+    speak,
+    encode: x => { assert.ok(x instanceof Int16Array && x.length === 1440, 'encode gets 1440 samples'); encoded.push(Int16Array.from(x)); return {n: encoded.length}; },
+    now: c.now, later: c.later, cancel: c.cancel, ...o,
+  });
+  return {c, p, log, encoded, packets: () => log.filter(l => l.s), marks: () => log.filter(l => l.m).map(l => l.m.state)};
+};
+
+const ended = async p => { let v = null; p.done.then(x => { v = x; }); await settle(); return v; };
+
+test('start, sentence_start, eight packets at once, then one every 60 ms, stop when heard', async () => {
+  const s = setup(async () => pcm(1200)); // 20 packets of 60 ms
+  s.p.say('Hello there.');
+  s.p.finish();
+  await settle();
+  assert.deepEqual(s.log.slice(0, 2).map(l => l.m), [{type: 'tts', state: 'start'}, {type: 'tts', state: 'sentence_start', text: 'Hello there.'}]);
+  assert.equal(s.packets().length, 8, 'the first eight packets go out at once');
+  assert.equal(s.p.talking(), true);
+  await s.c.go(59);
+  assert.equal(s.packets().length, 8, 'nothing before 60 ms');
+  await s.c.go(1);
+  assert.equal(s.packets().length, 9, 'packet 8 at 60 ms');
+  await s.c.go(660);
+  assert.equal(s.packets().length, 20, 'one packet every 60 ms');
+  assert.equal(await ended(s.p), null, 'the screen still plays');
+  await s.c.go(400);
+  assert.equal(await ended(s.p), null, 'too early: the last packet has not been heard');
+  await s.c.go(200);
+  assert.equal(await ended(s.p), 'played', 'stop when the last packet has been heard');
+  assert.deepEqual(s.marks(), ['start', 'sentence_start', 'stop']);
+  assert.equal(s.p.talking(), false);
+  assert.equal(s.c.timers.size, 0, 'no timer stays');
+});
+
+test('two sentences: the next is asked for early, silence in between, the last packet is filled up', async () => {
+  const asked = [], s = setup(async t => { asked.push(t); return pcm(t === 'One.' ? 90 : 600, t === 'One.' ? 1000 : 2000); }, {ahead: 4});
+  s.p.say('One.');
+  s.p.say('Two.');
+  s.p.finish();
+  await settle();
+  assert.deepEqual(asked.slice(0, 2), ['One.', 'Two.'], 'the next sentence is asked for early');
+  await s.c.go(4000);
+  assert.equal(await ended(s.p), 'played');
+  assert.deepEqual(asked, ['One.', 'Two.']);
+  assert.deepEqual(s.marks(), ['start', 'sentence_start', 'sentence_start', 'stop']);
+  const loud = s.encoded.map(x => [x[0], x[1439]]);
+  assert.deepEqual(loud.slice(0, 5), [[1000, 1000], [1000, 0], [0, 0], [0, 0], [2000, 2000]], 'filled up, then 120 ms of silence');
+  const at = s.packets().map(l => l.at);
+  for (let i = 4; i < at.length; i++) assert.ok(at[i] >= (i - 3) * 60, `packet ${i} came too early: ${at[i]}`);
+  assert.ok(at.at(-1) <= (at.length - 4) * 60, 'packets are not late either');
+});
+
+test('only two speak calls run at the same time', async () => {
+  let open = 0, most = 0;
+  const s = setup(async () => { open++; most = Math.max(most, open); await new Promise(r => setImmediate(r)); open--; return pcm(300); });
+  for (let i = 0; i < 6; i++) s.p.say('S' + i + '.');
+  s.p.finish();
+  await s.c.go(6000);
+  assert.equal(await ended(s.p), 'played');
+  assert.ok(most <= 2, 'at most two speak calls at once, seen ' + most);
+});
+
+test('sound that comes late never piles up on the screen', async () => {
+  let give;
+  const s = setup(t => t === 'A.' ? Promise.resolve(pcm(240)) : new Promise(r => { give = () => r(pcm(1200)); }));
+  s.p.say('A.');
+  s.p.say('B.');
+  s.p.finish();
+  await s.c.go(3000);
+  const before = s.packets().length;
+  give();
+  await settle();
+  assert.ok(s.packets().length - before <= 8 + 2, `after a pause ${s.packets().length - before} packets came at once`);
+  await s.c.go(300);
+  assert.ok(s.packets().length - before <= 8 + 2 + 5);
+  await s.c.go(4000);
+  assert.equal(await ended(s.p), 'played');
+});
+
+test('stop ends at once', async () => {
+  let signal;
+  const s = setup((t, o) => { signal = o.signal; return t === 'A.' ? Promise.resolve(pcm(3000)) : new Promise((r, no) => o.signal.addEventListener('abort', () => no(o.signal.reason))); });
+  s.p.say('A.');
+  s.p.say('B.');
+  await s.c.go(200);
+  const n = s.packets().length;
+  s.p.stop();
+  assert.equal(await ended(s.p), 'stopped');
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(s.marks().at(-1), 'stop');
+  s.p.say('C.');
+  s.p.stop();
+  await s.c.go(3000);
+  assert.equal(s.packets().length, n, 'no further packet');
+  assert.equal(s.marks().filter(x => x === 'stop').length, 1);
+  assert.equal(s.c.timers.size, 0);
+
+  const quiet = setup(() => new Promise(() => {}));
+  quiet.p.say('A.');
+  await settle();
+  quiet.p.stop();
+  assert.equal(await ended(quiet.p), 'stopped');
+  assert.deepEqual(quiet.log, [], 'nothing was started, so nothing is stopped');
+});
+
+test('a sentence that cannot be spoken is left out', async () => {
+  const s = setup(async t => { if (t === 'Bad.') throw new Error('no voice'); return t === 'Empty.' ? Buffer.alloc(0) : pcm(120); });
+  for (const t of ['Bad.', 'Good.', 'Empty.', 'Fine.']) s.p.say(t);
+  s.p.finish();
+  await s.c.go(3000);
+  assert.equal(await ended(s.p), 'played');
+  assert.deepEqual(s.log.filter(l => l.m?.text).map(l => l.m.text), ['Good.', 'Fine.']);
+  const none = setup(async () => { throw new Error('no voice'); });
+  none.p.say('X.');
+  none.p.finish();
+  await none.c.go(100);
+  assert.equal(await ended(none.p), 'silent');
+  assert.deepEqual(none.log, []);
+  const nothing = setup(async () => pcm(60));
+  nothing.p.finish();
+  assert.equal(await ended(nothing.p), 'silent');
+});
