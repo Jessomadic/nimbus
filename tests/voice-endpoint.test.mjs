@@ -114,6 +114,44 @@ test('step 38: cut tells whether the end came from mostMs while he spoke', () =>
   assert.equal(z.cut(), false);
 });
 
+test('step 38b: cut off in a pause between two words', () => {
+  // The limit comes while there is a quiet pause: he was still cut off.
+  const QUIET = new Int16Array(960);
+  const LOUD = Int16Array.from({length: 960}, (_, i) => 9000 * Math.sin(i / 3));
+  const run = quiet => {
+    const e = createEndpoint({mostMs: 6000});
+    let r;
+    for (let i = 0; i < 5; i++) e.feed(QUIET);
+    for (let i = 5; i < 100 - quiet; i++) r = e.feed(LOUD);
+    for (let i = 0; i < quiet; i++) r = e.feed(QUIET);
+    assert.equal(r, 'end');
+    assert.equal(e.cut(), true, quiet * 60 + ' ms of quiet at the limit');
+  };
+  for (const n of [1, 2, 5, 10]) run(n); // 60, 120, 300 and 600 ms of quiet
+});
+
+test('step 38b: cut off while he speaks', () => {
+  const ep = createEndpoint({mostMs: 3000});
+  for (let i = 0; i < 5; i++) ep.feed(quietPiece());
+  let r;
+  for (let i = 0; i < 60; i++) r = ep.feed(loudPiece(i * 960));
+  assert.equal(r, 'end');
+  assert.equal(ep.cut(), true, 'he was still speaking');
+});
+
+test('step 38b: finished exactly at the limit is not a cut', () => {
+  // quiet for quietMs (11 pieces of 60 ms = 660 ms) exactly when mostMs ends.
+  const QUIET = new Int16Array(960);
+  const LOUD = Int16Array.from({length: 960}, (_, i) => 9000 * Math.sin(i / 3));
+  const e = createEndpoint({mostMs: 6000});
+  let r;
+  for (let i = 0; i < 5; i++) e.feed(QUIET);
+  for (let i = 5; i < 89; i++) r = e.feed(LOUD);
+  for (let i = 0; i < 11; i++) r = e.feed(QUIET);
+  assert.equal(r, 'end');
+  assert.equal(e.cut(), false, 'he had finished for quietMs');
+});
+
 test('a real spoken request ends soon after the voice', () => {
   const b = fs.readFileSync(SOUNDS + '2-00.raw');
   const sound = new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
