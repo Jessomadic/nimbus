@@ -183,17 +183,19 @@ function bridgeServer({definitions,onList,onCall}){
 
 // Instructions and the MCP config are passed as files: a Lumos or Orchestrator
 // brief easily exceeds the Windows command-line limit (spawn ENAMETOOLONG).
-export function claudeArgs({model,effort,systemPromptFile,mcpConfigFile}){
-  return ['-p','--output-format','stream-json','--verbose','--input-format','text',
+export function claudeArgs({model,effort,systemPromptFile,mcpConfigFile,partial=false}){
+  const args=['-p','--output-format','stream-json','--verbose','--input-format','text',
     '--model',model,'--effort',effort==='max'?'max':effort||'medium',
     '--tools','','--strict-mcp-config','--mcp-config',mcpConfigFile,
     '--permission-mode','dontAsk','--allowedTools','mcp__nimbus',
     '--disable-slash-commands','--no-session-persistence','--setting-sources','',
     '--system-prompt-file',systemPromptFile];
+  if(partial)args.push('--include-partial-messages'); // live text: Claude also sends stream_event lines
+  return args;
 }
 
 // Same contract as codexTurn: returns {text, model, threadId, usage, unconsumedToolResults}.
-export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false,earlier=0}){
+export async function claudeTurn({model,effort,instructions,messages,tools,callTool,toolFeedback,contextFeedback,cwd,signal,onEvent=()=>{},onThread=()=>{},spawnProcess=launch,silenceMs=600000,allowPaid=false,earlier=0,live=null}){
   const c=config();claudeSlots.limit=c.claude?.maxConcurrent||2;
   // Never start a turn that Claude Code would bill as paid extra usage, or into a known limit.
   const blocked=claudeBlock({allowPaid:allowPaid===true});
@@ -239,7 +241,7 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
     const mcpConfigFile=path.join(scratch,'mcp.json'),systemPromptFile=path.join(scratch,'system.txt');
     fs.writeFileSync(mcpConfigFile,mcpConfig,{mode:0o600});
     fs.writeFileSync(systemPromptFile,instructions+'\nExecution boundary: Claude Code built-in tools are disabled for this session. Authorized Nimbus tools are the mcp__nimbus__* tools; they run under Nimbus host permissions and the action journal. Report actual tool denials exactly; never disguise an action to bypass one.',{mode:0o600});
-    const args=claudeArgs({model,effort,systemPromptFile,mcpConfigFile});
+    const args=claudeArgs({model,effort,systemPromptFile,mcpConfigFile,partial:!!live});
     child=spawnProcess(claudeBin(c.claude?.bin),args,{cwd,env:await claudeEnv(),stdio:['pipe','pipe','pipe']});
     let stderr='',finalText='',usedModel=model,usage={},result=null,sessionId=null;
     // Built-in tools are off (--tools ''), so a built-in tool the model asks for is
@@ -263,6 +265,15 @@ export async function claudeTurn({model,effort,instructions,messages,tools,callT
         if(msg.apiKeySource&&!['none','oauth'].includes(msg.apiKeySource))fail(new Error('Claude Code selected an API key; Nimbus uses Claude subscription login only.'));
         const bridgeStatus=(msg.mcp_servers||[]).find(s=>s.name==='nimbus');
         if(bridgeStatus&&['failed','needs-auth'].includes(bridgeStatus.status))fail(new Error('The Nimbus tool bridge did not connect to Claude Code ('+bridgeStatus.status+').'));
+      }else if(msg.type==='stream_event'){
+        // Live text (step 03): only with live, and only for the main thread. Thinking and
+        // tool arguments are never passed on; text before a tool call is not the answer.
+        if(live&&!msg.parent_tool_use_id){
+          const e=msg.event||{};
+          if(e.type==='message_start')live.restart();
+          else if(e.type==='content_block_start'&&e.content_block?.type==='tool_use')live.restart();
+          else if(e.type==='content_block_delta'&&e.delta?.type==='text_delta')live.push(e.delta.text);
+        }
       }else if(msg.type==='assistant'){
         usedModel=msg.message?.model||usedModel;
         const text=(msg.message?.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('');

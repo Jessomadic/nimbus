@@ -107,7 +107,7 @@ export async function cloudStatus({ fresh = false } = {}) {
 
 // Codex's executable supplies subscription auth and inference. Nimbus owns every
 // side-effecting dynamic tool, so fallback carries the same journal and permissions.
-export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000, allowPaid=false, earlier=0 }) {
+export async function codexTurn({ model, effort, instructions, messages, tools, callTool, toolFeedback, contextFeedback, cwd, signal, onEvent = () => {}, onThread = () => {}, clientFactory=options=>new CodexClient(options), silenceClock={now:()=>Date.now(),set:setTimeout,clear:clearTimeout}, silenceMs=600000, allowPaid=false, earlier=0, live=null }) {
   const c = config(); cloudSlots.limit = c.cloud.maxConcurrent;
   const limited=codexLimited();
   if(limited)throw Object.assign(new Error('OpenAI Codex: usage limit reached (resets '+formatReset(limited.until)+')'),{code:'codex_limit',reason:'usage limit reached (resets '+formatReset(limited.until)+')',resetAt:limited.until});
@@ -174,10 +174,24 @@ export async function codexTurn({ model, effort, instructions, messages, tools, 
         onEvent('provider_activity',{phase,kind:'meaningful_inbound',activitySequence,activityAtMs:lastActivity});
       }
     };
+    // Live text for the screen: the pieces of the answer while ChatGPT writes.
+    // A remark (phase 'commentary') is never passed on; text written before a
+    // tool call is taken back because it is not the answer.
+    const remarkIds = new Set();
     const processMessage = msg => {
       if(!acceptingTools||fatalError||signal?.aborted){if(msg.id!=null&&msg.method==='item/tool/call')rejectTool(msg.id);return;}
       meaningfulActivity(msg);
       const p = msg.params || {};
+      if (live) {
+        if (msg.method === 'item/started' && p.item?.type === 'agentMessage') {
+          if (p.item.phase === 'commentary') remarkIds.add(p.item.id);
+          else live.restart();
+        } else if (msg.method === 'item/agentMessage/delta') {
+          if (!remarkIds.has(p.itemId)) live.push(p.delta);
+        } else if (msg.id != null && msg.method === 'item/tool/call') {
+          live.restart();
+        }
+      }
       if (msg.id != null) {
         if (msg.method === 'item/tool/call') {
           if(!acceptingTools||fatalError||signal?.aborted){if(signal?.aborted)failTurn(signal.reason);rejectTool(msg.id);return;}
