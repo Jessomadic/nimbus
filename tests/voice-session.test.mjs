@@ -235,7 +235,7 @@ test('step 20: the text is made during the pause and used at the end', async () 
 });
 
 test('step 20: he goes on after a pause', async () => {
-  const x = setup({texts: ['Lumos, turn on', 'Lumos, turn on the light']});
+  const x = setup({texts: ['Lumos, look at', 'Lumos, look at the light']});
   x.msg(wake);
   for (let i = 0; i < 4; i++) x.conn.emit('sound', QUIET);
   for (let i = 0; i < 8; i++) x.conn.emit('sound', LOUD);
@@ -245,7 +245,7 @@ test('step 20: he goes on after a pause', async () => {
   for (let i = 0; i < 8; i++) x.conn.emit('sound', LOUD);
   for (let i = 0; i < 14; i++) x.conn.emit('sound', QUIET);
   await settle();
-  assert.deepEqual(x.asked.map(a => a.t), ['turn on the light'], 'the first, unfinished text must not be used');
+  assert.deepEqual(x.asked.map(a => a.t), ['look at the light'], 'the first, unfinished text must not be used');
   assert.equal(x.heard.length, 2);
   assert.ok(x.heard[1] > x.heard[0] + 960 * 2 * 10, 'the second hear has everything');
   x.s.stop();
@@ -309,7 +309,7 @@ test('step 13b: the waiting word comes from the answer player, the answer follow
 });
 
 test('step 13b: marked first words are no answer, the hints still come', async () => {
-  const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false},
+  const x = setup({texts: ['Lumos, check it'], settings: {followUp: false},
     answer: (t, a) => { a.onText('One moment. ', {ack: true}); return new Promise(() => {}); }});
   x.msg(wake);
   await x.say();
@@ -326,7 +326,7 @@ test('step 13b: marked first words are no answer, the hints still come', async (
   assert.equal(x.s.state(), 'idle');
   assert.equal(x.c.timers.size, 0);
 
-  const y = setup({texts: ['Lumos, pay 1'], settings: {followUp: false},
+  const y = setup({texts: ['Lumos, check it'], settings: {followUp: false},
     answer: async (t, a) => { a.onText('One moment. ', {ack: true}); a.onText('One moment. Done. '); return 'One moment. Done.'; }});
   y.msg(wake);
   await y.say();
@@ -337,7 +337,7 @@ test('step 13b: marked first words are no answer, the hints still come', async (
 });
 
 test('step 13b: he looks thoughtful while nothing is heard', async () => {
-  const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false},
+  const x = setup({texts: ['Lumos, check it'], settings: {followUp: false},
     answer: (t, a) => { a.onText('One moment. ', {ack: true}); return new Promise(() => {}); }});
   x.msg(wake);
   await x.say();
@@ -409,7 +409,7 @@ test('step 13c: errors stay inside', async () => {
 });
 
 test('step 13c: a quiet continuation after a pause is not lost', async () => {
-  const x = setup({texts: ['Lumos, pay one', 'Lumos, pay one and three'], settings: {followUp: false}});
+  const x = setup({texts: ['Lumos, count one', 'Lumos, count one and three'], settings: {followUp: false}});
   x.msg(wake);
   const put = async (p, n) => { for (let i = 0; i < n; i++) { x.conn.emit('sound', p); await settle(); } };
   await put(QUIET, 4);
@@ -418,7 +418,7 @@ test('step 13c: a quiet continuation after a pause is not lost', async () => {
   assert.equal(x.heard.length, 1, 'heard during the pause');
   await put(Buffer.from([2]), 6); // quiet voice: no sample above 900
   await put(QUIET, 14);
-  assert.equal(x.asked[0]?.t, 'pay one and three', 'only the first part was used');
+  assert.equal(x.asked[0]?.t, 'count one and three', 'only the first part was used');
   assert.equal(x.heard.length, 2, 'the second pause heard the pieces anew');
   assert.ok(x.heard[1] > x.heard[0]);
 });
@@ -469,13 +469,13 @@ const shout = (x, loud) => {
 };
 
 test('step 38: a long request is heard completely, up to sixty seconds', async () => {
-  const x = setup({texts: ['Lumos, pay all my due payments'], settings: {followUp: false}});
+  const x = setup({texts: ['Lumos, read the long sign'], settings: {followUp: false}});
   x.msg(wake);
   shout(x, 950); // 57 s of voice, less than the 60 s limit
   for (let i = 0; i < 14; i++) x.conn.emit('sound', QUIET); // then quiet: the end
   await settle();
   assert.equal(x.asked.length, 1, 'the long request is asked');
-  assert.equal(x.asked[0].t, 'pay all my due payments');
+  assert.equal(x.asked[0].t, 'read the long sign');
   assert.ok(x.heard[0] >= 950 * 1920, 'only ' + x.heard[0] + ' bytes were heard');
   await x.c.go(3000);
   assert.equal(x.s.state(), 'idle');
@@ -511,4 +511,114 @@ test('step 38: cut off is the television without his name, and a false alarm wit
   assert.deepEqual([y.asked, y.spoken], [[], []]);
   assert.equal(y.s.state(), 'idle');
   y.s.stop();
+});
+
+// Step 39: an order is over only after a longer quiet; a question goes on at once.
+const put = async (x, p, n) => {
+  for (let i = 0; i < n; i++) { x.conn.emit('sound', p); await settle(); await x.c.go(60); }
+};
+
+test('step 39: a thinking pause does not cut an order; spoken on is heard again', async () => {
+  const x = setup({texts: ['Lumos, pay all my due payments', 'Lumos, pay all my due payments except the couch loan'],
+    settings: {followUp: false}});
+  x.msg(wake);
+  await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 16);
+  assert.deepEqual(x.asked, [], 'the first half is carried out');
+  assert.equal(x.s.state(), 'thinking');
+  await put(x, LOUD, 10); await put(x, QUIET, 40);
+  assert.deepEqual(x.asked.map(a => a.t), ['pay all my due payments except the couch loan']);
+  assert.equal(x.heard.length, 2);
+  assert.ok(x.heard[1] > x.heard[0] + 9 * 1920, 'all pieces are heard again');
+  x.s.stop();
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('step 39: an order without more words is heard once and asked after the quiet', async () => {
+  const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false}});
+  x.msg(wake);
+  await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 24);
+  assert.deepEqual(x.asked, [], 'too early');
+  await put(x, QUIET, 5);
+  assert.deepEqual(x.asked.map(a => a.t), ['pay 1']);
+  assert.equal(x.heard.length, 1, 'the text that is there is used');
+  x.s.stop();
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('step 39: an order when no sound comes any more', async () => {
+  const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false}});
+  x.msg(wake);
+  await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 12);
+  await x.c.go(700);
+  assert.deepEqual(x.asked, [], 'the timer is not yet due');
+  await x.c.go(600);
+  assert.deepEqual(x.asked.map(a => a.t), ['pay 1'], 'he waits for ever');
+  x.s.stop();
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('step 39: a question is asked at once, without waiting', async () => {
+  const x = setup({texts: ['Lumos, how warm is it'], settings: {followUp: false}});
+  x.msg(wake);
+  await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 12);
+  assert.deepEqual(x.asked.map(a => a.t), ['how warm is it']);
+  assert.equal(x.heard.length, 1);
+  x.s.stop();
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('step 39: interrupted while he waits', async () => {
+  for (const m of [{type: 'abort'}, wake]) {
+    const x = setup({texts: ['Lumos, pay 1'], settings: {followUp: false}});
+    x.msg(wake);
+    await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 14);
+    x.msg(m);
+    await x.c.go(m === wake ? 100 : 5000);
+    assert.deepEqual(x.asked, [], 'nothing is asked after the interruption');
+    assert.equal(x.s.state(), m === wake ? 'listening' : 'idle');
+    if (m !== wake) assert.equal(x.c.timers.size, 0);
+    x.s.stop();
+    assert.equal(x.c.timers.size, 0, 'a timer is left');
+  }
+});
+
+test('step 39: a tail cut off says too long and nothing is asked', async () => {
+  const x = setup({texts: ['Lumos, pay all my bills', 'Lumos, pay all my bills and so on'],
+    settings: {followUp: false}});
+  x.msg(wake);
+  await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 14);
+  assert.equal(x.s.state(), 'thinking');
+  for (let i = 0; i < 50; i++) { await put(x, LOUD, 18); await put(x, QUIET, 4); }
+  await x.c.go(3000);
+  assert.deepEqual(x.asked, [], 'a request that was cut off is carried out');
+  assert.match(x.spoken.join(' '), /too long/i);
+  assert.equal(x.s.state(), 'idle');
+  x.s.stop();
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('step 39: writing down fails the second time', async () => {
+  const x = setup({texts: ['Lumos, pay 1', new Error('no service')], settings: {followUp: false}});
+  x.msg(wake);
+  await put(x, QUIET, 4); await put(x, LOUD, 10); await put(x, QUIET, 14);
+  await put(x, LOUD, 8); await put(x, QUIET, 34);
+  await x.c.go(3000);
+  assert.deepEqual(x.asked, []);
+  assert.match(x.spoken.join(' '), /went wrong/);
+  assert.equal(x.s.state(), 'idle');
+  x.s.stop();
+  assert.equal(x.c.timers.size, 0);
+});
+
+test('spoken on after a noise in the pause: all pieces are heard again', async () => {
+  const heard = [], asked = [], conn = new (await import('node:events')).EventEmitter();
+  conn.screen = {settings: {}}; conn.send = () => {}; conn.sound = () => {};
+  const texts = ['Lumos, pay all', 'Lumos, pay all', 'Lumos, pay all except the loan'];
+  const s = createSession({connection: conn, hear: async b => { heard.push(b.length); return texts.shift(); }, speak: async () => Buffer.alloc(0), answer: async t => { asked.push(t); return ''; }, codec: {decode: v => { const a = new Int16Array(960).fill(v > 1 ? 0 : v * 6000); if (v > 1) a[0] = 950; return a; }, encode: () => Buffer.alloc(1)}});
+  const put = async (v, n) => { for (let i = 0; i < n; i++) { conn.emit('sound', v); await new Promise(r => setImmediate(r)); } };
+  conn.emit('message', {type: 'listen', state: 'detect'});
+  await put(0, 5); await put(1, 10); await put(0, 7); await put(2, 1); await put(0, 8); await put(1, 10); await put(0, 40);
+  assert.deepEqual(asked, ['pay all except the loan']);
+  assert.ok(heard.at(-1) > heard[0] + 15 * 1920, 'the beginning is missing: ' + heard);
+  s.stop();
 });

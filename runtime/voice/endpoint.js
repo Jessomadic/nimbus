@@ -20,6 +20,7 @@
 // at most 4 apart; the quiet time counts from the last loud piece.
 // Step 38: the object also has cut(): true when the end came only because of
 // mostMs while the last piece was still loud, so he was cut off mid-speech.
+// Step 39: lastLoud() gives lastLoudMs, when the last loud piece ended.
 
 const PIECE_MS = 60; // 960 samples at 16,000 per second
 
@@ -81,5 +82,5 @@ export function createEndpoint({quietMs = 660, startMs = 6000, mostMs = 15000, p
     return state;
   }
 
-  return {feed, cut: () => cutOff}; // step 38: cut() is true after a cut-off end
+  return {feed, cut: () => cutOff, lastLoud: () => lastLoudMs}; // step 38/39
 }

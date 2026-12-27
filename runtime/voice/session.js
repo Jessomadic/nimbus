@@ -3,7 +3,7 @@
 // walks a question from the wake word to the spoken answer. States are idle,
 // listening, thinking and talking; every change is sent once as
 // {type:'llm', emotion: state}. It begins with idle, which is not sent.
-import {afterWake, findWake, repair, quit} from './words.js';
+import {afterWake, findWake, repair, quit, needsFull} from './words.js';
 import {createEndpoint} from './endpoint.js';
 import {createPlayer} from './player.js';
 import {createSentences} from './sentences.js';
@@ -39,6 +39,12 @@ export function createSession({connection, hear, speak, answer, codec,
   let premade = null; // step 20 (C): the text being made during the pause
   let silenceTimer = null; // step 13c: 8 s without a single packet end the listening
   let stopped = false; // step 18c: after stop() nothing happens any more
+  let tail = null; // step 39: the patient endpoint that waits for more words
+  let tailDone = false; // step 39: the tail is over
+  let tailOver = null; // step 39: resolves when the tail is over
+  let tailResolve = null; // step 39: the resolve of tailOver
+  let tailTimer = null; // step 39: 1000 ms without a packet end the tail
+  let heardLoud = -1; // step 39: lastLoud when the sound was given to hear
 
   function setState(next) {
     if (stopped || state === next) return; // step 18c: a stopped session sends nothing
@@ -79,12 +85,39 @@ export function createSession({connection, hear, speak, answer, codec,
     if (silenceTimer) { cancel(silenceTimer); silenceTimer = null; }
   }
 
+  // Step 39: the patient tail of an order. It hears every piece so far and
+  // every packet that comes while he thinks; it is over when it says end or
+  // when no packet has come for 1000 ms (one timer, set anew with every packet).
+  function makeTail() {
+    tail = createEndpoint({quietMs: 1600, mostMs: 60000});
+    tailDone = false;
+    tailOver = new Promise(r => { tailResolve = r; });
+    for (const p of pieces) { // the pieces are kept (heardBuffer(false))
+      if (tail.feed(p) === 'end') { endTail(); break; }
+    }
+    if (!tailDone) armTail();
+  }
+
+  function armTail() {
+    if (tailTimer) cancel(tailTimer);
+    tailTimer = later(() => {
+      tailTimer = null;
+      endTail();
+    }, 1000);
+  }
+
+  function endTail() {
+    if (tailTimer) { cancel(tailTimer); tailTimer = null; }
+    if (tail && !tailDone) { tailDone = true; tailResolve(); }
+  }
+
   // Interrupt: abort the running answer, stop the player, and everything that
   // still comes from before is ignored (turn counts it out).
   function interrupt(code) {
     turn += 1;
     clearTimers();
     clearSilence(); // step 13c: an interruption ends the listening
+    endTail(); // step 7: the waiting tail is ended; the turn lets it go on
     if (controller) {
       const err = new Error(code);
       err.code = code;
@@ -103,6 +136,9 @@ export function createSession({connection, hear, speak, answer, codec,
 
     pieces = [];
     premade = null; // step 20 (C): a new listening forgets it
+    endTail(); // step 39: a new listening has no tail
+    tail = null;
+    heardLoud = -1; // step 39
     setState('listening');
     armSilence(); // step 13c: the clock of the silent connection starts now
   }
@@ -110,6 +146,16 @@ export function createSession({connection, hear, speak, answer, codec,
   // A sound packet: kept and fed while listening, thrown away in other states.
   function onSound(packet) {
     if (stopped) return; // step 18c: a stopped session hears nothing
+    // Step 39: while he thinks, the tail of an order hears the sound on; the
+    // state stays thinking and nothing is sent.
+    if (state === 'thinking' && tail && !tailDone) {
+      const samples = codec.decode(packet);
+      pieces.push(samples);
+      const result = tail.feed(samples);
+      armTail();
+      if (result === 'end') endTail();
+      return;
+    }
     if (state !== 'listening' || !endpoint) return;
     armSilence(); // step 13c: every packet sets the time anew
     const samples = codec.decode(packet);
@@ -129,6 +175,7 @@ export function createSession({connection, hear, speak, answer, codec,
       // replaces premade, so a quiet continuation is not lost; the endpoint
       // tells a new pause only when somebody has spoken in between. The error
       // waits for evaluate; a rejected premade nobody takes must not end Node.
+      heardLoud = endpoint.lastLoud(); // step 39: the loud time of the pause
       try {
         premade = hear(heardBuffer(false));
         premade.catch(() => {});
@@ -254,34 +301,41 @@ export function createSession({connection, hear, speak, answer, codec,
   // Step 13c: evaluate runs without await; an error nobody expects (a send
   // that throws, a strange text) must not end Nimbus. The current question
   // says the failed word and goes to idle, exactly like when hear fails.
-  function evaluateNow() {
+  function evaluateNow(noTail) {
     const mine = turn;
-    evaluate().catch(() => {
+    evaluate(noTail).catch(() => {
       if (mine !== turn) return; // interrupted while hearing
       try { sayNotice(FAILED, mine, () => setState('idle')); } catch { /* stay as it is */ }
     });
   }
 
   // He has finished talking: the kept pieces are heard and understood.
-  async function evaluate() {
+  // `noTail` (the listen stop) gets no patient tail.
+  async function evaluate(noTail) {
     const mine = turn;
     const cutOff = endpoint ? endpoint.cut() : false; // step 38: was he cut off?
+    // Step 39: when no text was made in the pause, the loud time at this
+    // moment is the one the sound was given to hear at.
+    if (!premade && endpoint) heardLoud = endpoint.lastLoud();
     endpoint = null;
     clearSilence(); // step 13c: the listening has ended
     // Step 38: a listening cut off by mostMs is no request. Without his name
     // it is the television: idle at once, without a word.
     if (cutOff && !withWord) { setState('idle'); return; }
+    // Step 39: an end that was not cut off gets a patient tail.
+    if (!cutOff && !noTail) makeTail();
     // Step 20 (C): the text made during the pause is used instead of a new
     // call of hear(); an error of it counts like an error of hear().
     const pending = premade;
     premade = null;
-    const buffer = pending ? null : heardBuffer();
+    const buffer = pending ? null : heardBuffer(false); // step 39: kept for a second hearing
     setState('thinking');
     let text;
     try {
       text = repair(await (pending ?? hear(buffer)));
     } catch {
       if (mine !== turn) return; // interrupted while hearing
+      endTail(); // step 39: no timer is left
       sayNotice(FAILED, mine, () => setState('idle'));
       return;
     }
@@ -290,11 +344,12 @@ export function createSession({connection, hear, speak, answer, codec,
     // 8th word (the screen sends the 1.5 s before it); without, as before.
     const woken = withWord ? findWake(text) : afterWake(text);
     let rest = woken.rest; // a name at the beginning is left out in both ways
-    if (withWord && !woken.woken) { setState('idle'); return; } // a false alarm
+    if (withWord && !woken.woken) { endTail(); setState('idle'); return; } // a false alarm
     // Step 38: cut off with his name: the sound was heard, but the request is
     // never asked, not even a part of it; too long, in shorter pieces.
     if (cutOff && withWord) { sayNotice(TOOLONG, mine, () => setState('idle')); return; }
     if (withWord && !rest) { // only his name: Yes?, then listen without the word
+      endTail(); // step 39: the tail does not wait for a new listening
       controller = new AbortController();
       player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
       player.say(YES);
@@ -307,8 +362,34 @@ export function createSession({connection, hear, speak, answer, codec,
       });
       return;
     }
-    if (!rest) { setState('idle'); return; }
-    if (quit(rest) !== null) { setState('idle'); return; } // stop or thanks
+    if (!rest) { endTail(); setState('idle'); return; }
+    if (quit(rest) !== null) { endTail(); setState('idle'); return; } // stop or thanks
+    // Step 39: an order (or more words after the hearing) waits for the tail;
+    // a question goes on at once, as today.
+    const t = tail;
+    if (t && (needsFull(rest) || t.lastLoud() > heardLoud + 120)) {
+      if (!tailDone) await tailOver;
+      if (mine !== turn) return; // step 7: interrupted while waiting
+      if (t.cut()) { sayNotice(TOOLONG, mine, () => setState('idle')); return; }
+      if (t.lastLoud() > heardLoud + 120) {
+        // He has spoken on: all pieces are heard again and the new text is
+        // used; an error of hear counts like today.
+        let again;
+        try {
+          again = repair(await hear(heardBuffer(false)));
+        } catch {
+          if (mine !== turn) return;
+          sayNotice(FAILED, mine, () => setState('idle'));
+          return;
+        }
+        if (mine !== turn) return;
+        const w2 = withWord ? findWake(again) : afterWake(again);
+        rest = w2.rest;
+        if ((withWord && !w2.woken) || !rest || quit(rest) !== null) { setState('idle'); return; }
+        ask(rest, mine);
+        return;
+      }
+    }
     ask(rest, mine);
   }
 
@@ -328,7 +409,7 @@ export function createSession({connection, hear, speak, answer, codec,
       interrupt('interrupted');
       startListening(false);
     } else if (m.state === 'stop') {
-      if (state === 'listening' && endpoint) evaluateNow();
+      if (state === 'listening' && endpoint) evaluateNow(true); // step 39: no tail
     }
   });
   connection.on('sound', onSound);
