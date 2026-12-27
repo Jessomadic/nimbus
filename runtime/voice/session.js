@@ -20,7 +20,8 @@ const LATER_MS = 45000; // then the question goes to the phone
 export function createSession({connection, hear, speak, answer, codec,
   now = () => performance.now(),
   later = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
-  cancel = t => clearTimeout(t)}) {
+  cancel = t => clearTimeout(t),
+  onListen = () => {}}) { // step 16b: called when the state changes to listening
   let state = 'idle';
   let withWord = false; // the listening waits for his name
   let endpoint = null; // the endpoint of the current listening
@@ -41,6 +42,7 @@ export function createSession({connection, hear, speak, answer, codec,
     if (state === next) return;
     state = next;
     connection.send({type: 'llm', emotion: next});
+    if (next === 'listening') { try { onListen(); } catch {} } // step 16b: an error is ignored
   }
 
   // The players send through this, so the session sees their start message.

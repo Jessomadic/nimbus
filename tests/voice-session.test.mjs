@@ -440,3 +440,24 @@ test('step 13c: hear that throws at once during the pause', async () => {
     process.off('unhandledRejection', on);
   }
 });
+
+test('step 16b: onListen is called when the state changes to listening, errors ignored', async () => {
+  let n = 0;
+  const conn = new EventEmitter();
+  conn.screen = {settings: {}};
+  conn.send = () => {};
+  conn.sound = () => {};
+  const s = createSession({connection: conn, hear: async () => '', speak: async () => Buffer.alloc(0),
+    answer: async () => '', codec: {}, now: () => 0, later: () => 1, cancel: () => {},
+    onListen: () => { n++; throw new Error('ignored'); }});
+  conn.emit('message', {type: 'listen', state: 'detect'});
+  assert.equal(s.state(), 'listening');
+  assert.equal(n, 1, 'the change to listening calls onListen');
+  conn.emit('message', {type: 'listen', state: 'start'});
+  assert.equal(n, 1, 'already listening: no second call');
+  conn.emit('message', {type: 'abort'});
+  conn.emit('message', {type: 'listen', state: 'start'});
+  assert.equal(n, 2, 'listening again after the abort calls it anew');
+  s.stop();
+  assert.equal(s.state(), 'idle');
+});

@@ -13,6 +13,7 @@ const make = (turns, o = {}) => {
     turns: Object.fromEntries(Object.entries(turns).map(([n, f]) => [n, x => { asked.push([n, x]); return f(x); }])),
     context: () => ({owner: 'Jesse', now: 'Sunday, 2:30 AM', recent: o.recent || []}),
     firstMs: o.firstMs ?? 8000,
+    stallMs: o.stallMs ?? 8000,
     later: (f, ms) => { const t = setTimeout(() => { timers.delete(t); f(); }, ms); timers.add(t); return t; },
     cancel: t => { timers.delete(t); clearTimeout(t); }
   });
@@ -78,6 +79,26 @@ test('a failed, empty or silent model hands over to the next; a writer may finis
   const n = make({sol: async () => { throw new Error('x'); }});
   assert.equal(await n.ask('hm?'), '<<full>>', 'after the last one');
   assert.equal(await make({}).ask('hm?'), '<<full>>');
+});
+
+test('step 16b: a model that stops in the middle is given up after stallMs', async () => {
+  let first;
+  const x = make({sol: a => { first = a; a.live.push('The answer '); return never(); }, local: async a => { a.live.push('It is five.'); return 'It is five.'; }}, {firstMs: 50, stallMs: 80});
+  assert.equal(await Promise.race([x.ask('hm?'), wait(1500).then(() => 'it waits for ever')]), 'It is five.');
+  assert.deepEqual(x.calls, ['The answer ', 'RESTART', 'It is five.'], 'restart, abort, next model');
+  assert.equal(first.signal.aborted, true);
+  first.live.push('late');
+  assert.equal(x.calls.length, 3, 'the given-up model no longer speaks');
+  assert.equal(x.timers.size, 0, 'no timer stays');
+
+  const y = make({sol: async a => { for (let i = 0; i < 8; i++) { a.live.push('w' + i + ' '); await wait(40); } return 'long'; }}, {firstMs: 50, stallMs: 90});
+  assert.equal(await y.ask('hm?'), 'long', 'who keeps writing may finish');
+  assert.equal(y.calls.length, 8, 'no restart while pieces keep coming');
+  assert.equal(y.timers.size, 0);
+
+  const z = make({sol: a => { a.live.push('x '); return never(); }}, {stallMs: 60});
+  assert.equal(await Promise.race([z.ask('hm?'), wait(1500).then(() => 'it waits for ever')]), '<<full>>');
+  assert.deepEqual(z.calls, ['x ', 'RESTART'], 'restart once, then hand over');
 });
 
 test('an abort rejects at once with no further model and no timer', async () => {

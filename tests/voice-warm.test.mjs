@@ -85,6 +85,49 @@ test('stop closes the waiting client and one being prepared', async () => {
   assert.equal(m6[0].closed, true, 'the waiting one is closed');
 });
 
+test('step 16b: after stop() a prepare() prepares again, and an old round is closed', async () => {
+  const made = [], w = createWarm({create: () => client(made)});
+  await w.prepare();
+  w.stop();
+  assert.equal(made[0].closed, true);
+  await w.prepare();
+  assert.equal(made.length, 2, 'after stop() a prepare prepares again');
+  const c = w.take();
+  assert.equal(made.length, 2, 'the new one was waiting');
+  await c.initialize();
+  assert.deepEqual(made[1].seen, ['initialize', 'account/read', 'account/rateLimits/read']);
+
+  const m2 = [], v = createWarm({create: () => client(m2)});
+  const p = v.prepare();
+  v.stop();
+  const q = v.prepare(); // its own client; it does not wait for the one before
+  await Promise.all([p, q]);
+  await wait(30);
+  assert.equal(m2.length, 2);
+  assert.equal(m2[0].closed, true, 'the one from before the stop is closed');
+  assert.equal(m2[1].closed, false);
+  v.take();
+  assert.equal(m2.length, 2, 'the new one was waiting');
+});
+
+test('step 16b: an old or closed waiting client is replaced in advance', async () => {
+  let at = 0;
+  const m3 = [], o = createWarm({create: () => client(m3), now: () => at});
+  await o.prepare();
+  at = 600001; // older than maxAgeMs
+  await o.prepare();
+  assert.equal(m3.length, 2, 'an old one is replaced in advance');
+  assert.equal(m3[0].closed, true);
+  o.take();
+  assert.equal(m3.length, 2, 'the new one is used, no third is made');
+
+  const m4 = [], g = createWarm({create: () => client(m4)});
+  await g.prepare();
+  m4[0].closed = true;
+  await g.prepare();
+  assert.equal(m4.length, 2, 'a closed one is replaced in advance');
+});
+
 test('take without a prepared client makes a new one; a throwing create is reported', async () => {
   const made = [], w = createWarm({create: () => client(made)});
   const c = w.take();
