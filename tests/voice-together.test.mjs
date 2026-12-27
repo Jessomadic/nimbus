@@ -54,7 +54,7 @@ const make = async (o = {}) => {
     }
     throw new Error('no free port between 20000 and 48000 after 200 tries');
   })();
-  const log = [], heard = [], sent = [], asked = [], said = [], texts = [...(o.texts || [])];
+  const log = [], heard = [], sent = [], asked = [], said = [], told = [], texts = [...(o.texts || [])]; // step 42: told = the reports
   const conf = {voice: {...VOICE_DEFAULTS, enabled: true, port, ...o.voice}, lumos: {botId: 7, ownerName: 'Jesse'}};
   const warm = {n: 0, stopped: 0, async prepare() { this.n++; if (o.slow) await new Promise(() => {}); if (o.warmFails) throw new Error('no program'); }, stop() { this.stopped++; }};
   const tone = Buffer.alloc(24 * 2 * 300);
@@ -62,15 +62,15 @@ const make = async (o = {}) => {
   const turn = name => async a => { asked.push([name, a]); return o.turn ? o.turn(name, a) : 'It is Canberra.'; };
   const v = createVoice({
     db, getConfig: () => conf, dataDir: dir,
-    lumos: () => ({heard: async x => { heard.push(x); return {runId: 40 + heard.length}; }, recordSent: (id, text) => sent.push([id, text])}),
+    lumos: () => ({heard: async x => { heard.push(x); return {runId: 40 + heard.length}; }, recordSent: (id, text) => sent.push([id, text]), voiceHeard: x => { told.push(x); if (o.throws) throw new Error('no'); }}),
     turns: {sol: turn('sol'), 'claude-sonnet': turn('claude-sonnet'), local: turn('local')},
-    speech: {hear: async b => { log.push(b.length); return texts.shift() ?? ''; }, speak: async x => { said.push(x); return tone; }, ready: async () => true},
+    speech: {hear: async b => { log.push(b.length); return texts.shift() ?? ''; }, speak: async x => { said.push(x); if (o.mute?.(x)) throw new Error('no voice'); return tone; }, ready: async () => true},
     warm,
     log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
   });
   await o.before?.(dir, port); // step 17b: the test may take a port before the start
   await v.start();
-  return {v, conf, port, log, heard, sent, asked, said, warm, db, dir};
+  return {v, conf, port, log, heard, sent, asked, said, told, warm, db, dir};
 };
 
 const device = {'device-id': 'aa:bb:cc:dd:ee:09', 'client-id': 'client-secret-number-nine'};
@@ -447,4 +447,79 @@ test('with "answers" he still remembers what was said before', async t => {
   await s.until(() => x.asked.length > 1, 'the second question');
   assert.equal(x.sent.length, 0, 'nothing was noted for the full Lumos');
   assert.ok(JSON.stringify(x.asked[1][1].messages).includes('how big is it'), 'the short memory is gone');
+});
+
+// Step 42: the voice reports, exactly once for each handed-over reply, whether
+// it was played completely. One test for each line of the table.
+const FINAL = 'I paid Amazon. Nike has failed. You can try again tomorrow.';
+const pay = async (t, o = {}) => {
+  const x = await make({texts: ['Lumos, pay all.'], ...o});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => x.heard.length, 'the full Lumos');
+  await wait(80);
+  assert.equal(x.v.voiceReply({runId: 41, say: FINAL}), true);
+  return {x, s};
+};
+
+test('step 42: everything was played is heard: true', async t => {
+  const {x, s} = await pay(t);
+  await s.until(() => x.told.length, 'the report');
+  assert.deepEqual(x.told, [{runId: 41, heard: true}]);
+  await wait(300);
+  assert.equal(x.told.length, 1, 'exactly one report');
+});
+
+test('step 42: the speech service fails for all or for one sentence', async t => {
+  let {x, s} = await pay(t, {mute: () => true});
+  await s.until(() => x.told.length, 'the report');
+  assert.deepEqual(x.told, [{runId: 41, heard: false}]);
+  ({x, s} = await pay(t, {mute: q => q.includes('Nike')}));
+  await s.until(() => x.told.length, 'the report');
+  assert.deepEqual(x.told, [{runId: 41, heard: false}], 'one sentence was left out');
+});
+
+test('step 42: a tap, a new Lumos, the connection, the screen or Nimbus ends', async t => {
+  for (const [what, f] of [['a tap', (x, s) => s.ws.send(JSON.stringify({type: 'abort'}))],
+    ['a new request', (x, s) => s.ws.send(JSON.stringify({type: 'listen', state: 'detect', text: 'Lumos'}))],
+    ['the connection', (x, s) => s.ws.terminate()],
+    ['removed', x => x.v.removeScreen(x.v.screens.list()[0].id)],
+    ['Nimbus ends', x => x.v.stop()]]) {
+    const {x, s} = await pay(t);
+    await s.until(() => x.said.some(q => q.includes('Amazon')), 'the reply');
+    await wait(100);
+    assert.deepEqual(x.told, [], what + ': too early');
+    f(x, s);
+    for (let i = 0; i < 40 && !x.told.length; i++) await wait(25);
+    assert.deepEqual(x.told, [{runId: 41, heard: false}], what);
+  }
+});
+
+test('step 42: nobody waits any more, so there is no report', async t => {
+  const x = await make({texts: ['Lumos, pay all.']});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await speakTo(s.ws, '2-08.raw');
+  await s.until(() => x.heard.length, 'the full Lumos');
+  s.ws.send(JSON.stringify({type: 'abort'}));
+  await wait(150);
+  assert.equal(x.v.voiceReply({runId: 41, say: FINAL}), false);
+  await wait(100);
+  assert.deepEqual(x.told, []);
+});
+
+test('step 42: an error of the report stays inside', async t => {
+  const lost = [];
+  const on = e => lost.push(e);
+  process.on('unhandledRejection', on);
+  try {
+    const {x, s} = await pay(t, {throws: true});
+    await s.until(() => x.told.length, 'the report');
+    await wait(100);
+    assert.deepEqual(lost, [], 'no unhandled rejection');
+    assert.ok(x.log.some(l => typeof l === 'string' && l.includes('report failed')), 'the error is logged');
+  } finally {
+    process.off('unhandledRejection', on);
+  }
 });

@@ -50,6 +50,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
   let talking = false;
   let asked = null; // {text, promise, controller} asked for, not taken yet
   let madeTotal = 0; // packets that went out (sound and silence)
+  let missedSentence = false; // step 42: a sentence could not be spoken and was left out
   let heardAt = 0; // time when the last packet that went out has been heard
   let sendTimer = null; // timer of the next paced packet
   let quietTimer = null; // timer that reports the silence
@@ -205,7 +206,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
         const buffer = await item.promise; // never throws: a failed speak is null
         if (ended) break;
         const packets = packetsOf(buffer, item.text);
-        if (!packets.length) continue; // the sentence is left out
+        if (!packets.length) { missedSentence = true; continue; } // step 42: the sentence is left out
         quietOff(); // step 12c: the sound is here, the silence is over
         // Step 12c: one number says until when the screen has sound. Before
         // each packet the player waits until heardAt - (ahead - 1) * PACKET_MS
@@ -234,6 +235,9 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
   return {
     done,
     talking: () => talking,
+    // Step 42: true when at least one sentence could not be spoken and was
+    // left out; otherwise false.
+    missed: () => missedSentence,
     say(text) {
       if (ended) return;
       queue.push(text);

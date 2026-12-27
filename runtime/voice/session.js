@@ -229,6 +229,11 @@ export function createSession({connection, hear, speak, answer, codec,
         if (state !== 'talking' && state !== 'thinking') return;
         setState(quiet ? 'thinking' : 'talking');
       }});
+    // Step 42: the player of this answer stays in its own constant, because
+    // `player` is set to null later. `played` is true only when the whole
+    // answer was spoken: done 'played' and no sentence left out.
+    const answerPlayer = player;
+    const played = answerPlayer.done.then(kind => kind === 'played' && !answerPlayer.missed());
     const sentences = createSentences({
       // Step 13b: marked text (the first words of a long task) is spoken but
       // does not count as given; the hints keep their time.
@@ -262,6 +267,7 @@ export function createSession({connection, hear, speak, answer, codec,
     try {
       promise = Promise.resolve(answer(text, {
         signal: controller.signal,
+        played, // step 42: the voice reports whether it was played to the end
         onText: (t, mark) => {
           if (mine !== turn) return;
           ackOnly = !!(mark && mark.ack); // step 13b: marked words are no answer

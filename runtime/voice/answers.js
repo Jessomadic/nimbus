@@ -18,7 +18,7 @@ const ackFor = text => {
   return t.endsWith('?') || ACK_WORDS.has(first) ? 'One moment.' : "Sure, I'm on it.";
 };
 
-export function createAnswers({quick, full, note = () => {}, newId = randomUUID}) {
+export function createAnswers({quick, full, note = () => {}, newId = randomUUID, delivered = () => {}}) {
   const tasks = new Map();   // runId -> the waiting task
   const pending = new Map(); // unknown runId -> newest live text (at most 20)
 
@@ -48,6 +48,11 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
     task.done = true;
     task.cleanup(); // the listener on the signal goes with the ended task
     task.resolve(task.ack + ' ' + String(say ?? ''));
+    // Step 42: report whether the reply was played to the end, exactly once.
+    // An error of delivered stays inside; no unhandled rejection.
+    const report = heard => { try { delivered({runId, heard}); } catch { /* the report stays inside */ } };
+    if (task.played === undefined) report(false); // no played at all is heard: false
+    else Promise.resolve(task.played).then(heard => report(heard === true), () => report(false));
     return true;
   };
 
@@ -64,13 +69,13 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
 
   // Everything the full Lumos does for one request: acknowledge, start him, and
   // wait for live text, the finished reply or the end of the task.
-  const goFull = (text, {signal, onText, onAgain}) => {
+  const goFull = (text, {signal, onText, onAgain, played}) => {
     if (signal?.aborted) return Promise.reject(signal.reason);
     const ack = ackFor(text);
     let settle;
     const started = new Promise((resolve, reject) => { settle = {resolve, reject}; });
     started.catch(() => {}); // a rejection nobody waits for stays here
-    const task = {ack, onText, onAgain, resolve: settle.resolve, reject: settle.reject, done: false, runId: undefined};
+    const task = {ack, onText, onAgain, played, resolve: settle.resolve, reject: settle.reject, done: false, runId: undefined};
     // The one way a task ends in an error: out of tasks, no listener left, the promise rejects.
     const fail = err => {
       if (task.done) return;
@@ -152,9 +157,9 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
       });
   });
 
-  const answer = (text, {signal, onText = () => {}, onAgain = () => {}} = {}) => {
+  const answer = (text, {signal, played, onText = () => {}, onAgain = () => {}} = {}) => {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    if (needsFull(text)) return goFull(text, {signal, onText, onAgain});
+    if (needsFull(text)) return goFull(text, {signal, onText, onAgain, played});
     // The quick path: an aborted signal rejects the promise at once, and an
     // interrupted quick question never starts the full Lumos.
     let settle;
@@ -167,7 +172,7 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID}
       .then(out => {
         signal.removeEventListener('abort', abort);
         if (signal.aborted) { settle.reject(signal.reason); return; }
-        settle.resolve(out.full ? goFull(text, {signal, onText, onAgain}) : out.answer);
+        settle.resolve(out.full ? goFull(text, {signal, onText, onAgain, played}) : out.answer);
       }, err => {
         signal.removeEventListener('abort', abort);
         settle.reject(err);

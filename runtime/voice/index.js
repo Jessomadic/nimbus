@@ -95,6 +95,12 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       lumos().recordSent('voice-' + randomUUID(),
         'A quick answer by voice. ' + ownerName() + ' asked: "' + asked + '" You said: "' + said + '"');
     },
+    // Step 42: the voice reports whether a handed-over reply was played to the
+    // end. An error of the report is logged, without the text of the reply.
+    delivered: x => {
+      try { lumos().voiceHeard(x); }
+      catch (err) { log.error?.('voice: report failed:', (err && err.message) || err); }
+    },
   });
 
   // With rights 'answers' a text that needs the full Lumos is not passed on, and a
