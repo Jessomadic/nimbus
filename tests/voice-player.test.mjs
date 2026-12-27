@@ -251,3 +251,102 @@ test('a sentence that cannot be spoken is left out', async () => {
   nothing.p.finish();
   assert.equal(await ended(nothing.p), 'silent');
 });
+
+// Step 12c: a sentence that comes while he talks is asked for at once.
+test('a sentence that comes while he talks is asked for at once', async () => {
+  const asked = [];
+  let open = 0, most = 0;
+  let s;
+  s = setup(t => {
+    asked.push(t);
+    open++;
+    most = Math.max(most, open);
+    return new Promise(r => s.c.later(() => { open--; r(pcm(3000)); }, 1000));
+  });
+  s.p.say('One.');
+  await s.c.go(1200);
+  s.p.say('Two.');
+  await settle();
+  assert.deepEqual(asked, ['One.', 'Two.'], 'speak for the next sentence does not wait until the current one is sent');
+  s.p.say('Three.');
+  await settle();
+  assert.equal(asked.length, 2, 'only one sentence is made ahead');
+  await s.c.go(12000);
+  assert.deepEqual(asked, ['One.', 'Two.', 'Three.']);
+  assert.ok(most <= 2, 'at most two speak calls at once, seen ' + most);
+  s.p.finish();
+  await s.c.go(6000);
+  assert.equal(await ended(s.p), 'played');
+  const at = s.packets().map(l => l.at);
+  const gaps = at.slice(1).map((x, i) => x - at[i]);
+  assert.ok(Math.max(...gaps) <= 60, 'a gap of ' + Math.max(...gaps) + ' ms between two packets');
+});
+
+// Step 12c: one number says until when the screen has sound; the stop is exact.
+test('after a pause the stop comes exactly when the last packet has been heard', async () => {
+  const s = setup(async t => pcm(t === 'A.' ? 300 : 1200));
+  s.p.say('A.');
+  await s.c.go(5000);
+  const n = s.packets().length; // five packets of A.
+  s.p.say('B.');
+  s.p.finish();
+  await settle();
+  assert.equal(s.packets().length - n, 8, 'eight packets at once after a pause');
+  const left = 1200 / 60 + 2; // twenty-two packets of B.
+  await s.c.go(left * 60 - 1);
+  assert.equal(await ended(s.p), null, 'stop came too early while the screen still plays');
+  await s.c.go(1);
+  assert.equal(await ended(s.p), 'played', 'stop came too late');
+});
+
+// Step 12c: the player says when nothing is heard although more will come.
+test('silence is reported, short gaps are not', async () => {
+  const q = [];
+  let s;
+  s = setup(async t => pcm(t === 'Long.' ? 1200 : 600), {onQuiet: v => q.push([v, s.c.now(), s.packets().length])});
+  await s.c.go(3000);
+  assert.deepEqual(q, [], 'nothing was said yet');
+  s.p.say('One.');
+  await s.c.go(990);
+  assert.deepEqual(q, [], 'too early');
+  await s.c.go(20);
+  assert.deepEqual(q.map(x => x[0]), [true], '400 ms after the last sound');
+  await s.c.go(5000);
+  assert.equal(q.length, 1, 'reported once');
+  const n = s.packets().length;
+  s.p.say('Two.');
+  await settle();
+  assert.deepEqual(q.map(x => x[0]), [true, false]);
+  assert.equal(q[1][2], n, 'reported before the next packet');
+  await s.c.go(300);
+  s.p.say('Long.');
+  await s.c.go(600 + 120 + 1200 - 300 + 300);
+  s.p.say('Two.');
+  await s.c.go(100);
+  assert.equal(q.length, 2, 'a gap below 400 ms is not reported');
+  s.p.finish();
+  await s.c.go(5000);
+  assert.equal(await ended(s.p), 'played');
+  assert.equal(q.length, 2, 'the end is no silence');
+  assert.equal(s.c.timers.size, 0, 'no timer stays');
+});
+
+// Step 12c: an error of onQuiet is ignored; stop leaves no timer and no report.
+test('an error of onQuiet is ignored and stop leaves nothing behind', async () => {
+  let give;
+  const w = [];
+  const a = setup(t => t === 'A.' ? Promise.resolve(pcm(300)) : new Promise(r => { give = () => r(pcm(300)); }),
+    {onQuiet: v => { w.push(v); throw new Error('ignored'); }});
+  a.p.say('A.');
+  a.p.say('B.');
+  await a.c.go(2000);
+  assert.deepEqual(w, [true], 'also while the sound of a sentence is being made');
+  give();
+  await settle();
+  assert.deepEqual(w, [true, false]);
+  await a.c.go(500);
+  a.p.stop();
+  await a.c.go(3000);
+  assert.deepEqual(w, [true, false], 'nothing is reported after stop');
+  assert.equal(a.c.timers.size, 0, 'no timer stays after stop');
+});

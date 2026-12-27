@@ -1,4 +1,5 @@
-// Lumos Display, step 12b: the voice goes to the screen in time, in order.
+// Lumos Display, step 12c: the voice goes to the screen in time, in order,
+// without gaps; the exact end, and silence is reported.
 // One async loop walks the sentences: it waits for the next sentence (or for
 // finish), waits for the sound of exactly this sentence, and sends its packets
 // one after the other, each with a wait until its time. While a sentence is
@@ -7,7 +8,8 @@
 // error of encode, connection.send or connection.sound ends the player like
 // stop(): no error leaves the player.
 //
-// createPlayer({connection, speak, encode, ahead = 8, now = () => performance.now(),
+// createPlayer({connection, speak, encode, ahead = 8, onQuiet = () => {},
+//               quietMs = 400, now = () => performance.now(),
 //               later = setTimeout, cancel = clearTimeout}) returns:
 //   say(text)    puts a sentence into the queue; sentences are always sent in
 //                the order of say, also when a later one is ready earlier.
@@ -25,30 +27,33 @@
 // of all; {type:'tts', state:'sentence_start', text} before the first packet of
 // each sentence; then the packets, the last one of a sentence filled with zeros
 // up to 1,440 samples and two packets (120 ms) of silence between sentences.
-// When the last packet has been sent, the player waits until it has been heard
-// (60 ms for every packet, counted from the first one), then sends
-// {type:'tts', state:'stop'} and fulfills done. When sound was late (a pause in
-// between) the counting begins again, so never more than `ahead` packets wait
-// on the screen. A sentence that cannot be spoken is left out; a speak that
-// throws at once counts as a sentence that cannot be spoken.
+// One number, heardAt, says until when the screen has sound: after every
+// packet it is the later of itself and now, plus 60 ms. Before each packet the
+// player waits until heardAt - (ahead - 1) * 60 ms when that is later than
+// now(), so the first `ahead` packets go out at once, then one every 60 ms,
+// also after every pause; the stop comes exactly when the last packet has been
+// heard. While the model thinks between two sentences, onQuiet(true) is called
+// once after quietMs of silence and onQuiet(false) before the next packet.
+// A sentence that cannot be spoken is left out; a speak that throws at once
+// counts as a sentence that cannot be spoken.
 
 const PACKET_SAMPLES = 1440; // 60 ms at 24,000 per second
 const PACKET_MS = 60;
 const SILENCE_PACKETS = 2; // 120 ms of silence between two sentences
 
-export function createPlayer({connection, speak, encode, ahead = 8, now = () => performance.now(), later = setTimeout, cancel = clearTimeout}) {
+export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = () => {}, quietMs = 400, now = () => performance.now(), later = setTimeout, cancel = clearTimeout}) {
   const queue = []; // sentences that were said but not taken yet
   const controllers = new Set(); // signals of the speak calls that run
   let ended = null; // 'played' | 'stopped' | 'silent', or null
   let finished = false; // finish() was called
   let started = false; // the start message went out
   let talking = false;
-  let firstAt = 0; // time of the first packet
-  let lastSentAt = 0; // time of the last packet that went out
+  let asked = null; // {text, promise, controller} asked for, not taken yet
   let madeTotal = 0; // packets that went out (sound and silence)
-  let burst = ahead; // packets that may go out at once in this counting
-  let nextDue = 0; // time of the next paced packet, 0 when none is set
+  let heardAt = 0; // time when the last packet that went out has been heard
   let sendTimer = null; // timer of the next paced packet
+  let quietTimer = null; // timer that reports the silence
+  let quietOn = false; // onQuiet(true) was called, onQuiet(false) is due
   let stopTimer = null; // timer of the stop message
   let resolveDone;
   let wake = null; // set while the loop waits for a sentence: say, finish, stop
@@ -61,6 +66,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, now = () => 
     talking = false;
     if (stopTimer) { cancel(stopTimer); stopTimer = null; }
     if (sendTimer) { cancel(sendTimer); sendTimer = null; }
+    if (quietTimer) { cancel(quietTimer); quietTimer = null; } // step 12c: no timer stays, nothing more is reported
     if (sleepResolve) { const s = sleepResolve; sleepResolve = null; s(); }
     if (wake) { const w = wake; wake = null; w(); } // the loop wakes and sees ended
     resolveDone(kind);
@@ -115,18 +121,41 @@ export function createPlayer({connection, speak, encode, ahead = 8, now = () => 
     });
   }
 
+  // Step 12c: the sentence behind the current one is asked for at once, so a
+  // sentence that comes while he talks does not wait for the current one.
+  function prepare() { if (!ended && !asked && queue.length) asked = startSpeak(queue[0]); }
+
+  // Step 12c: the screen looks thoughtful while nothing is heard. The timer is
+  // set before the player begins to wait (for the next sentence or for the
+  // sound of a sentence); it fires once at heardAt + quietMs, never twice.
+  function armQuiet(at) {
+    if (quietTimer || ended || finished || !started) return;
+    quietTimer = later(() => {
+      quietTimer = null;
+      if (ended || finished || !started || quietOn) return;
+      quietOn = true;
+      try { onQuiet(true); } catch { /* an error in onQuiet is ignored */ }
+    }, Math.max(0, at - now()));
+  }
+
+  // The first packet of a sentence cancels a timer that is still running, so
+  // short gaps are not reported; onQuiet(false) comes once, before that packet.
+  function quietOff() {
+    if (quietTimer) { cancel(quietTimer); quietTimer = null; }
+    if (quietOn) { quietOn = false; try { onQuiet(false); } catch { /* ignored */ } }
+  }
+
   // One packet goes out, with the markers that come before it.
   function sendPacket(packet) {
     if (!started) {
       started = true;
       talking = true;
-      firstAt = now();
       connection.send({type: 'tts', state: 'start'});
     }
     if (packet.start) connection.send({type: 'tts', state: 'sentence_start', text: packet.start});
     connection.sound(encode(packet.chunk));
     madeTotal += 1;
-    lastSentAt = now();
+    heardAt = Math.max(heardAt, now()) + PACKET_MS; // step 12c: until when the screen has sound
   }
 
   // The sound of one sentence becomes packets: the last one filled with zeros
@@ -159,11 +188,11 @@ export function createPlayer({connection, speak, encode, ahead = 8, now = () => 
   // sound throws; no error leaves the player.
   async function run() {
     try {
-      let asked = null; // {text, promise, controller} asked for, not taken yet
       for (;;) {
         // Before finish() was called the player waits as long as it takes.
         if (!queue.length && !asked) {
           if (finished) break;
+          armQuiet(heardAt + quietMs); // step 12c: while it waits for a sentence
           await waitEnd();
           if (ended) break;
           continue;
@@ -171,28 +200,27 @@ export function createPlayer({connection, speak, encode, ahead = 8, now = () => 
         let item;
         if (asked && asked.text === queue[0]) { item = asked; asked = null; queue.shift(); }
         else item = startSpeak(queue.shift());
-        if (!asked && queue.length) asked = startSpeak(queue[0]); // early
+        prepare(); // step 12c: the sentence behind is asked for at once
+        armQuiet(heardAt + quietMs); // step 12c: while it waits for the sound
         const buffer = await item.promise; // never throws: a failed speak is null
         if (ended) break;
         const packets = packetsOf(buffer, item.text);
         if (!packets.length) continue; // the sentence is left out
-        // Sound that comes late (a pause): the counting begins again, so never
-        // more than `ahead` packets wait on the screen.
-        if (nextDue > 0 && now() >= nextDue) { burst = ahead; nextDue = 0; }
+        quietOff(); // step 12c: the sound is here, the silence is over
+        // Step 12c: one number says until when the screen has sound. Before
+        // each packet the player waits until heardAt - (ahead - 1) * PACKET_MS
+        // when that is later than now(): the first `ahead` packets go out at
+        // once, then one every 60 ms, also after every pause.
         for (const packet of packets) {
           if (ended) break;
-          if (burst > 0) { sendPacket(packet); burst -= 1; continue; }
-          if (nextDue === 0) nextDue = now() + PACKET_MS;
-          if (nextDue > now()) { await sleepUntil(nextDue); if (ended) break; }
+          const due = heardAt - (ahead - 1) * PACKET_MS;
+          if (due > now()) { await sleepUntil(due); if (ended) break; }
           sendPacket(packet);
-          nextDue = now() + PACKET_MS;
         }
       }
       if (ended) return;
       if (!started) { finishEnd('silent'); return; } // nothing could be spoken
-      // The stop comes when the last packet has been heard: 60 ms for every
-      // packet, counted from the first one, and never before the last packet.
-      const heardAt = Math.max(firstAt + madeTotal * PACKET_MS, lastSentAt + PACKET_MS);
+      // The stop comes when the last packet has been heard.
       await sleepUntil(heardAt);
       if (ended) return;
       connection.send({type: 'tts', state: 'stop'});
@@ -209,6 +237,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, now = () => 
     say(text) {
       if (ended) return;
       queue.push(text);
+      prepare(); // step 12c: asked for at once, also while he talks
       if (wake) wake();
     },
     finish() {
