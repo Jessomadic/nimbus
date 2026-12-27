@@ -419,3 +419,32 @@ test('a removed screen that ignores the goodbye is terminated', async t => {
   for (let i = 0; i < 30 && !gone; i++) await wait(100);
   assert.ok(gone > 0 && gone < 3000, 'the connection stays open: ' + gone);
 });
+
+// Step 41: with the rights 'answers' the quick answer is not noted for the full Lumos;
+// with 'all' it still is, and remember keeps the exchange for the quick model.
+test('with the rights "answers" nothing is noted for the full Lumos', async t => {
+  for (const [rights, n] of [['answers', 0], ['all', 1]]) {
+    const x = await make({texts: ["Lumos, what's the capital of Australia?"], voice: {rights, quickOrder: ['local']}});
+    t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+    const s = await enter(x);
+    await speakTo(s.ws);
+    await s.until(() => x.said.length, 'an answer');
+    await wait(200);
+    assert.deepEqual(x.said, ['It is Canberra.']);
+    assert.equal(x.sent.length, n, rights + ': ' + JSON.stringify(x.sent));
+    assert.deepEqual(x.heard, []);
+  }
+});
+
+test('with "answers" he still remembers what was said before', async t => {
+  const x = await make({texts: ['Lumos, how big is it?', 'Lumos, and how old?'], voice: {rights: 'answers', quickOrder: ['local']}});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  const s = await enter(x);
+  await speakTo(s.ws);
+  await s.until(() => x.said.length, 'an answer');
+  await wait(900);
+  await speakTo(s.ws);
+  await s.until(() => x.asked.length > 1, 'the second question');
+  assert.equal(x.sent.length, 0, 'nothing was noted for the full Lumos');
+  assert.ok(JSON.stringify(x.asked[1][1].messages).includes('how big is it'), 'the short memory is gone');
+});

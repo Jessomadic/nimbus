@@ -2,7 +2,7 @@
 // Step 16b: stop() is not the end — rounds let a prepare() after it start over, and an
 // old or closed waiting client is replaced in advance instead of at the next question.
 export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
-  let waiting = null;   // {client, account, limits, at}
+  let waiting = null;   // {client, account, at}
   let preparing = null; // {promise, round} of the prepare that is running
   let round = 0;        // step 16b: stop() counts the rounds
 
@@ -23,9 +23,8 @@ export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
         if (mine !== round) { closeClient(c); return; }
         const account = await c.request('account/read', {refreshToken: false});
         if (mine !== round) { closeClient(c); return; }
-        const limits = await c.request('account/rateLimits/read', {}, 10000);
-        if (mine !== round) { closeClient(c); return; }
-        waiting = {client: c, account, limits, at: now()};
+        // Step 41: the limits are never kept — a question must not spend stale credit.
+        waiting = {client: c, account, at: now()};
       } catch { closeClient(c); } // an error is not thrown; then none is waiting
     })();
     preparing = {promise, round: mine};
@@ -34,7 +33,7 @@ export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
 
   function take() {
     const w = waiting; waiting = null; // a client is given only once
-    if (w && !w.client.closed && now() - w.at <= maxAgeMs) return wrap(w.client, w.account, w.limits);
+    if (w && !w.client.closed && now() - w.at <= maxAgeMs) return wrap(w.client, w.account);
     closeClient(w?.client); // an old or closed one is closed
     return create(); // a new one starts on its own
   }
@@ -47,10 +46,11 @@ export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
   return {prepare, take, stop};
 }
 
-// The client given to codexTurn: initialize does nothing, the first account/read and
-// account/rateLimits/read give the kept results, every other request goes to the program.
-function wrap(client, account, limits) {
-  const kept = {'account/read': account, 'account/rateLimits/read': limits};
+// The client given to codexTurn: initialize does nothing, the first account/read gives
+// the kept answer, every other request — also account/rateLimits/read (step 41) — goes
+// to the program.
+function wrap(client, account) {
+  const kept = {'account/read': account};
   return new Proxy(client, {
     get(target, prop, receiver) {
       if (prop === 'initialize') return async () => {};

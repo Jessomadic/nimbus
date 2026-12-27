@@ -21,15 +21,17 @@ test('a client is ready in advance and is used once', async () => {
   await Promise.all([w.prepare(), w.prepare()]); // two at the same time
   await w.prepare();                             // and one more after
   assert.equal(made.length, 1, 'only one client');
-  assert.deepEqual(made[0].seen, ['initialize', 'account/read', 'account/rateLimits/read']);
+  assert.deepEqual(made[0].seen, ['initialize', 'account/read'], 'step 41: the limits are not asked in advance');
   const c = w.take();
   await c.initialize(); // does nothing more
   assert.equal((await c.request('account/read', {refreshToken: false})).n, 1, 'the kept result');
   assert.equal((await c.request('account/rateLimits/read', {}, 10000)).m, 'account/rateLimits/read');
-  assert.equal(made[0].seen.length, 3, 'nothing was asked twice');
+  assert.deepEqual(made[0].seen, ['initialize', 'account/read', 'account/rateLimits/read'], 'step 41: the limits go to the program, the account is kept');
+  await c.request('account/rateLimits/read', {}, 10000);
+  assert.equal(made[0].seen.length, 4, 'the limits are asked anew each time');
   await c.request('thread/start', {a: 1});
   await c.request('account/read', {});
-  assert.deepEqual(made[0].seen.slice(3), ['thread/start', 'account/read'], 'the rest goes to the program');
+  assert.deepEqual(made[0].seen.slice(4), ['thread/start', 'account/read'], 'the rest goes to the program');
   let gone = 0;
   c.on('disconnect', () => gone++);
   made[0].emit('disconnect');
@@ -58,7 +60,7 @@ test('an old or closed client is not used', async () => {
 });
 
 test('a client whose preparation broke is closed and not kept', async () => {
-  const m3 = [], bad = createWarm({create: () => { const c = client(m3); c.fail = 'account/rateLimits/read'; return c; }});
+  const m3 = [], bad = createWarm({create: () => { const c = client(m3); c.fail = 'account/read'; return c; }}); // step 41: it breaks at account/read now
   await bad.prepare(); // the error is not thrown
   assert.equal(m3.length, 1);
   assert.equal(m3[0].closed, true, 'the broken one is closed');
@@ -95,7 +97,7 @@ test('step 16b: after stop() a prepare() prepares again, and an old round is clo
   const c = w.take();
   assert.equal(made.length, 2, 'the new one was waiting');
   await c.initialize();
-  assert.deepEqual(made[1].seen, ['initialize', 'account/read', 'account/rateLimits/read']);
+  assert.deepEqual(made[1].seen, ['initialize', 'account/read']);
 
   const m2 = [], v = createWarm({create: () => client(m2)});
   const p = v.prepare();

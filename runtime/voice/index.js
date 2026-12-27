@@ -90,6 +90,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     note: (asked, said) => {
       remember('owner', asked);
       remember('lumos', said);
+      // Step 41: with 'answers' nothing reaches the full Lumos, so nothing is noted for him.
+      if (getConfig().voice?.rights === 'answers') return;
       lumos().recordSent('voice-' + randomUUID(),
         'A quick answer by voice. ' + ownerName() + ' asked: "' + asked + '" You said: "' + said + '"');
     },
