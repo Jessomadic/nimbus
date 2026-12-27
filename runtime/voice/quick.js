@@ -1,0 +1,104 @@
+// Step 16: the quick model. The first model that works answers; full_lumos hands over.
+const TEMPLATE = `You are Lumos, the assistant of OWNER, in the shape of a small friendly robot on the desk. What you write is read aloud. It is NOW.
+Answer in one or two short, natural sentences. No list, no markdown, no emoji, no link. Write numbers and units the way they are spoken.
+You have no tools here except full_lumos. Call full_lumos, without writing anything, when the request needs: current facts (weather, news, prices, scores), OWNER's calendar, messages, files, money, devices or reminders, something from an older conversation, any action, or when you are not sure.
+Never say that you did something. Never guess a fact.`;
+const HANDOVER = 'Hand this request over to the full Lumos, who has all tools, memory, calendar, messages and the internet.';
+
+export function createQuick({order, turns, context, firstMs = 8000, later = setTimeout, cancel = clearTimeout}) {
+  return function quick(text, {signal, live} = {}) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
+      let done = false;          // the promise is settled
+      let timer = null;          // the firstMs timer of the running model
+      let current = null;        // {ac, dead, pushed} of the running model
+      const names = (order() ?? []).filter(n => typeof turns?.[n] === 'function');
+      let i = 0;
+
+      const clearTimer = () => { if (timer !== null) { cancel(timer); timer = null; } };
+      const stopCurrent = reason => {
+        const c = current; current = null;
+        if (c) { c.dead = true; try { c.ac.abort(reason); } catch {} }
+      };
+      const finish = (fn, arg) => {
+        if (done) return;
+        done = true; clearTimer(); stopCurrent(new Error('quick: no longer needed'));
+        signal?.removeEventListener('abort', onAbort);
+        fn(arg);
+      };
+      const onAbort = () => finish(reject, signal.reason);
+      signal?.addEventListener('abort', onAbort, {once: true});
+
+      const handOver = () => finish(resolve, '<<full>>');
+
+      const ctx = context();
+      const instructions = TEMPLATE.replaceAll('OWNER', ctx.owner).replaceAll('NOW', ctx.now);
+      const messages = buildMessages(ctx, text);
+      const runNext = () => {
+        if (done) return;
+        if (i >= names.length) { finish(resolve, '<<full>>'); return; }
+        const name = names[i++];
+        const ac = new AbortController();
+        const state = {ac, dead: false, pushed: false};
+        current = state;
+        const onOuter = () => { try { ac.abort(signal.reason); } catch {} };
+        signal?.addEventListener('abort', onOuter, {once: true});
+        // The model speaks through this guard: nothing reaches live once the model is given up.
+        const guard = {
+          push: t => {
+            if (done || state.dead) return;
+            state.pushed = true; clearTimer(); // who writes may finish
+            live?.push?.(t);
+          },
+          restart: () => { if (!done && !state.dead) live?.restart?.(); }
+        };
+        timer = later(() => {
+          timer = null;
+          if (done || state.dead) return;
+          // No live.push within firstMs: give up, no restart (nothing was pushed).
+          stopCurrent(new Error('quick: ' + name + ' stayed silent'));
+          runNext();
+        }, firstMs);
+        let p;
+        try {
+          p = turns[name]({
+            instructions, messages,
+            tools: [{type: 'function', function: {name: 'full_lumos', description: HANDOVER, parameters: {type: 'object', properties: {}}}}],
+            callTool: toolName => { if (toolName === 'full_lumos') handOver(); },
+            signal: ac.signal,
+            live: guard
+          });
+        } catch { p = Promise.reject(new Error('quick: ' + name + ' could not start')); }
+        Promise.resolve(p).then(answer => {
+          if (done || state.dead) return;
+          const t = typeof answer === 'string' ? answer.trim() : '';
+          if (!t) { // empty text: next model, restart only if something was pushed
+            const pushed = state.pushed;
+            stopCurrent(new Error('quick: ' + name + ' said nothing'));
+            if (pushed) live?.restart?.();
+            runNext(); return;
+          }
+          finish(resolve, answer);
+        }, () => {
+          if (done || state.dead) return;
+          const pushed = state.pushed;
+          stopCurrent(new Error('quick: ' + name + ' failed'));
+          if (pushed) live?.restart?.();
+          runNext();
+        });
+      };
+      runNext();
+    });
+  };
+}
+
+// The last 6 of recent as user/assistant messages (at most 400 characters), then the question.
+function buildMessages(ctx, text) {
+  const recent = Array.isArray(ctx.recent) ? ctx.recent.slice(-6) : [];
+  const messages = recent.map(m => ({
+    role: m?.who === 'lumos' ? 'assistant' : 'user',
+    content: String(m?.text ?? '').slice(0, 400)
+  }));
+  messages.push({role: 'user', content: text});
+  return messages;
+}
