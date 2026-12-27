@@ -5,12 +5,26 @@
 export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
   return { mount(element) {
     let last = null;      // the state that was drawn last
-    let timer = null, stopped = false;
+    let timer = null, stopped = false, dragging = false;
     const key = s => JSON.stringify(s ?? null);
-    const typing = () => {
+    // A text or number field that has the focus holds back the drawing; a slider only
+    // while it is being dragged: from pointerdown on it until pointerup or pointercancel
+    // anywhere on the page. A checkbox never holds back a drawing.
+    const holds = () => {
       const a = document.activeElement;
-      return !!a && element.contains(a) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName);
+      if (!a || !element.contains(a)) return false;
+      if (a.tagName === 'TEXTAREA') return true;
+      if (a.tagName !== 'INPUT') return false;
+      const t = (a.getAttribute('type') || 'text').toLowerCase();
+      if (t === 'range') return dragging;
+      if (['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color', 'hidden', 'image'].includes(t)) return false;
+      return true; // text, number, search and the rest
     };
+    const onDown = e => { if (e.target instanceof Element && e.target.closest('input[type="range"]')) dragging = true; };
+    const onUp = () => { dragging = false; };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('pointerup', onUp, true);
+    document.addEventListener('pointercancel', onUp, true);
     const time = t => new Date(t * 1000).toLocaleString();
     function html(s) {
       const parts = [];
@@ -38,7 +52,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
           '<span class="voice-seen">' + seen + '</span></div>' +
           '<label class="voice-field"><span>Volume</span><input type="range" data-volume min="0" max="100" value="' + Number(st.volume ?? 0) + '"><output data-volume-out>' + Number(st.volume ?? 0) + '</output></label>' +
           '<label class="voice-field"><span>Brightness</span><input type="range" data-brightness min="5" max="100" value="' + Number(st.brightness ?? 0) + '"><output data-brightness-out>' + Number(st.brightness ?? 0) + '</output></label>' +
-          '<label class="voice-field"><span>Dim after minutes</span><input type="number" data-dim min="1" max="240" value="' + Number(st.dimMinutes ?? 1) + '"></label>' +
+          '<label class="voice-field"><span>Falls asleep after minutes</span><input type="number" data-dim min="1" max="240" value="' + Number(st.dimMinutes ?? 1) + '"></label>' +
           '<label class="voice-toggle"><span>Keep listening after an answer</span><input type="checkbox" data-follow' + (st.followUp ? ' checked' : '') + '></label>' +
           '<div class="voice-actions"><button class="btn small danger" data-remove>Remove</button></div></div>');
       }
@@ -46,10 +60,31 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
         parts.push('<p class="voice-empty">No screen yet. Switch the screen on; it then shows a code that you confirm here.</p>');
       return parts.join('');
     }
+    // Where the focus was, so a drawing can give it back to the same field of the same screen.
+    const FIELDS = ['data-name', 'data-volume', 'data-brightness', 'data-dim', 'data-follow', 'data-new-name'];
+    function anchor() {
+      const a = document.activeElement;
+      if (!a || a === document.body || !element.contains(a)) return null;
+      const attr = FIELDS.find(f => a.matches('[' + f + ']'));
+      if (!attr) return null;
+      const box = a.closest('[data-screen]'), nw = a.closest('.voice-new');
+      return {screen: box ? box.dataset.screen : null, code: nw ? nw.dataset.new : null, attr};
+    }
+    function restore(a0) {
+      if (!a0) return;
+      const sel = a0.code ? '.voice-new[data-new="' + CSS.escape(a0.code) + '"] [' + a0.attr + ']'
+        : a0.screen ? '[data-screen="' + CSS.escape(a0.screen) + '"] [' + a0.attr + ']'
+        : '[' + a0.attr + ']';
+      const el = element.querySelector(sel);
+      if (el) el.focus(); // only when the field still exists
+    }
     function draw(s, force) {
       const k = key(s);
-      if (!force) { if (k === key(last)) return; if (typing()) return; }
-      last = s; element.innerHTML = html(s);
+      if (!force) { if (k === key(last)) return; if (holds()) return; }
+      last = s;
+      const a0 = anchor();
+      element.innerHTML = html(s);
+      restore(a0);
     }
     async function load(force) {
       try { const s = await api('/api/voice'); if (!stopped) draw(s, force); }
@@ -62,10 +97,12 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
       await load(!ok);
     }
     element.addEventListener('input', e => {
-      const out = element.querySelector('[data-volume-out]');
-      if (e.target.matches('[data-volume]') && out) out.textContent = e.target.value;
-      const bout = element.querySelector('[data-brightness-out]');
-      if (e.target.matches('[data-brightness]') && bout) bout.textContent = e.target.value;
+      const box = e.target.closest('[data-screen]'); // the number belongs to its own screen
+      if (!box) return;
+      const sel = e.target.matches('[data-volume]') ? '[data-volume-out]'
+        : e.target.matches('[data-brightness]') ? '[data-brightness-out]' : null;
+      const out = sel && box.querySelector(sel);
+      if (out) out.textContent = e.target.value;
     });
     element.addEventListener('change', async e => {
       const t = e.target, box = t.closest('[data-screen]');
@@ -103,7 +140,12 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
       if (stopped || !element.isConnected) { stop(); return; }
       load(false);
     }, every);
-    function stop() { stopped = true; if (timer) clearInterval(timer); timer = null; }
+    function stop() {
+      stopped = true; if (timer) clearInterval(timer); timer = null;
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('pointercancel', onUp, true);
+    }
     return stop;
   } };
 }
