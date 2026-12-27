@@ -42,6 +42,7 @@ test('settings opens before the provider status arrives, and the Unsloth model i
     await page.route('**/*',route=>{
       const u=new URL(route.request().url());
       if(u.hostname==='settings.test'&&u.pathname==='/runtime.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('../public/runtime.js',import.meta.url),'utf8')});
+      if(u.hostname==='settings.test'&&u.pathname==='/voice-ui.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('../public/voice-ui.js',import.meta.url),'utf8')});
       if(u.hostname==='settings.test'&&u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<main></main>'});
       return route.abort();
     });
