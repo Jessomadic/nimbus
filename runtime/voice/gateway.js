@@ -1,0 +1,183 @@
+// Lumos Display, step 10: the door for the screens. TLS + WebSocket gateway.
+// Only the home network may talk to it; screens arrive over /xiaozhi/ota/
+// and connect with a WebSocket on /voice using a key from runtime/voice/screens.js.
+import https from 'node:https';
+import {randomBytes} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import {WebSocketServer} from 'ws';
+
+const MAX_BODY = 16 * 1024; // the OTA report is at most 16 KB
+const MAX_MESSAGE = 64 * 1024; // a WebSocket message is at most 64 KB
+const HELLO_AUDIO = {format: 'opus', sample_rate: 24000, channels: 1, frame_duration: 60};
+
+// The address without a ::ffff: prefix in front.
+const bare = address => (typeof address === 'string' && address.startsWith('::ffff:') ? address.slice(7) : address);
+
+// Only the home network: 127/8, 10/8, 172.16/12, 192.168/16, ::1, fe80:, fc.., fd..
+export function isHome(address) {
+  const a = bare(address);
+  if (typeof a !== 'string' || a === '') return false;
+  if (a === '::1') return true;
+  const v4 = a.split('.');
+  if (v4.length === 4 && v4.every(p => /^\d{1,3}$/.test(p))) {
+    const [x, y] = v4.map(Number);
+    if (v4.some(p => Number(p) > 255)) return false;
+    if (x === 127 || x === 10) return true;
+    if (x === 172 && y >= 16 && y <= 31) return true;
+    if (x === 192 && y === 168) return true;
+    return false;
+  }
+  const low = a.toLowerCase();
+  return low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
+}
+
+export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000} = {}) {
+  const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
+  const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
+  const sockets = new Set();
+  let server = null, wss = null, pingTimer = null, stopping = false;
+
+  const json = (res, status, value) => {
+    const body = JSON.stringify(value);
+    res.writeHead(status, {'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body)});
+    res.end(body);
+  };
+
+  const serverTime = () => ({timestamp: Date.now(), timezone_offset: -new Date().getTimezoneOffset()});
+
+  const firmwareOf = (screen, version) => firmware(screen) || {version: screen?.firmware ?? (version || null), url: ''};
+
+  // B. A screen reports on GET or POST /xiaozhi/ota/ (with or without the last /).
+  async function ota(req, res) {
+    const chunks = [];
+    let size = 0, tooBig = false;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_BODY) { tooBig = true; break; }
+      chunks.push(chunk);
+    }
+    if (tooBig) return json(res, 413, {error: 'body too large'});
+    let version = '';
+    try {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      if (body && typeof body === 'object') version = body.application?.version ?? '';
+    } catch { /* a broken body simply has no version */ }
+    const address = bare(req.socket.remoteAddress);
+    const result = screens.contact({deviceId: req.headers['device-id'], clientId: req.headers['client-id'], firmware: version || ''});
+    if (result.state === 'refused') {
+      guard.failed(address);
+      return json(res, 400, {error: 'refused'});
+    }
+    if (result.state === 'full') return json(res, 503, {error: 'the screens are full'});
+    const base = {server_time: serverTime(), firmware: firmwareOf(result.screen, version)};
+    if (result.state === 'waiting') {
+      return json(res, 200, {...base, activation: {code: result.code, message: 'Confirm in Nimbus: ' + result.code, timeout_ms: 30000}});
+    }
+    return json(res, 200, {...base, websocket: {url: 'wss://' + req.headers.host + '/voice', token: result.key, version: 1}});
+  }
+
+  function httpHandler(req, res) {
+    if (!isHome(bare(req.socket.remoteAddress))) return json(res, 403, {error: 'forbidden'});
+    if (!guard.allowed(bare(req.socket.remoteAddress))) return json(res, 429, {error: 'too many attempts'});
+    const path = (req.url || '/').split('?')[0].replace(/\/+$/, '') || '/';
+    if ((req.method === 'GET' || req.method === 'POST') && path === '/xiaozhi/ota') return ota(req, res);
+    json(res, 404, {error: 'not found'});
+  }
+
+  // A listener that throws must not end Nimbus.
+  const emit = (conn, event, arg) => { try { conn.emit(event, arg); } catch { /* a broken listener is ignored */ } };
+
+  // C. The WebSocket on /voice.
+  function attach(ws, screen, address) {
+    guard.passed(address);
+    const conn = new EventEmitter();
+    conn.screen = screen;
+    let sessionId = null, ended = false, greeted = false;
+    conn.send = object => { if (!ended && ws.readyState === ws.OPEN) ws.send(JSON.stringify({...object, session_id: sessionId})); };
+    conn.sound = packet => { if (!ended && ws.readyState === ws.OPEN) ws.send(packet); };
+    conn.close = () => { if (ws.readyState === ws.OPEN) ws.close(); };
+    const entry = {conn, screen, alive: true, helloTimer: null};
+    clients.set(ws, entry);
+    entry.helloTimer = setTimeout(() => ws.close(4002), helloMs); // no hello in time
+
+    ws.on('pong', () => { entry.alive = true; });
+    ws.on('message', (data, isBinary) => {
+      if (!greeted) {
+        // Only a proper hello may start; anything else closes with 4001.
+        if (isBinary) return ws.close(4001);
+        let msg;
+        try { msg = JSON.parse(data.toString()); } catch { return ws.close(4001); }
+        if (!msg || typeof msg !== 'object' || msg.type !== 'hello' || msg.transport !== 'websocket' ||
+            !msg.audio_params || msg.audio_params.format !== 'opus') return ws.close(4001);
+        greeted = true;
+        clearTimeout(entry.helloTimer);
+        sessionId = conn.sessionId = randomBytes(8).toString('hex');
+        ws.send(JSON.stringify({type: 'hello', transport: 'websocket', session_id: sessionId, audio_params: HELLO_AUDIO}));
+        const prev = active.get(screen.id); // one connection per screen
+        if (prev && prev.ws !== ws) prev.ws.close(4000);
+        active.set(screen.id, {ws, conn});
+        onConnect?.(conn);
+        return;
+      }
+      if (isBinary) return emit(conn, 'sound', Buffer.isBuffer(data) ? data : Buffer.from(data));
+      let msg;
+      try { msg = JSON.parse(data.toString()); } catch { return; } // not JSON: ignored
+      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return; // not an object with a type: ignored
+      emit(conn, 'message', msg);
+    });
+    ws.on('close', () => {
+      ended = true;
+      clearTimeout(entry.helloTimer);
+      clients.delete(ws);
+      const current = active.get(screen.id);
+      if (current && current.conn === conn) active.delete(screen.id);
+      emit(conn, 'close');
+    });
+  }
+
+  function upgradeHandler(req, socket, head) {
+    const address = bare(req.socket.remoteAddress);
+    const reject = (status, text) => { socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
+    if (!isHome(address)) return reject(403, 'Forbidden');
+    if (!guard.allowed(address)) return reject(429, 'Too Many Requests');
+    const path = (req.url || '/').split('?')[0];
+    if (path !== '/voice') return reject(404, 'Not Found');
+    const header = req.headers.authorization || '';
+    const key = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const screen = key ? screens.open(key) : null;
+    if (!screen) {
+      guard.failed(address);
+      return reject(401, 'Unauthorized');
+    }
+    wss.handleUpgrade(req, socket, head, ws => attach(ws, screen, address));
+  }
+
+  return {
+    async start() {
+      wss = new WebSocketServer({noServer: true, maxPayload: MAX_MESSAGE});
+      server = https.createServer(tls, httpHandler);
+      server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+      server.on('upgrade', upgradeHandler);
+      await new Promise((ok, no) => { server.once('error', no); server.listen(port, host, ok); });
+      pingTimer = setInterval(() => {
+        for (const [ws, entry] of clients) {
+          if (!entry.alive) ws.terminate(); // no pong since the ping before
+          else { entry.alive = false; ws.ping(); }
+        }
+      }, pingMs);
+    },
+    async stop() {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(pingTimer);
+      for (const [ws] of clients) ws.terminate();
+      clients.clear();
+      active.clear();
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+      if (server) await new Promise(ok => server.close(ok));
+      server = null;
+    },
+    port() { return server?.address()?.port ?? null; },
+  };
+}
