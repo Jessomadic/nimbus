@@ -91,6 +91,97 @@ test('an iMessage is answered as before, also with a line of dashes',async t=>{
   assert.match(f.texts().map(x=>JSON.stringify(x)).join(' '),/---/);
 });
 
+// --- Step 40: no spoken reply gets lost ---------------------------------------
+const REPLY='I paid Amazon, but Nike failed.\n---\n1 Nike $20',SAY='I paid Amazon, but Nike failed.';
+const notes=f=>f.db.prepare("SELECT id,text,state FROM lumos_notes WHERE id LIKE 'cmd-spoken-%'").all().map(x=>({...x}));
+const all=f=>f.texts().map(x=>JSON.stringify(x)).filter(x=>x.includes('Nike failed'));
+const spoken=async(t,n,o={})=>{const f=await make(t,o),run=(await f.lumos.heard({id:id(n),text:'pay all'})).runId;f.finishRun(run,REPLY);await f.lumos.deliver();return{f,run};};
+
+test('the text is saved before he speaks and gone when he does not',async t=>{
+  const box={},f=await make(t,{voiceReply:()=>{box.at=notes(f).length;return true;}});
+  const run=(await f.lumos.heard({id:id(1),text:'pay all'})).runId;
+  f.finishRun(run,REPLY);
+  await f.lumos.deliver();
+  assert.equal(box.at,1,'the note is there before voiceReply is called');
+  assert.deepEqual(notes(f),[{id:'cmd-spoken-'+run,text:SAY,state:'speaking'}]);
+  const g=await make(t,{voiceReply:()=>false});
+  const r=(await g.lumos.heard({id:id(2),text:'pay all'})).runId;
+  g.finishRun(r,REPLY);
+  await g.lumos.deliver();
+  assert.deepEqual(notes(g),[],'not spoken: the note is deleted and iMessage gets the whole reply');
+  assert.match(g.texts().map(x=>JSON.stringify(x)).join(' '),/Nike failed/);
+});
+
+test('heard completely: nothing goes to iMessage',async t=>{
+  const {f,run}=await spoken(t,1);
+  f.lumos.voiceHeard({runId:run,heard:true});
+  assert.deepEqual(notes(f),[]);
+  await f.lumos.tick();await f.lumos.tick();
+  assert.equal(all(f).length,0);
+  f.lumos.voiceHeard({runId:run,heard:false});
+  await f.lumos.tick();
+  assert.equal(all(f).length,0,'a second report sends something');
+});
+
+test('not heard: it goes to iMessage, once',async t=>{
+  for(const heard of [false,undefined,'yes']){
+    const {f,run}=await spoken(t,1);
+    f.lumos.voiceHeard({runId:run,heard});
+    assert.equal(all(f).length,0,'voiceHeard itself sends nothing');
+    await f.lumos.tick();await f.lumos.tick();
+    assert.equal(all(f).length,1);
+    assert.equal(notes(f)[0].state,'sent');
+    assert.equal(f.delivery(run).state,'replied');
+    f.lumos.voiceHeard({runId:run,heard:false});
+    await f.lumos.tick();
+    assert.equal(all(f).length,1);
+  }
+});
+
+test('nobody waits any more: only the usual way',async t=>{
+  const {f,run}=await spoken(t,1,{voiceReply:()=>false});
+  assert.deepEqual(notes(f),[]);
+  await f.lumos.tick();
+  assert.equal(all(f).length,1);
+  f.lumos.voiceHeard({runId:run,heard:false});f.lumos.voiceHeard({});f.lumos.voiceHeard();
+  await f.lumos.tick();
+  assert.equal(all(f).length,1);
+});
+
+test('no report comes for 15 minutes',async t=>{
+  const {f,run}=await spoken(t,1),age=s=>f.db.prepare('UPDATE lumos_notes SET updated_at=unixepoch()-? WHERE id=?').run(s,'cmd-spoken-'+run);
+  age(840);
+  await f.lumos.tick();
+  assert.equal(all(f).length,0,'too early');
+  age(960);
+  f.db.prepare("UPDATE lumos_delivery SET state='waiting' WHERE run_id=?").run(run);
+  f.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run);
+  await f.lumos.tick();
+  assert.equal(all(f).length,0,'the delivery itself is still open and would send it a second time');
+  f.db.prepare("UPDATE lumos_delivery SET state='replied' WHERE run_id=?").run(run);
+  await f.lumos.tick();
+  assert.equal(all(f).length,1);
+});
+
+test('Nimbus ended while he spoke',async t=>{
+  const {f,run}=await spoken(t,1);
+  f.conf.lumos.ingressPort=0;
+  await f.lumos.start();
+  try{
+    await f.lumos.tick();await f.lumos.tick();
+    assert.equal(all(f).length,1,'the reply is lost with the start');
+    assert.equal(notes(f)[0].state,'sent');
+  }finally{await f.lumos.stop();}
+});
+
+test('the next request does not get it as a message of its own',async t=>{
+  const {f,run}=await spoken(t,1);
+  f.lumos.voiceHeard({runId:run,heard:false});
+  await f.lumos.tick();
+  const next=(await f.lumos.heard({id:id(3),text:'and now?'})).runId;
+  assert.ok(!f.runs().find(r=>r.id===next).prompt.includes('Nike failed'));
+});
+
 test('the search for uncertain messages begins at a number of the bridge',async t=>{
   const f=await make(t);
   await f.post('hi');

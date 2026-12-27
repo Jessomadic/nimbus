@@ -611,6 +611,14 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       throw error;
     }
   }
+  // Step 40: the screen reports whether the owner heard the spoken reply. Only the
+  // table changes and nothing is sent from here; an unknown runId does nothing.
+  function voiceHeard({runId,heard}={}){
+    if(!Number.isSafeInteger(runId)||runId<=0)return;
+    const id='cmd-spoken-'+runId;
+    if(heard===true)q("DELETE FROM lumos_notes WHERE id=? AND state='speaking'").run(id);
+    else q("UPDATE lumos_notes SET state='queued',updated_at=? WHERE id=? AND state='speaking'").run(now(),id);
+  }
   // Where the search for uncertain messages begins: spoken requests move ob_binding.cursor
   // although the bridge does not know them, so the greatest bridge sequence stored in
   // lumos_inbox is used when there is one, and only then the cursor. Minus 50, at least 0.
@@ -793,6 +801,15 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       if(!sent)await sendNote(note.id,note.text);
     }
   }
+  // Step 40: a spoken reply nobody reported as heard goes to iMessage instead.
+  async function sendUnheard(){
+    // Speaking for more than 900 s without a report: queued — unless the delivery
+    // itself is still waiting, then deliverOnce sends the whole reply itself.
+    q(`UPDATE lumos_notes SET state='queued',updated_at=? WHERE id LIKE 'cmd-spoken-%' AND state='speaking' AND updated_at<=?-900
+       AND CAST(substr(id,12) AS INTEGER) NOT IN (SELECT run_id FROM lumos_delivery WHERE state='waiting')`).run(now(),now());
+    for(const note of q("SELECT id,text FROM lumos_notes WHERE id LIKE 'cmd-spoken-%' AND state='queued' ORDER BY updated_at LIMIT 5").all())
+      await sendNote(note.id,note.text);
+  }
   // A message another part of Nimbus already delivered (a scheduled check), kept so
   // the next owner turn can see what Lumos said.
   function recordSent(id,text){
@@ -918,8 +935,12 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       // iMessage. When nothing is left for iMessage the delivery simply ends as replied.
       if(String(d.guid).startsWith('voice:')){
         const {say,send}=voiceParts(reply);
+        // Step 40: the text is saved before he speaks, so a reply is never lost when
+        // the speech service is down or the screen disconnects mid-sentence.
+        if(say)q("INSERT INTO lumos_notes(id,text,state,updated_at) VALUES(?,?,'speaking',?) ON CONFLICT(id) DO NOTHING").run('cmd-spoken-'+d.run_id,say,now());
         let spoken=false;
         try{spoken=voiceReply({runId:d.run_id,say})===true;}catch{spoken=false;}
+        if(say&&!spoken)q("DELETE FROM lumos_notes WHERE id=? AND state='speaking'").run('cmd-spoken-'+d.run_id);
         const text=spoken?send:say&&send?say+'\n\n'+send:say||send;
         parts.length=0;
         if(text)parts.push(...bubbles(text));
@@ -1152,7 +1173,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   const tick=async()=>{if(delivering)return delivering;delivering=(async()=>{try{
     await deliver();
     // One part that fails must not keep the others from their work.
-    for(const part of [queueWork,retryNotes,fireReminders,checkHandoffs,advanceReviews])if(ready())try{await part();}catch(error){lastError=error.message;log.error('Lumos '+part.name+':',error.message);}
+    for(const part of [queueWork,sendUnheard,retryNotes,fireReminders,checkHandoffs,advanceReviews])if(ready())try{await part();}catch(error){lastError=error.message;log.error('Lumos '+part.name+':',error.message);}
   }catch(error){lastError=error.message;log.error('Lumos delivery:',error.message);}finally{delivering=null;}})();return delivering;};
   async function start(){
     const l=cfg();
@@ -1164,6 +1185,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       q(given?"UPDATE lumos_reminders SET state='done' WHERE id=?":"UPDATE lumos_reminders SET state='scheduled',last_fire=NULL,fires=max(0,fires-1) WHERE id=?").run(r.id);
     }
     q("UPDATE lumos_notes SET state='uncertain',updated_at=? WHERE state='sending'").run(now());
+    // Step 40: Nimbus ended while he was speaking; sendUnheard sends it with the next tick.
+    q("UPDATE lumos_notes SET updated_at=0 WHERE state='speaking'").run();
     try{route=loadRoute(l);ensureBinding();lastError=null;}catch(error){route=null;authority=null;lastError=error.message;}
     if(!server){
       server=http.createServer((req,res)=>{
@@ -1196,5 +1219,5 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   }
   // Re-read config (after enable/disable) and pick up a changed route.
   async function reconfigure(){burst?.stop();try{route=loadRoute(cfg());ensureBinding();lastError=null;}catch(error){route=null;authority=null;lastError=error.message;}if(server)startBurst();tick();return status();}
-  return {start,stop,status,reconfigure,handleWebhook,tick,topics,store,deliver,processInbox:queueWork,reminder,fireReminders,handoff,recordSent,checkHandoffs,advanceReviews,speak,heard,modelFor:runId=>q('SELECT tier,effort,reason FROM lumos_run_model WHERE run_id=?').get(runId)||null};
+  return {start,stop,status,reconfigure,handleWebhook,tick,topics,store,deliver,processInbox:queueWork,reminder,fireReminders,handoff,recordSent,checkHandoffs,advanceReviews,speak,heard,voiceHeard,modelFor:runId=>q('SELECT tier,effort,reason FROM lumos_run_model WHERE run_id=?').get(runId)||null};
 }
