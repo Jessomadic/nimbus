@@ -3,7 +3,7 @@
 // walks a question from the wake word to the spoken answer. States are idle,
 // listening, thinking and talking; every change is sent once as
 // {type:'llm', emotion: state}. It begins with idle, which is not sent.
-import {afterWake, repair, quit} from './words.js';
+import {afterWake, findWake, repair, quit} from './words.js';
 import {createEndpoint} from './endpoint.js';
 import {createPlayer} from './player.js';
 import {createSentences} from './sentences.js';
@@ -276,7 +276,9 @@ export function createSession({connection, hear, speak, answer, codec,
       return;
     }
     if (mine !== turn) return;
-    const woken = afterWake(text);
+    // Step 11b: with the word check the name may also begin at the 2nd to
+    // 8th word (the screen sends the 1.5 s before it); without, as before.
+    const woken = withWord ? findWake(text) : afterWake(text);
     let rest = woken.rest; // a name at the beginning is left out in both ways
     if (withWord && !woken.woken) { setState('idle'); return; } // a false alarm
     if (withWord && !rest) { // only his name: Yes?, then listen without the word

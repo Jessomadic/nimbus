@@ -41,6 +41,33 @@ export function afterWake(text) {
   return {woken: true, rest: t.slice(cut + m[0].length).replace(LEAD, '')};
 }
 
+// Step 11b: findWake(text) -> {woken, rest} like afterWake, but the name may
+// also begin at the 2nd to 8th word: the screen sends the 1.5 s before his
+// name, so the text may start with other words. The first place that fits
+// counts; 'luminous' does not count here.
+export function findWake(text) {
+  const first = afterWake(text); // a name at the beginning is the answer
+  if (first.woken) return first;
+  const t = String(text ?? '').replace(/’/g, "'").trim();
+  if (!t) return {woken: false, rest: t};
+  const low = t.toLowerCase();
+  // The same names as in afterWake, whole words only, also with 's and with a
+  // punctuation mark behind them; only 'luminous' does not count here.
+  const one = new RegExp(`^(?:${NAMES.filter(n => n !== 'luminous').join('|')})(?![a-z'])`);
+  const two = new RegExp(`^${TWO}(?![a-z])`);
+  // Words are parts between blanks; the name may begin at word 2 to 8.
+  let i = 0;
+  for (const m of low.matchAll(/\S+/g)) {
+    if (i > 7) break; // later words are too far behind
+    if (i >= 1) {
+      const hit = low.slice(m.index).match(one) || low.slice(m.index).match(two);
+      if (hit) return {woken: true, rest: t.slice(m.index + hit[0].length).replace(LEAD, '')};
+    }
+    i++;
+  }
+  return {woken: false, rest: t};
+}
+
 // Words after which 'a firm' is Affirm, and words before which it is too.
 const AFTER = '\\b(?:owe|pay|my|on|with|to|for)\\s+';
 const BEFORE = '\\s+(?:payments?|loans?|account)\\b';

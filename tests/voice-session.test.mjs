@@ -92,6 +92,25 @@ test('a false alarm ends silently', async () => {
   assert.equal(x.sent.some(m => m.type === 'stt' || m.type === 'tts'), false);
 });
 
+test('the name after other words counts only with the word check (step 11b)', async () => {
+  // With the word check the screen's 1.5 s before the name may stand in front.
+  const x = setup({texts: ["I told him. Lumos, what's the weather?"], settings: {followUp: false}});
+  x.msg(wake);
+  await x.say();
+  assert.equal(x.asked[0]?.t, "what's the weather?");
+  // Without the word check (a tap) nothing is cut: the whole text is asked.
+  const y = setup({texts: ['I told Lumos about it'], settings: {followUp: false}});
+  y.msg(tap);
+  await y.say();
+  assert.equal(y.asked[0]?.t, 'I told Lumos about it');
+  // A name too far behind is still a false alarm with the word check.
+  const z = setup({texts: ['one two three four five six seven eight Lumos hi']});
+  z.msg(wake);
+  await z.say();
+  assert.deepEqual([z.asked, z.spoken], [[], []]);
+  assert.deepEqual(z.states(), ['listening', 'thinking', 'idle']);
+});
+
 test('only his name: Yes?, then the request', async () => {
   const x = setup({texts: ['Lumos.', 'what time is it'], settings: {followUp: false}});
   x.msg(wake);

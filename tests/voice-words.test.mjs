@@ -1,7 +1,7 @@
 // Tests of runtime/voice/words.js (Lumos Display, step 11).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {afterWake, repair, needsFull, quit, parts} from '../runtime/voice/words.js';
+import {afterWake, findWake, repair, needsFull, quit, parts} from '../runtime/voice/words.js';
 
 test('afterWake finds the name and keeps what follows', () => {
   assert.deepEqual(afterWake('Lumos, what is the time?'), {woken: true, rest: 'what is the time?'});
@@ -19,6 +19,36 @@ test('afterWake refuses words that only sound like the name', () => {
     assert.equal(afterWake(t).rest, t.trim(), t);
   }
   assert.deepEqual(afterWake(''), {woken: false, rest: ''});
+});
+
+test('findWake finds the name at the 2nd to 8th word (step 11b)', () => {
+  // The screen sends the 1.5 s before the name: the text may start with other
+  // words. The first place that fits counts; the rest keeps its capital letters.
+  assert.deepEqual(findWake("I told him. Lumos, what's the weather?"), {woken: true, rest: "what's the weather?"});
+  assert.deepEqual(findWake('yeah okay hey Lou Moss pay 1'), {woken: true, rest: 'pay 1'}); // two words
+  assert.deepEqual(findWake('Is it late? Lumos'), {woken: true, rest: ''}); // name last
+  assert.deepEqual(findWake('one two three four five six seven Lumos hi'), {woken: true, rest: 'hi'}); // 8th word
+  assert.deepEqual(findWake('well... LUMOS: Pay 1 and 3'), {woken: true, rest: 'Pay 1 and 3'}); // punctuation behind
+  assert.deepEqual(findWake('so then lomas, what time is it'), {woken: true, rest: 'what time is it'});
+  assert.deepEqual(findWake('and lu mos'), {woken: true, rest: ''});
+  assert.deepEqual(findWake('Ask Lumos about Lumos'), {woken: true, rest: 'about Lumos'}); // first place counts
+  assert.deepEqual(findWake('  Lumos, Pay Bob  '), {woken: true, rest: 'Pay Bob'}); // as afterWake
+  assert.deepEqual(findWake('Hey Lumos! Turn it on'), {woken: true, rest: 'Turn it on'}); // as afterWake
+});
+
+test('findWake refuses a name too far behind and look-alikes', () => {
+  assert.deepEqual(findWake('one two three four five six seven eight Lumos hi'), {woken: false, rest: 'one two three four five six seven eight Lumos hi'}); // 9th word
+  assert.deepEqual(findWake('The lamp is broken.'), {woken: false, rest: 'The lamp is broken.'});
+  assert.deepEqual(findWake('a luminous idea'), {woken: false, rest: 'a luminous idea'}); // only luminous here
+  assert.deepEqual(findWake('they grow lemons here'), {woken: false, rest: 'they grow lemons here'});
+  assert.deepEqual(findWake('my limos are here'), {woken: false, rest: 'my limos are here'});
+  assert.deepEqual(findWake('a lumosity test'), {woken: false, rest: 'a lumosity test'}); // whole words only
+  assert.deepEqual(findWake(''), {woken: false, rest: ''});
+  assert.deepEqual(findWake('   '), {woken: false, rest: ''});
+  assert.deepEqual(findWake(null), {woken: false, rest: ''});
+  assert.deepEqual(findWake(undefined), {woken: false, rest: ''});
+  // afterWake stays as it is: a name after other words is no wake there.
+  assert.equal(afterWake("I told him. Lumos, what's the weather?").woken, false);
 });
 
 test('repair fixes Affirm and pay all only in their places', () => {
