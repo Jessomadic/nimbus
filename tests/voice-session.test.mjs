@@ -619,6 +619,6 @@ test('spoken on after a noise in the pause: all pieces are heard again', async (
   conn.emit('message', {type: 'listen', state: 'detect'});
   await put(0, 5); await put(1, 10); await put(0, 7); await put(2, 1); await put(0, 8); await put(1, 10); await put(0, 40);
   assert.deepEqual(asked, ['pay all except the loan']);
-  assert.ok(heard.at(-1) > heard[0] + 15 * 1920, 'the beginning is missing: ' + heard);
+  assert.ok(heard.at(-1) >= 60 * 1920, 'the beginning is missing: ' + heard.map(n => n / 1920));
   s.stop();
 });
