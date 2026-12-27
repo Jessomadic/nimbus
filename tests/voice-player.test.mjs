@@ -1,5 +1,5 @@
-// Tests of runtime/voice/player.js (step 12). The clock belongs to the test:
-// a fake `now`, `later` and `cancel` drive every timer, no real waiting.
+// Tests of runtime/voice/player.js (steps 12 and 12b). The clock belongs to
+// the test: a fake `now`, `later` and `cancel` drive every timer, no real waiting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPlayer} from '../runtime/voice/player.js';
@@ -144,6 +144,94 @@ test('stop ends at once', async () => {
   quiet.p.stop();
   assert.equal(await ended(quiet.p), 'stopped');
   assert.deepEqual(quiet.log, [], 'nothing was started, so nothing is stopped');
+});
+
+test('the order of the sentences stays, also when a later one is ready first', async () => {
+  const ms = {'One.': 900, 'Two.': 10, 'Three.': 400, 'Four.': 0};
+  const s = setup(t => new Promise(r => s.c.later(() => r(pcm(180, {'One.': 1, 'Two.': 2, 'Three.': 3, 'Four.': 4}[t])), ms[t])));
+  for (const t of Object.keys(ms)) s.p.say(t);
+  s.p.finish();
+  await s.c.go(8000);
+  assert.equal(await ended(s.p), 'played');
+  assert.deepEqual(s.log.filter(l => l.m?.text).map(l => l.m.text), Object.keys(ms), 'the sentences stay in the order of say');
+  assert.deepEqual(s.encoded.map(x => x[0]).filter(v => v), [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4], 'the sound of the sentences is in the wrong order');
+});
+
+test('he waits for the next sentence as long as it takes', async () => {
+  const s = setup(async () => pcm(300));
+  s.p.say('One.');
+  await s.c.go(20000);
+  assert.equal(await ended(s.p), null, 'done before finish()');
+  assert.deepEqual(s.marks(), ['start', 'sentence_start'], 'stop before finish()');
+  const n = s.packets().length;
+  s.p.say('Two.');
+  await settle();
+  assert.ok(s.packets().length > n && s.packets().length <= n + 10, 'the next sentence is spoken at once');
+  await s.c.go(20000);
+  assert.equal(await ended(s.p), null);
+  s.p.finish();
+  await s.c.go(1000);
+  assert.equal(await ended(s.p), 'played');
+  assert.deepEqual(s.marks(), ['start', 'sentence_start', 'sentence_start', 'stop']);
+  assert.equal(s.c.timers.size, 0);
+
+  const b = setup(async t => { if (t === 'Bad.') throw new Error('no voice'); return pcm(120); });
+  b.p.say('Bad.');
+  await b.c.go(3000);
+  assert.equal(await ended(b.p), null, 'a first sentence that cannot be spoken is not the end');
+  b.p.say('Good.');
+  await b.c.go(500);
+  assert.deepEqual(b.log.filter(l => l.m?.text).map(l => l.m.text), ['Good.']);
+  b.p.finish();
+  await b.c.go(500);
+  assert.equal(await ended(b.p), 'played');
+});
+
+test('an error of the connection or the encoder ends only this answer', async () => {
+  const lost = [];
+  process.on('unhandledRejection', e => lost.push(e));
+  process.on('uncaughtException', e => lost.push(e));
+  try {
+    for (const [name, at] of [['encode', 1], ['encode', 12], ['sound', 1], ['sound', 11], ['send', 1], ['send', 2], ['send', 3]]) {
+      let n = 0, signal;
+      const c = clock(), sent = [];
+      const hit = k => { if (k === name && ++n >= at) throw new Error('gone'); };
+      const p = createPlayer({
+        connection: {send: m => { hit('send'); sent.push(m); }, sound: s => { hit('sound'); sent.push(s); }},
+        speak: (t, o) => { signal = o.signal; return t === 'Slow.' ? new Promise(() => {}) : Promise.resolve(pcm(1500)); },
+        encode: () => { hit('encode'); return {}; },
+        now: c.now, later: c.later, cancel: c.cancel,
+      });
+      p.say('One.');
+      p.say(name === 'send' && at === 3 ? 'Two.' : 'Slow.');
+      await c.go(5000);
+      let v = null;
+      p.done.then(x => { v = x; });
+      await settle();
+      assert.equal(v, 'stopped', name + ' ' + at);
+      assert.equal(signal.aborted, true, 'speak goes on after an error in ' + name);
+      assert.equal(p.talking(), false);
+      const k = sent.length;
+      p.say('More.');
+      p.finish();
+      p.stop();
+      await c.go(3000);
+      assert.equal(sent.filter(x => x.type !== 'tts').length, sent.slice(0, k).filter(x => x.type !== 'tts').length);
+      assert.equal(c.timers.size, 0, 'a timer stays after an error in ' + name);
+    }
+    const s = setup(t => { if (t === 'Bad.') throw new Error('at once'); return Promise.resolve(pcm(60)); });
+    s.p.say('Bad.');
+    s.p.say('Good.');
+    s.p.finish();
+    await s.c.go(1000);
+    assert.equal(await ended(s.p), 'played');
+    assert.deepEqual(s.log.filter(l => l.m?.text).map(l => l.m.text), ['Good.']);
+    await settle();
+    assert.deepEqual(lost.map(e => e.message), [], 'errors left the player');
+  } finally {
+    process.removeAllListeners('unhandledRejection');
+    process.removeAllListeners('uncaughtException');
+  }
 });
 
 test('a sentence that cannot be spoken is left out', async () => {
