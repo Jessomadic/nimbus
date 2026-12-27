@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
+import {EventEmitter} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {createFinder} from '../runtime/voice/finder.js';
 
@@ -104,6 +105,107 @@ test('only the home network gets an answer; send errors and socket errors do no 
   } finally {
     dgram.createSocket = real;
     await f.stop();
+  }
+});
+
+// Step 26b: a fake dgram made at call time. bind can fail a number of times
+// (o.fail) or wait for ready() (o.slow); o.unreachable makes every send fail.
+const fakes = () => {
+  const real = dgram.createSocket, made = [], o = {fail: 0, slow: false, unreachable: false};
+  dgram.createSocket = () => {
+    const s = new EventEmitter();
+    s.closed = false;
+    s.sent = [];
+    s.close = f => { s.closed = true; f?.(); };
+    s.unref = () => {};
+    s.address = () => ({port: 4000 + made.length});
+    s.send = (...a) => {
+      const f = a.at(-1), e = new Error('EHOSTUNREACH');
+      s.sent.push(a);
+      if (o.unreachable) typeof f === 'function' ? f(e) : s.emit('error', e);
+    };
+    s.bind = (p, h, f) => {
+      const go = () => { if (o.fail > 0) { o.fail--; s.emit('error', new Error('EADDRINUSE')); } else f(); };
+      if (o.slow) s.ready = go; else go();
+    };
+    made.push(s);
+    return s;
+  };
+  return {made, o, back: () => { dgram.createSocket = real; }};
+};
+const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+test('it tries again and again after an error, until stop()', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const x = fakes();
+  try {
+    const f = createFinder({port: 1});
+    await f.start();
+    x.o.fail = 4;
+    x.made[0].emit('error', new Error('network gone'));
+    for (let i = 0; i < 4; i++) {
+      assert.equal(f.port(), null, 'nothing is open while the tries fail');
+      t.mock.timers.tick(30000);
+      await settle();
+    }
+    assert.equal(x.made.length, 5, 'every 30 s until it works, not only once');
+    t.mock.timers.tick(30000);
+    await settle();
+    assert.ok(f.port() > 0, 'it works again');
+    // An error after stop() brings no new try.
+    x.o.fail = 99;
+    x.made.at(-1).emit('error', new Error('again'));
+    t.mock.timers.tick(30000);
+    await settle();
+    await f.stop();
+    const n = x.made.length;
+    t.mock.timers.tick(300000);
+    await settle();
+    assert.equal(x.made.length, n, 'no try after stop()');
+    // A first start() that fails is rejected and not tried again.
+    const g = createFinder({port: 1});
+    await assert.rejects(g.start());
+    const m = x.made.length;
+    t.mock.timers.tick(300000);
+    await settle();
+    assert.equal(x.made.length, m, 'a first start that fails is not tried again');
+  } finally {
+    x.back();
+  }
+});
+
+test('an answer that cannot be sent does not close the socket', async () => {
+  const x = fakes();
+  try {
+    const f = createFinder({port: 1, answerPort: 5});
+    await f.start();
+    x.o.unreachable = true;
+    x.made[0].emit('message', Buffer.from('LUMOS? 1'), {address: '192.168.1.9', port: 7});
+    await settle();
+    assert.equal(x.made[0].sent.length, 1, 'the answer was attempted');
+    assert.equal(x.made[0].closed, false, 'one unreachable sender keeps the socket open');
+    assert.ok(f.port() > 0);
+    await f.stop();
+  } finally {
+    x.back();
+  }
+});
+
+test('stop while a socket is opening closes it at once', async () => {
+  const x = fakes();
+  try {
+    x.o.slow = true;
+    const g = createFinder({port: 1});
+    const p = g.start();
+    await settle();
+    await g.stop();
+    x.made.at(-1).ready(); // the socket becomes ready after stop()
+    await p; // the promise of start() is still fulfilled
+    await settle();
+    assert.equal(g.port(), null);
+    assert.equal(x.made.at(-1).closed, true, 'the socket does not stay open for ever');
+  } finally {
+    x.back();
   }
 });
 

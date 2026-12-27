@@ -34,7 +34,7 @@ export function isHome(address) {
   return low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
 }
 
-export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null} = {}) {
+export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, sendMs = 30000} = {}) {
   const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
   const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
   const sockets = new Set();
@@ -118,6 +118,10 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     sending++;
     try {
       res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': info.size});
+      // Step 26b: a screen that stops reading keeps a place for ever; when
+      // nothing could be sent for sendMs the connection ends and the place is
+      // free again. A slow download that keeps moving is never cut.
+      res.setTimeout(sendMs, () => res.destroy());
       // A screen that goes away or a file that cannot be read ends only this
       // connection; the stream closes the file itself.
       await pipeline(fs.createReadStream(info.file), res);

@@ -15,6 +15,8 @@ export function createFiles({dir}) {
   // One entry per file: the size and mtimeMs it was checked with, plus the
   // promise for its answer. Two calls at the same time share one promise, so
   // a hash is calculated only once while size and mtimeMs stay the same.
+  // Only an answer that is not null is remembered (step 26b): a file that is
+  // locked for a moment is looked at again by the next call.
   const cache = new Map(); // file -> {key, promise}
 
   const stat = async file => {
@@ -26,8 +28,14 @@ export function createFiles({dir}) {
     const key = st.size + ':' + st.mtimeMs;
     const hit = cache.get(file);
     if (hit && hit.key === key) return hit.promise;
-    const promise = make(file, st).catch(() => null); // never reject
-    cache.set(file, {key, promise});
+    const entry = {key, promise: null};
+    const promise = make(file, st).catch(() => null) // never reject
+      .then(answer => {
+        if (answer === null && cache.get(file) === entry) cache.delete(file); // a null is not remembered
+        return answer;
+      });
+    entry.promise = promise;
+    cache.set(file, entry);
     return promise;
   }
 

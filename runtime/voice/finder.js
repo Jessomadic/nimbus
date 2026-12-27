@@ -16,20 +16,23 @@ function isHome(address) {
 }
 
 export function createFinder({port, answerPort = port, host = '0.0.0.0'} = {}) {
-  let socket = null, realPort = null, retryTimer = null, stopped = true;
+  let socket = null, realPort = null, retryTimer = null, stopped = true, openSeq = 0;
   const answerTimes = []; // times of the last answers, for the rate limit
 
   const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
 
   function scheduleRetry() {
     if (stopped || retryTimer) return;
-    retryTimer = setTimeout(() => { retryTimer = null; open().catch(() => {}); }, RETRY_MS);
+    // Step 26b: a try that fails again is tried again, every 30 s, until it
+    // works or stop() is called.
+    retryTimer = setTimeout(() => { retryTimer = null; open().catch(() => scheduleRetry()); }, RETRY_MS);
     retryTimer.unref?.(); // the timer never keeps the program alive
   }
 
   function open() {
     return new Promise((resolve, reject) => {
       stopped = false;
+      const mine = ++openSeq; // a stop() or a newer start() while we open wins
       let settled = false;
       const s = dgram.createSocket('udp4'); // looked up at call time, so tests can swap it
       s.on('error', err => {
@@ -48,11 +51,20 @@ export function createFinder({port, answerPort = port, host = '0.0.0.0'} = {}) {
           if (answerTimes.length >= RATE_MAX) return; // more questions are ignored
           answerTimes.push(now);
           const reply = Buffer.from(`LUMOS! 1 ${answerPort || realPort}\n`);
-          s.send(reply, rinfo.port, rinfo.address); // an error while sending never leaves
+          // The empty callback keeps a failed answer (EHOSTUNREACH) out of the
+          // socket's error event: the socket stays open (step 26b).
+          s.send(reply, rinfo.port, rinfo.address, () => {});
         } catch { /* no route, closed socket: nothing to do */ }
       });
       s.bind(port ?? 0, host, () => {
         settled = true;
+        if (stopped || openSeq !== mine) {
+          // stop() (or a newer start) came while we were opening: the socket is
+          // closed at once and the promise of start() is still fulfilled.
+          try { s.close(); } catch { /* nothing */ }
+          resolve();
+          return;
+        }
         realPort = s.address().port;
         s.unref(); // the socket never keeps the program alive
         socket = s;

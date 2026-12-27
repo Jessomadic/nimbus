@@ -8,6 +8,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import {createFiles} from '../runtime/voice/files.js';
 import {createGateway} from '../runtime/voice/gateway.js';
@@ -182,6 +183,61 @@ test('at most four files at the same time, the rest get 503', async t => {
   for (const x of all) x.r.destroy();
   await wait(300);
   assert.equal((await get(dd.port, '/lumos.pack', {headers: h})).status, 200, 'the slots are free again');
+});
+
+test('a file that is locked for a moment is looked at again', async t => {
+  const d = folder(t);
+  fs.writeFileSync(path.join(d, 'lumos.pack'), PACK);
+  fs.writeFileSync(path.join(d, 'lumos.bin'), program());
+  const f = createFiles({dir: d}), real = fsp.open;
+  let opens = 0, release = null;
+  const gate = new Promise(r => { release = r; });
+  // The first reading waits for the gate, so two calls are really at once.
+  fsp.open = async () => { opens++; if (release) await gate; throw Object.assign(new Error('busy'), {code: 'EBUSY'}); };
+  syncBuiltinESMExports();
+  try {
+    const p1 = f.pack();
+    await wait(50);
+    const p2 = f.pack();
+    await wait(50);
+    assert.equal(opens, 1, 'two calls at the same time share one reading');
+    release();
+    assert.equal(await p1, null, 'a locked file gives null');
+    assert.equal(await p2, null);
+    // After null the next call looks again instead of remembering it.
+    opens = 0;
+    fsp.open = async () => { opens++; throw Object.assign(new Error('busy'), {code: 'EBUSY'}); };
+    syncBuiltinESMExports();
+    assert.equal(await f.pack(), null);
+    assert.equal(opens, 1, 'after null the next call looks again');
+  } finally {
+    fsp.open = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal((await f.pack())?.size, PACK.length, 'when the file is free again it is read');
+  assert.equal((await f.program())?.version, '1.4.2');
+});
+
+test('a stuck download gives its place back', async t => {
+  const d = folder(t);
+  fs.writeFileSync(path.join(d, 'lumos.bin'), program('1.4.2', 30_000_000));
+  const dd = await door(t, {gateway: {files: createFiles({dir: d}), sendMs: 400}});
+  const stuck = [];
+  for (let i = 0; i < 4; i++) {
+    stuck.push(await new Promise((ok, no) => {
+      const q = https.request({host: '127.0.0.1', port: dd.port, path: '/lumos.bin', ca, agent: false}, res => {
+        res.on('error', () => {});
+        res.pause(); // the screen stops reading
+        ok(q);
+      });
+      q.on('error', () => {});
+      q.end();
+    }));
+  }
+  assert.equal((await get(dd.port, '/lumos.bin')).status, 503, 'four downloads take all places');
+  await wait(1500);
+  assert.equal((await get(dd.port, '/lumos.bin')).status, 200, 'a stuck download gives its place back');
+  for (const q of stuck) q.destroy();
 });
 
 test('a screen that goes away in the middle does no harm', async t => {
