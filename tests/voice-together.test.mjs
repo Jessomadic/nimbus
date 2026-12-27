@@ -66,6 +66,7 @@ const make = async (o = {}) => {
     turns: {sol: turn('sol'), 'claude-sonnet': turn('claude-sonnet'), local: turn('local')},
     speech: {hear: async b => { log.push(b.length); return texts.shift() ?? ''; }, speak: async x => { said.push(x); if (o.mute?.(x)) throw new Error('no voice'); return tone; }, ready: async () => true},
     warm,
+    wakeCheck: o.wakeCheck, // step 45: the test may give its own word check
     log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
   });
   await o.before?.(dir, port); // step 17b: the test may take a port before the start
@@ -113,7 +114,7 @@ const speakTo = async (ws, file = '2-00.raw') => {
 };
 
 test('settings: the defaults and every wrong field', () => {
-  assert.deepEqual(VOICE_DEFAULTS, {enabled: false, port: 8798, speechUrl: 'http://127.0.0.1:17494', speechKeyFile: 'credentials/speech-jesse-server.token', connectScript: 'host-tools/speech/Connect-Speech.ps1', quickOrder: [], rights: 'all'});
+  assert.deepEqual(VOICE_DEFAULTS, {enabled: false, port: 8798, speechUrl: 'http://127.0.0.1:17494', speechKeyFile: 'credentials/speech-jesse-server.token', connectScript: 'host-tools/speech/Connect-Speech.ps1', quickOrder: [], rights: 'all', wakePython: '', wakeModel: 'voice/wake/lumos.onnx'}); // step 45
   assert.deepEqual(defaults.voice, VOICE_DEFAULTS);
   validateVoice(VOICE_DEFAULTS);
   validateVoice({...VOICE_DEFAULTS, speechUrl: 'http://localhost:17494', quickOrder: ['sol', 'local'], rights: 'answers'});
@@ -124,8 +125,28 @@ test('settings: the defaults and every wrong field', () => {
     [{connectScript: 'C:/x.ps1'}, /voice\.connectScript/], [{connectScript: 'a\\..\\b.ps1'}, /voice\.connectScript/],
     [{quickOrder: ['gemini']}, /voice\.quickOrder/], [{quickOrder: ['sol', 'terra', 'luna', 'astra', 'claude-haiku', 'local']}, /voice\.quickOrder/],
     [{rights: 'some'}, /voice\.rights/],
+    [{wakePython: 5}, /voice\.wakePython/], [{wakeModel: ''}, /voice\.wakeModel/], [{wakeModel: '../x.onnx'}, /voice\.wakeModel/], // step 45
   ]) assert.throws(() => validateVoice({...VOICE_DEFAULTS, ...bad}), why);
   assert.throws(() => validateConfig({...structuredClone(defaults), voice: {...VOICE_DEFAULTS, port: 1}}), /voice\.port/);
+});
+
+// Step 45: the word check of the large model starts with the voice and stops with it.
+test('the word check starts with the voice and stops with it', async () => {
+  const calls = [];
+  const fake = o => { calls.push(['made', o.python, o.model]); return {start: () => calls.push('start'), stop: () => calls.push('stop'), ready: () => true, open: () => null}; };
+  const x = await make({voice: {wakePython: 'py.exe', wakeModel: 'voice/wake/lumos.onnx'}, wakeCheck: fake,
+    before: dir => { fs.mkdirSync(dir + '/voice/wake', {recursive: true}); fs.writeFileSync(dir + '/voice/wake/lumos.onnx', 'x'); }});
+  assert.deepEqual(calls, [['made', 'py.exe', path.join(x.dir, 'voice', 'wake', 'lumos.onnx')], 'start']);
+  assert.equal(x.v.status().wordCheck, true);
+  await x.v.stop();
+  assert.ok(calls.includes('stop'), 'the check is stopped');
+  assert.equal(x.v.status().wordCheck, false);
+});
+
+test('without wakePython the word check is never made', async () => {
+  const x = await make({wakeCheck: () => { throw new Error('should not be made'); }});
+  assert.equal(x.v.status().wordCheck, false);
+  await x.v.stop();
 });
 
 test('switched off: status, screens, events and a stop that changes nothing', async () => {

@@ -11,6 +11,9 @@ export const VOICE_DEFAULTS = {
   connectScript: 'host-tools/speech/Connect-Speech.ps1',
   quickOrder: [],
   rights: 'all',
+  // Step 45: the program that runs the large model for the word "Lumos", and the model.
+  wakePython: '',
+  wakeModel: 'voice/wake/lumos.onnx',
 };
 
 // The models a quick order may name, in the order they are offered.
@@ -40,5 +43,8 @@ export function validateVoice(v) {
     throw new Error('voice.quickOrder must be a list of at most 5 known models');
   }
   if (v.rights !== 'all' && v.rights !== 'answers') throw new Error('voice.rights must be all or answers');
+  // Step 45: wakePython may be empty (then no word check); wakeModel is a relative file.
+  if (v.wakePython !== undefined && typeof v.wakePython !== 'string') throw new Error('voice.wakePython must be a text');
+  if (v.wakeModel !== undefined) relFile(v.wakeModel, 'wakeModel');
   return v;
 }

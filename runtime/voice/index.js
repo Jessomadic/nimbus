@@ -12,6 +12,7 @@ import {createFiles} from './files.js';
 import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
+import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
 import {needsFull} from './words.js';
 
 const ONLY_ANSWERS = 'I can only answer questions by voice right now.';
@@ -24,9 +25,10 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, log = console}) {
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, log = console}) {
   let gateway = null;
   let finder = null;
+  let word = null; // step 45: the wake-word check of the large model, when it is set up
   let screens = null;
   let lastError = null;
   const sessions = new Set(); // one entry per connection: {conn, session, closed, decoder, encoder}
@@ -187,6 +189,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         later: (fn, ms) => setTimeout(fn, ms),
         cancel: t => clearTimeout(t),
         onListen: prepareWarm, // step 17b: the quick model is prepared while he listens
+        wake: () => word?.open() ?? null, // step 45: the session uses it in step 46
       });
       attached = true;
       for (const [ev, arg] of held.splice(0)) conn.emit(ev, arg);
@@ -217,6 +220,17 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         gateway = gw;
         lastError = null;
         prepareWarm(); // step 17b: start does not wait for the warm client
+        // Step 45: the large model checks the word "Lumos" when a program and a
+        // model are set up. A failure here ends nothing; it stays in lastError.
+        try {
+          if (v.wakePython && fs.existsSync(path.join(dataDir, v.wakeModel))) {
+            word = wakeCheck({python: v.wakePython, model: path.join(dataDir, v.wakeModel), log});
+            word.start();
+          }
+        } catch (err) {
+          lastError = 'wake-check: ' + String(err?.message ?? err);
+          log.warn?.('voice: wake check failed:', lastError);
+        }
         // Step 26/17b: the finder answers the UDP question; when it fails the
         // gateway goes on and the failure stays in lastError.
         try {
@@ -241,6 +255,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       try { await fd?.stop(); } catch { /* the finder is gone */ }
       try { await gw?.stop(); } catch { /* the gateway is gone */ }
       try { warm?.stop?.(); } catch { /* the warm client is gone */ }
+      const w = word; // step 45: the wake-word check is stopped and forgotten
+      word = null;
+      try { w?.stop?.(); } catch { /* the program is gone */ }
     },
     status() {
       const v = getConfig().voice || {};
@@ -250,6 +267,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         port: gateway ? gateway.port() : null,
         lastError,
         connected: [...sessions].filter(e => !e.closed).map(e => e.conn.screen.id),
+        wordCheck: word ? word.ready?.() === true : false, // step 45
       };
     },
     // The screens are made when they are first needed, also while voice is off.

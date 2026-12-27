@@ -45,6 +45,8 @@ function setup(o = {}) {
     speak: async t => { spoken.push(t); return Buffer.alloc(24 * 2 * 120, 1); },
     answer: (t, a) => { asked.push({t, a}); return (o.answer || DEFAULT)(t, a); },
     now: c.now, later: c.later, cancel: c.cancel,
+    wake: o.wake, // step 46: the second check of the word
+    onListen: o.onListen,
     codec: {
       // Step 13c: byte 2 is a quiet voice (500), any other nonzero byte is loud (6000).
       decode: p => { const x = new Int16Array(960); const v = p[0] === 2 ? 500 : 6000; if (p[0]) for (let i = 0; i < 960; i++) x[i] = i % 2 ? v : -v; return x; },
@@ -675,4 +677,178 @@ test('step 44: a failure forgets the waiting feeling', async () => {
   assert.match(x.spoken.join(' '), /went wrong/, 'the failure is spoken');
   assert.equal(x.s.state(), 'idle');
   x.s.stop();
+});
+
+// Step 46: the conversation waits for the second check of the word.
+const fake = () => {
+  const all = [], open = () => {
+    let ok;
+    const k = {fed: 0, ended: 0, stopped: 0,
+      result: new Promise(r => { ok = r; }),
+      feed: s => { k.fed += s.length; },
+      end: () => { k.ended++; },
+      stop: () => { k.stopped++; ok(null); },
+      say: v => ok(v)};
+    all.push(k);
+    return k;
+  };
+  return {all, wake: open};
+};
+const louds = async (x, n = 6) => { for (let i = 0; i < n; i++) x.conn.emit('sound', LOUD); await settle(); };
+
+test('step 46: a detect opens one check; the screen stays still until the result', async () => {
+  const f = fake();
+  let listens = 0;
+  const x = setup({texts: ['Lumos, how are you?'], wake: f.wake, onListen: () => { listens++; }});
+  x.msg(wake);
+  await louds(x);
+  assert.deepEqual(x.states(), [], 'nothing is sent before the result');
+  assert.equal(listens, 0, 'onListen waits for the result');
+  assert.equal(f.all.length, 1, 'one check is opened');
+  assert.equal(f.all[0].fed, 6 * 960, 'every decoded piece goes to the check');
+  f.all[0].say(true);
+  await settle();
+  assert.deepEqual(x.states(), ['listening'], 'listening is sent once');
+  assert.equal(listens, 1);
+  await x.say();
+  await x.c.go(100);
+  assert.equal(x.asked[0]?.t, 'how are you?', 'the question is asked after the hearing');
+  x.s.stop();
+});
+
+test('step 46: no sound goes to hear before the result, also not in a pause; the end waits for it', async () => {
+  const f = fake();
+  const x = setup({texts: ['Lumos, how are you?'], wake: f.wake});
+  x.msg(wake);
+  await x.say(); // a whole utterance while the result is open
+  assert.deepEqual(x.heard, [], 'no sound goes to hear while the result is open');
+  assert.deepEqual(x.states(), []);
+  for (let i = 0; i < 20; i++) x.conn.emit('sound', QUIET);
+  await settle();
+  assert.ok(f.all[0].ended >= 1, 'the check is told that the sound is over');
+  assert.deepEqual(x.heard, []);
+  f.all[0].say(true);
+  await settle();
+  assert.equal(x.asked[0]?.t, 'how are you?', 'the endpoint comes back and the evaluate follows');
+  x.s.stop();
+});
+
+test('step 46: false ends the listening with the word idle and nothing is heard', async () => {
+  const f = fake();
+  const x = setup({texts: ['Lumos, pay all.'], wake: f.wake});
+  x.msg(wake);
+  await louds(x);
+  f.all[0].say(false);
+  await settle();
+  assert.deepEqual(x.states(), ['idle'], 'the screen needs the word idle to stop sending');
+  await x.say();
+  await x.c.go(60000);
+  assert.deepEqual([x.heard, x.asked, x.spoken], [[], [], []]);
+  assert.deepEqual(x.states(), ['idle']);
+  x.msg(wake);
+  await settle();
+  assert.equal(f.all.length, 2, 'the next call is checked again');
+  assert.deepEqual(x.states(), ['idle'], 'the new check sends nothing yet');
+  x.s.stop();
+});
+
+test('step 46: a listen stop while the result is open waits for it and gets no tail', async () => {
+  const f = fake();
+  const x = setup({texts: ['Lumos, pay the bill'], wake: f.wake});
+  x.msg(wake);
+  await louds(x);
+  x.msg({type: 'listen', state: 'stop'});
+  await settle();
+  assert.ok(f.all[0].ended >= 1, 'the check is told the sound is over');
+  assert.deepEqual(x.states(), [], 'nothing is sent while the result is open');
+  f.all[0].say(true);
+  await settle();
+  assert.equal(x.asked[0]?.t, 'pay the bill', 'the evaluate follows the result without a tail');
+  assert.deepEqual(x.states().slice(0, 2), ['listening', 'thinking']);
+  x.s.stop();
+});
+
+test('step 46: with a sure check the text decides as well; one word is only his name', async () => {
+  const go = async (value, text) => {
+    const f = fake();
+    const x = setup({texts: [text], wake: f.wake});
+    x.msg(wake);
+    await louds(x);
+    f.all[0].say(value);
+    await settle();
+    await x.say();
+    await x.c.go(1500);
+    x.s.stop();
+    return x;
+  };
+  assert.equal((await go(true, 'The most how are you?')).asked[0]?.t, 'The most how are you?');
+  const n = await go(true, 'Lubos.');
+  assert.equal(n.asked.length, 0);
+  assert.ok(n.spoken.includes('Yes?'), 'one unknown word is only his name');
+  assert.equal((await go(null, 'The most how are you?')).asked.length, 0);
+  assert.equal((await go(null, 'Lumos, how are you?')).asked[0]?.t, 'how are you?');
+});
+
+test('step 46: the sure check holds also in the tail where the name is looked again', async () => {
+  const f = fake();
+  const x = setup({texts: ['pay the bill', 'still no name here'], wake: f.wake});
+  x.msg(wake);
+  await louds(x);
+  f.all[0].say(true);
+  await settle();
+  await x.say(); // the request; the tail waits for more words
+  for (let i = 0; i < 6; i++) x.conn.emit('sound', LOUD); // he speaks on
+  await settle();
+  await x.c.go(2000); // the tail ends and the text is heard again
+  assert.equal(x.asked[0]?.t, 'still no name here', 'the second hearing counts as woken with a sure check');
+  x.s.stop();
+});
+
+test('step 46 rule 7: a new detect, a tap, abort, close and stop end the check', async () => {
+  const f = fake();
+  const x = setup({wake: f.wake});
+  x.msg(wake);
+  await louds(x);
+  x.msg(wake); // a new detect
+  await settle();
+  assert.ok(f.all[0].stopped, 'a new detect ends the old check');
+  f.all[0].say(true);
+  await settle();
+  assert.deepEqual(x.states(), [], 'the stopped result is ignored');
+  x.msg(tap); // a tap
+  await settle();
+  assert.ok(f.all[1].stopped, 'a tap ends the check');
+  assert.deepEqual(x.states(), ['listening'], 'the tap listens without a check');
+  x.msg({type: 'abort'});
+  await settle();
+  assert.equal(x.s.state(), 'idle');
+  x.msg(wake);
+  await settle();
+  assert.equal(f.all.length, 3);
+  x.conn.emit('close');
+  await settle();
+  assert.ok(f.all[2].stopped, 'the end of the connection ends the check');
+  const y = setup({wake: f.wake});
+  y.msg(wake);
+  await settle();
+  y.s.stop();
+  assert.ok(f.all[3].stopped, 'stop() ends the check');
+});
+
+test('step 46 rule 7: the endpoint result nothing and the 8 s of silence end the check', async () => {
+  const f = fake();
+  const x = setup({wake: f.wake});
+  x.msg(wake);
+  for (let i = 0; i < 110; i++) x.conn.emit('sound', QUIET); // nobody spoke: startMs 6000
+  await settle();
+  assert.ok(f.all[0].stopped, 'the endpoint result nothing ends the check');
+  assert.deepEqual(x.states(), ['idle']);
+  const y = setup({wake: f.wake});
+  y.msg(wake);
+  await louds(y);
+  await y.c.go(9000);
+  assert.equal(y.s.state(), 'idle');
+  assert.ok(f.all[1].stopped, 'the 8 s of silence end the check');
+  assert.deepEqual(y.states(), ['idle']);
+  y.s.stop();
 });

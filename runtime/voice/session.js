@@ -22,7 +22,8 @@ export function createSession({connection, hear, speak, answer, codec,
   now = () => performance.now(),
   later = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
   cancel = t => clearTimeout(t),
-  onListen = () => {}}) { // step 16b: called when the state changes to listening
+  onListen = () => {},
+  wake = null}) { // step 16b: called when the state changes to listening; step 46: the second check of the word
   let state = 'idle';
   let withWord = false; // the listening waits for his name
   let endpoint = null; // the endpoint of the current listening
@@ -47,9 +48,15 @@ export function createSession({connection, hear, speak, answer, codec,
   let heardLoud = -1; // step 39: lastLoud when the sound was given to hear
   let moodWord = null; // step 44: the feeling kept until he talks
   let moodTaken = false; // step 44: a feeling has already come for this question
+  let check = null; // step 46: the open second check of the word
+  let sure = false; // step 46: the check said it is surely his name
+  let pendEnd = null; // step 46: the endpoint taken out while the result is open
+  let pendNoTail = false; // step 46: the waiting evaluate gets no tail (listen stop)
+  let hidden = false; // step 46: listening inside, but the screen never saw it
 
-  function setState(next) {
-    if (stopped || state === next) return; // step 18c: a stopped session sends nothing
+  function setState(next, force) {
+    // Step 46: force sends the state once more although it did not change.
+    if (stopped || (state === next && !force)) return; // step 18c: a stopped session sends nothing
     state = next;
     connection.send({type: 'llm', emotion: next});
     // Step 44: the kept feeling goes right after the talking state was sent.
@@ -80,9 +87,18 @@ export function createSession({connection, hear, speak, answer, codec,
     silenceTimer = later(() => {
       silenceTimer = null;
       if (state !== 'listening') return;
+      stopCheck(); // step 46 rule 7: the 8 s of silence end the check
       endpoint = null;
       setState('idle');
     }, 8000);
+  }
+
+  // Step 46 rule 7: the check is stopped and its result ignored.
+  function stopCheck() {
+    if (check) { const k = check; check = null; try { k.stop(); } catch {} }
+    sure = false;
+    pendEnd = null;
+    pendNoTail = false;
   }
 
   function clearSilence() {
@@ -121,6 +137,7 @@ export function createSession({connection, hear, speak, answer, codec,
     turn += 1;
     clearTimers();
     clearSilence(); // step 13c: an interruption ends the listening
+    stopCheck(); // step 46 rule 7: a new detect, a tap, abort, close and stop()
     endTail(); // step 7: the waiting tail is ended; the turn lets it go on
     if (controller) {
       const err = new Error(code);
@@ -144,8 +161,73 @@ export function createSession({connection, hear, speak, answer, codec,
     endTail(); // step 39: a new listening has no tail
     tail = null;
     heardLoud = -1; // step 39
-    setState('listening');
+    sure = false; pendEnd = null; pendNoTail = false; // step 46
+    const wasHidden = hidden; // step 46: the screen never saw the old listening
+    hidden = false;
+    // Step 46 rule 1: only a detect opens one check, before the state becomes
+    // listening. A tap and the follow-up open none. Without wake, with null
+    // or on a throw everything is as today.
+    if (checkWord && wake) {
+      let k = null;
+      try { k = wake(); } catch { k = null; }
+      if (k && k.result && typeof k.feed === 'function' && typeof k.end === 'function' && typeof k.stop === 'function') {
+        check = k;
+        state = 'listening'; // inside listening, but the screen stays still
+        hidden = true; // step 46: the listening is not sent yet
+        armSilence(); // step 46 rule 7: the 8 s of silence end the check too
+        const mine = turn;
+        const done = result => {
+          if (mine !== turn || stopped || check !== k) return; // rule 7: ignored
+          check = null;
+          if (result === false) {
+            // Rule 4: end the listening; the screen needs the word idle.
+            clearSilence();
+            endpoint = null;
+            pieces = [];
+            pendEnd = null;
+            pendNoTail = false;
+            hidden = false;
+            setState('idle');
+            return;
+          }
+          sure = result === true; // rule 3: true or null both go on
+          hidden = false;
+          setState('listening', true); // sent once, onListen called
+          if (pendEnd) { // rule 5: the endpoint comes back before evaluating
+            const ep = pendEnd;
+            const noTail = pendNoTail;
+            pendEnd = null;
+            pendNoTail = false;
+            endpoint = ep;
+            if (noTail) evaluateNow(true);
+            else evaluateNow();
+          }
+        };
+        k.result.then(done, () => done(null)); // a broken check is like null
+        return;
+      }
+    }
+    setState('listening', wasHidden); // step 46: a hidden listening is sent now
     armSilence(); // step 13c: the clock of the silent connection starts now
+  }
+
+  // Step 46 rule 5: the endpoint said end while the result is open. The check
+  // is told, the endpoint is taken out so no packet ends it a second time,
+  // and the evaluate waits for the result.
+  function endPending() {
+    if (check) { try { check.end(); } catch {} }
+    pendEnd = endpoint;
+    endpoint = null;
+  }
+
+  // Step 46 rule 6: when the check is sure, a text without his name still
+  // counts as woken with the whole text as the request. A text of a single
+  // word is then only his name (rest is '', so he says Yes?).
+  function wakeSure(text) {
+    const w = findWake(text);
+    if (w.woken) return w;
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    return {woken: true, rest: words.length > 1 ? text : ''};
   }
 
   // A sound packet: kept and fed while listening, thrown away in other states.
@@ -161,10 +243,19 @@ export function createSession({connection, hear, speak, answer, codec,
       if (result === 'end') endTail();
       return;
     }
-    if (state !== 'listening' || !endpoint) return;
+    if (state !== 'listening' || (!endpoint && !check)) return;
     armSilence(); // step 13c: every packet sets the time anew
     const samples = codec.decode(packet);
     pieces.push(samples);
+    if (check) {
+      // Step 46 rule 2: every decoded piece also goes to the check, and no
+      // sound goes to hear, so a pause of the endpoint makes no text yet.
+      try { check.feed(samples); } catch {}
+      const result = endpoint ? endpoint.feed(samples) : null;
+      if (result === 'nothing') { stopCheck(); clearSilence(); endpoint = null; setState('idle'); }
+      else if (result === 'end') endPending(); // rule 5: evaluate after the result
+      return;
+    }
     // Step 20 (C): a loud piece after the pause means he goes on speaking;
     // the text made so far is forgotten.
     if (premade) {
@@ -364,7 +455,9 @@ export function createSession({connection, hear, speak, answer, codec,
     if (mine !== turn) return;
     // Step 11b: with the word check the name may also begin at the 2nd to
     // 8th word (the screen sends the 1.5 s before it); without, as before.
-    const woken = withWord ? findWake(text) : afterWake(text);
+    // Step 46 rule 6: with a sure check the text decides as well, but a text
+    // without his name counts as woken all the same.
+    const woken = !withWord ? afterWake(text) : (sure ? wakeSure(text) : findWake(text));
     let rest = woken.rest; // a name at the beginning is left out in both ways
     if (withWord && !woken.woken) { endTail(); setState('idle'); return; } // a false alarm
     // Step 38: cut off with his name: the sound was heard, but the request is
@@ -405,7 +498,7 @@ export function createSession({connection, hear, speak, answer, codec,
           return;
         }
         if (mine !== turn) return;
-        const w2 = withWord ? findWake(again) : afterWake(again);
+        const w2 = !withWord ? afterWake(again) : (sure ? wakeSure(again) : findWake(again)); // step 46 rule 6
         rest = w2.rest;
         if ((withWord && !w2.woken) || !rest || quit(rest) !== null) { setState('idle'); return; }
         ask(rest, mine);
@@ -424,14 +517,21 @@ export function createSession({connection, hear, speak, answer, codec,
       return;
     }
     if (m.state === 'detect') {
-      interrupt('interrupted');
+      interrupt('interrupted'); // step 46 rule 7: a new detect ends the old check
       startListening(true);
     } else if (m.state === 'start') {
-      if (state === 'listening') return; // already listening
-      interrupt('interrupted');
+      if (state === 'listening' && !check) return; // already listening (step 46: a tap during the check goes on)
+      interrupt('interrupted'); // step 46 rule 7: a tap ends the check
       startListening(false);
     } else if (m.state === 'stop') {
-      if (state === 'listening' && endpoint) evaluateNow(true); // step 39: no tail
+      if (state !== 'listening') return;
+      if (check) {
+        // Step 46 rule 5: the stop waits for the check; the evaluate comes after it.
+        if (endpoint) endPending();
+        pendNoTail = true;
+        return;
+      }
+      if (endpoint) evaluateNow(true); // step 39: no tail
     }
   });
   connection.on('sound', onSound);
