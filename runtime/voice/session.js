@@ -35,6 +35,7 @@ export function createSession({connection, hear, speak, answer, codec,
   let ackOnly = false; // step 13b: only marked (ack) text has come, it is no answer
   let over = false; // the question ended by itself (later or failure)
   let premade = null; // step 20 (C): the text being made during the pause
+  let silenceTimer = null; // step 13c: 8 s without a single packet end the listening
 
   function setState(next) {
     if (state === next) return;
@@ -57,11 +58,29 @@ export function createSession({connection, hear, speak, answer, codec,
     if (laterTimer) { cancel(laterTimer); laterTimer = null; }
   }
 
+  // Step 13c: when the connection is bad no packet comes and the listening
+  // would last for ever. One timer, set anew with every packet, cancelled
+  // when the listening ends in any way; then idle like after 'nothing'.
+  function armSilence() {
+    if (silenceTimer) cancel(silenceTimer);
+    silenceTimer = later(() => {
+      silenceTimer = null;
+      if (state !== 'listening') return;
+      endpoint = null;
+      setState('idle');
+    }, 8000);
+  }
+
+  function clearSilence() {
+    if (silenceTimer) { cancel(silenceTimer); silenceTimer = null; }
+  }
+
   // Interrupt: abort the running answer, stop the player, and everything that
   // still comes from before is ignored (turn counts it out).
   function interrupt(code) {
     turn += 1;
     clearTimers();
+    clearSilence(); // step 13c: an interruption ends the listening
     if (controller) {
       const err = new Error(code);
       err.code = code;
@@ -80,11 +99,13 @@ export function createSession({connection, hear, speak, answer, codec,
     pieces = [];
     premade = null; // step 20 (C): a new listening forgets it
     setState('listening');
+    armSilence(); // step 13c: the clock of the silent connection starts now
   }
 
   // A sound packet: kept and fed while listening, thrown away in other states.
   function onSound(packet) {
     if (state !== 'listening' || !endpoint) return;
+    armSilence(); // step 13c: every packet sets the time anew
     const samples = codec.decode(packet);
     pieces.push(samples);
     // Step 20 (C): a loud piece after the pause means he goes on speaking;
@@ -95,16 +116,19 @@ export function createSession({connection, hear, speak, answer, codec,
       }
     }
     const result = endpoint.feed(samples);
-    if (result === 'nothing') { endpoint = null; setState('idle'); }
-    else if (result === 'end') evaluate();
-    else if (result === 'pause' && !premade) {
-      // Step 20 (C): the text is made during the pause; its error is ignored
-      // for now, evaluate meets it if the pause was real.
+    if (result === 'nothing') { clearSilence(); endpoint = null; setState('idle'); }
+    else if (result === 'end') evaluateNow();
+    else if (result === 'pause') {
+      // Step 13c: EVERY pause makes the text anew with all pieces so far and
+      // replaces premade, so a quiet continuation is not lost; the endpoint
+      // tells a new pause only when somebody has spoken in between. The error
+      // waits for evaluate; a rejected premade nobody takes must not end Node.
       try {
         premade = hear(heardBuffer(false));
         premade.catch(() => {});
       } catch {
         premade = Promise.reject(new Error('hear failed'));
+        premade.catch(() => {});
       }
     }
   }
@@ -221,10 +245,22 @@ export function createSession({connection, hear, speak, answer, codec,
     else setState('idle');
   }
 
+  // Step 13c: evaluate runs without await; an error nobody expects (a send
+  // that throws, a strange text) must not end Nimbus. The current question
+  // says the failed word and goes to idle, exactly like when hear fails.
+  function evaluateNow() {
+    const mine = turn;
+    evaluate().catch(() => {
+      if (mine !== turn) return; // interrupted while hearing
+      try { sayNotice(FAILED, mine, () => setState('idle')); } catch { /* stay as it is */ }
+    });
+  }
+
   // He has finished talking: the kept pieces are heard and understood.
   async function evaluate() {
     const mine = turn;
     endpoint = null;
+    clearSilence(); // step 13c: the listening has ended
     // Step 20 (C): the text made during the pause is used instead of a new
     // call of hear(); an error of it counts like an error of hear().
     const pending = premade;
@@ -276,7 +312,7 @@ export function createSession({connection, hear, speak, answer, codec,
       interrupt('interrupted');
       startListening(false);
     } else if (m.state === 'stop') {
-      if (state === 'listening' && endpoint) evaluate();
+      if (state === 'listening' && endpoint) evaluateNow();
     }
   });
   connection.on('sound', onSound);

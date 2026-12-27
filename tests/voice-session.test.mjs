@@ -40,12 +40,14 @@ function setup(o = {}) {
   const texts = [...(o.texts || [])];
   const s = createSession({
     connection: conn,
-    hear: async b => { heard.push(b.length); const t = texts.shift(); if (t instanceof Error) throw t; return typeof t === 'function' ? t() : t ?? ''; },
+    hear: o.hearThrows ? () => { throw new Error('no service'); }
+      : async b => { heard.push(b.length); const t = texts.shift(); if (t instanceof Error) throw t; return typeof t === 'function' ? t() : t ?? ''; },
     speak: async t => { spoken.push(t); return Buffer.alloc(24 * 2 * 120, 1); },
     answer: (t, a) => { asked.push({t, a}); return (o.answer || DEFAULT)(t, a); },
     now: c.now, later: c.later, cancel: c.cancel,
     codec: {
-      decode: p => { const x = new Int16Array(960); if (p[0]) for (let i = 0; i < 960; i++) x[i] = i % 2 ? 6000 : -6000; return x; },
+      // Step 13c: byte 2 is a quiet voice (500), any other nonzero byte is loud (6000).
+      decode: p => { const x = new Int16Array(960); const v = p[0] === 2 ? 500 : 6000; if (p[0]) for (let i = 0; i < 960; i++) x[i] = i % 2 ? v : -v; return x; },
       encode: () => Buffer.from([1]),
     },
   });
@@ -74,6 +76,10 @@ test('a question from beginning to end, with the states in order', async () => {
   await x.c.go(3000);
   assert.deepEqual(x.spoken, ['One.', 'Two three.']);
   assert.deepEqual(x.states(), ['listening', 'thinking', 'talking', 'listening']);
+  // Step 13c: the new listening waits for sound. When no packet comes at all
+  // it ends after 8 s like after 'nothing', and then no timer stays.
+  await x.c.go(9000);
+  assert.equal(x.s.state(), 'idle', 'no sound comes: the listening ends');
   assert.equal(x.c.timers.size, 0, 'no timer stays');
 });
 
@@ -326,4 +332,92 @@ test('step 13b: he looks thoughtful while nothing is heard', async () => {
   x.s.stop();
   assert.equal(x.s.state(), 'idle');
   assert.equal(x.c.timers.size, 0);
+});
+
+// Step 13c: no endless listening, and errors stay inside.
+test('step 13c: listening without any sound ends', async () => {
+  for (const first of [wake, tap]) {
+    const x = setup({});
+    x.msg(first);
+    await x.c.go(7900);
+    assert.equal(x.s.state(), 'listening');
+    await x.c.go(200);
+    assert.equal(x.s.state(), 'idle', 'it would listen for ever');
+    assert.equal(x.c.timers.size, 0, 'no timer stays');
+    assert.equal(x.heard.length, 0);
+  }
+  // Every packet sets the time anew; abort, close and stop cancel the timer.
+  const y = setup({});
+  y.msg(tap);
+  for (let i = 0; i < 3; i++) {
+    await y.c.go(7000);
+    if (i < 2) y.conn.emit('sound', QUIET);
+  }
+  assert.equal(y.s.state(), 'listening', 'every packet sets the time anew');
+  y.msg({type: 'abort'});
+  await settle();
+  assert.equal(y.c.timers.size, 0, 'an interruption cancels it');
+  y.msg(tap);
+  await y.c.go(100);
+  y.conn.emit('close');
+  await settle();
+  assert.equal(y.c.timers.size, 0, 'the screen going away cancels it');
+  y.msg(tap);
+  y.s.stop();
+  assert.equal(y.c.timers.size, 0, 'stop cancels it');
+});
+
+test('step 13c: errors stay inside', async () => {
+  const lost = [], on = e => lost.push(e);
+  process.on('unhandledRejection', on);
+  try {
+    // connection.send throws when the stt goes out: the current question
+    // says the failed word and goes to idle, like when hear fails.
+    const y = setup({texts: ['Lumos, hi']});
+    const send = y.conn.send;
+    y.conn.send = m => { if (m.type === 'stt') throw new Error('not open'); send(m); };
+    y.msg(wake);
+    await y.say();
+    await y.c.go(5000);
+    await settle();
+    assert.equal(y.s.state(), 'idle');
+    assert.ok(y.spoken.includes('Something went wrong. Please try again.'),
+      'the failed word is said');
+    assert.deepEqual(lost.map(e => e.message), [], 'nothing leaves the session');
+  } finally {
+    process.off('unhandledRejection', on);
+  }
+});
+
+test('step 13c: a quiet continuation after a pause is not lost', async () => {
+  const x = setup({texts: ['Lumos, pay one', 'Lumos, pay one and three'], settings: {followUp: false}});
+  x.msg(wake);
+  const put = async (p, n) => { for (let i = 0; i < n; i++) { x.conn.emit('sound', p); await settle(); } };
+  await put(QUIET, 4);
+  await put(LOUD, 10);
+  await put(QUIET, 6);
+  assert.equal(x.heard.length, 1, 'heard during the pause');
+  await put(Buffer.from([2]), 6); // quiet voice: no sample above 900
+  await put(QUIET, 14);
+  assert.equal(x.asked[0]?.t, 'pay one and three', 'only the first part was used');
+  assert.equal(x.heard.length, 2, 'the second pause heard the pieces anew');
+  assert.ok(x.heard[1] > x.heard[0]);
+});
+
+test('step 13c: hear that throws at once during the pause', async () => {
+  const lost = [], on = e => lost.push(e);
+  process.on('unhandledRejection', on);
+  try {
+    const x = setup({hearThrows: true});
+    x.msg(wake);
+    for (const [p, n] of [[QUIET, 4], [LOUD, 10], [QUIET, 14]])
+      for (let i = 0; i < n; i++) { x.conn.emit('sound', p); await settle(); }
+    await x.c.go(4000);
+    assert.deepEqual(x.spoken, ['Something went wrong. Please try again.']);
+    assert.equal(x.s.state(), 'idle');
+    await settle();
+    assert.deepEqual(lost.map(e => e.message), [], 'the rejected premade is taken');
+  } finally {
+    process.off('unhandledRejection', on);
+  }
 });
