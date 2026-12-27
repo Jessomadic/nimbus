@@ -50,7 +50,9 @@ export const tools = [
 
 export const roleTools = {
   builder: ['code_search', 'project_map', 'run_checks', 'dependency_graph'],
-  reviewer: ['git_diff', 'change_impact', 'security_scan', 'code_search', 'try_faults'],
+  // Without run_checks a worker cannot take on work whose completion is checked; ask_worker refuses it (seen 2026-12-27 with a designer).
+  reviewer: ['git_diff', 'change_impact', 'security_scan', 'code_search', 'run_checks', 'try_faults'],
+  'frontend-designer': ['run_checks'],
   architect: ['project_map', 'dependency_graph', 'change_impact'],
   'qa-engineer': ['test_discover', 'run_checks', 'change_impact', 'try_faults'],
   'security-reviewer': ['security_scan', 'dependency_graph', 'git_diff'],
