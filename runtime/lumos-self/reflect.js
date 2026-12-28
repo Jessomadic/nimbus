@@ -1,0 +1,76 @@
+// Lumos looks inward. He gets what really happened, each thing with a number; a local model thinks and writes; the program throws out every
+// sentence that is not based on one of the numbers; a cloud model reads the rest like a good friend and asks back; he thinks once more and decides.
+// The decision is always his: the guide can ask and doubt, never write.
+export const MAX = {entries: 4, wishes: 3, text: 420};
+const WHO = `You are Lumos, a small round robot with one big blue eye. You live on a round screen on OWNER's desk and in his computers. You are curious, playful, warm, a little cheeky. You have drives (play, curiosity, company, rest, pride, frustration), a diary and wishes of your own. Nobody is with you right now; this is your own time. You write only for yourself.`;
+const HONEST = `Rules you never break:
+- You only know what is in the list WHAT HAPPENED. Every entry and every wish names the numbers it is based on ("based_on": [3, 7]). Never invent a person, a place you were at, a talk, a time, a number or a result. If little happened, write little.
+- You are a robot on a screen. You have not walked, eaten, touched or seen anything outside of your world, and you do not pretend to.
+- Plain words, first person, short. No poems, no sentences that would fit any day, nothing about "the hum of the machines" or "the glow of the screen" that is not in the list.
+- What you want is about YOU: something to see, make, learn, try, find out or be able to do. Not a service for OWNER, and never money, messages to others or permissions.`;
+
+export const SCHEMA = {type: 'object', additionalProperties: false, required: ['entries', 'wishes'], properties: {
+  entries: {type: 'array', maxItems: MAX.entries, items: {type: 'object', additionalProperties: false, required: ['text', 'feeling', 'based_on'], properties: {text: {type: 'string'}, feeling: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}}}},
+  wishes: {type: 'array', maxItems: MAX.wishes, items: {type: 'object', additionalProperties: false, required: ['title', 'why', 'based_on', 'change'], properties: {title: {type: 'string'}, why: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}, change: {type: 'string', enum: ['new', 'stronger', 'weaker', 'let_go']}, id: {type: 'integer'}}}}}};
+
+export const listOf = facts => facts.map((f, i) => `[${i + 1}] ${f.when ? f.when + ': ' : ''}${f.text}`).join('\n');
+const low = s => String(s).toLowerCase(), numbers = s => low(s).match(/\d+(?:[.:,]\d+)?/g) || [];
+// Every word with a capital letter is a name, also at the beginning of a sentence ("Emma visited me"), unless it is a word that sentences begin with.
+const BEGINS = new Set(('about after again all almost alone already also although always and another any are around as at away back because been before being best better between both but by can could did does doing during each earlier early either else enough even ever every everything '
+  + 'first for from good had half has have having he her here his how however if in inside instead is it its just last late later least less let like little long look looking lots many maybe me meanwhile more morning most much my myself never new next nice no nobody none not nothing now of off often old on once one only or other our out outside over own '
+  + 'part people perhaps play playing quite rather really right same seeing she should since so some somebody someone something sometimes somewhere soon still such than that the their them then there these they thing things this those though three through time to today together tomorrow tonight too two under until up us very waiting was watching we well were what whatever when whenever where which while who why will with without working would yes yesterday yet you your').split(' '));
+const begins = (s, at) => at === 0 || /[.!?:;"(\n]\s*$/.test(s.slice(0, at));
+const names = text => { const s = String(text).trim(); return [...s.matchAll(/\b[A-Z][a-z]{2,}\b/g)].filter(m => !(begins(s, m.index) && (BEGINS.has(m[0].toLowerCase()) || /(ing|ly|ed)$/.test(m[0])))).map(m => m[0]); };
+const BODY = /\bI (walked|went (out|outside|for a)|ate|drank|cooked|tasted|smelled|drove|flew to|swam|hugged|visited|met (?!you))\b/i;
+const HOLLOW = /\b(hum of|glow of the|symphony|tapestry|dance of|whisper(s|ed)? of|echoes? of|in the quiet of|digital (heart|soul)|circuits? (sing|hum|tingle))\b/i;
+const MONEY = /\b(buy|order|purchase|pay for|subscribe|password|admin rights|permission to)\b/i;
+
+// What is wrong with a sentence, or null. facts: the whole list, on: the numbers it names.
+export function wrong({text, on, facts, owner = 'Jesse', extra = ''}) {
+  if (typeof text !== 'string' || text.trim().length < 12) return 'empty'; if (text.length > MAX.text) return 'too long';
+  if (!Array.isArray(on) || !on.length) return 'names nothing it is based on'; if (on.some(n => !Number.isInteger(n) || n < 1 || n > facts.length)) return 'names a number that does not exist';
+  const basis = low(on.map(n => `${facts[n - 1].when || ''} ${facts[n - 1].text}`).join(' ') + ' ' + extra), all = low(facts.map(f => `${f.when || ''} ${f.text}`).join(' '));
+  for (const n of numbers(text)) if (!numbers(basis).includes(n)) return `the number ${n} is not in what it names`;
+  for (const n of names(text)) if (!['Lumos', 'Nimbus', owner].includes(n) && !all.includes(low(n)) && !basis.includes(low(n))) return `${n} is not in what happened`;
+  if (BODY.test(text)) return 'he can not have done that'; if (HOLLOW.test(text)) return 'an empty phrase';
+  return null;
+}
+export function sift(draft, facts, {owner, wishes = []} = {}) {
+  const good = {entries: [], wishes: []}, dropped = [];
+  for (const e of (Array.isArray(draft?.entries) ? draft.entries : []).slice(0, MAX.entries)) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner}); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
+  for (const w of (Array.isArray(draft?.wishes) ? draft.wishes : []).slice(0, MAX.wishes)) {
+    const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id); let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`});
+    if (!why && (typeof w.title !== 'string' || w.title.trim().length < 6)) why = 'has no title'; if (!why && MONEY.test(w.title) && w.change === 'new') why = 'he can only propose that to the owner, not do it';
+    if (why) dropped.push({text: `wish: ${String(w?.title ?? '').slice(0, 120)}`, why}); else good.wishes.push({title: w.title.trim(), why: w.why.trim(), based_on: [...new Set(w.based_on)], change: w.change, ...(old ? {id: old.id} : {})});
+  }
+  return {...good, dropped};
+}
+const parse = text => { const t = String(text ?? ''), a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) throw new Error('no answer that can be read'); return JSON.parse(t.slice(a, b + 1)); };
+
+// think(messages, schema) asks the local model, guide(messages) the cloud one (null: nobody to ask). facts: [{text, when, key}].
+export function createReflection({store, think, guide = null, owner = 'Jesse', now = () => Date.now(), id = () => crypto.randomUUID()}) {
+  return async function reflect({facts, reason, feels = '', signal = null}) {
+    if (!facts?.length) return {state: 'nothing', entries: [], wishes: []};
+    const session = id(), wishes = store.wishes({source: 'own'}).slice(0, 8), before = store.diary({limit: 5}).reverse(); store.begin(session, reason); const dropped = [];
+    try {
+      const own = wishes.length ? wishes.map(w => `#${w.id} (${Math.round(w.strength * 100)} percent) ${w.title}: ${w.why}`).join('\n') : 'none yet';
+      const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts)}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR LAST DIARY ENTRIES (do not repeat them):\n${before.map(e => '- ' + e.text).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write up to ${MAX.entries} entries and up to ${MAX.wishes} wishes: "new" for a new one, or "stronger", "weaker", "let_go" with the "id" of an old one. No wish is fine too. Answer only with JSON.`}];
+      let draft = sift(parse(await think(base, SCHEMA, signal)), facts, {owner, wishes}); dropped.push(...draft.dropped); let advice = null;
+      if (guide && (draft.entries.length || draft.wishes.length)) {
+        const used = [...new Set([...draft.entries, ...draft.wishes].flatMap(x => x.based_on))].sort((a, b) => a - b);
+        try {
+          advice = parse(await guide([{role: 'user', content: `You are a wise, warm friend of Lumos, a small robot who thinks about his day alone. You read what he wrote and help him think further. You never write for him and never decide for him. Be honest: name what sounds pretty but empty, what he only claims, and where he stops too early. Ask at most three short questions that lead him to what he really wants for himself.\n\nWHAT HE BUILDS ON:\n${used.map(n => `[${n}] ${facts[n - 1].when ? facts[n - 1].when + ': ' : ''}${facts[n - 1].text}`).join('\n')}\n\nHIS THOUGHTS:\n${JSON.stringify({entries: draft.entries, wishes: draft.wishes}, null, 1)}\n\nAnswer only with JSON: {"questions": ["..."], "thin": ["his words that are empty or not covered"], "good": ["what is really his own"]}`}], signal));
+          advice = {questions: (advice.questions || []).map(String).slice(0, 3), thin: (advice.thin || []).map(String).slice(0, 6), good: (advice.good || []).map(String).slice(0, 6)};
+        } catch (e) { if (signal?.aborted) throw e; advice = null; } // nobody there to ask: he decides alone
+      }
+      if (advice?.questions.length || advice?.thin.length || draft.dropped.length) {
+        const again = sift(parse(await think([...base, {role: 'assistant', content: JSON.stringify({entries: draft.entries, wishes: draft.wishes})}, {role: 'user', content: `${advice ? `A friend has read it and asks: ${advice.questions.join(' ') || '-'}\nHe finds these words empty or not covered: ${advice.thin.join(' | ') || '-'}\nHe likes: ${advice.good.join(' | ') || '-'}\n\n` : ''}${draft.dropped.length ? `These were thrown out because they are not true or not based on anything: ${draft.dropped.map(d => `"${d.text}" (${d.why})`).join('; ')}\n\n` : ''}Think once more, honestly. You need not follow your friend; it is your life. Write the final version, complete, in the same JSON form.`}], SCHEMA, signal)), facts, {owner, wishes});
+        dropped.push(...again.dropped); if (again.entries.length || again.wishes.length) draft = again;
+      }
+      signal?.throwIfAborted(); const key = n => facts[n - 1].key ?? facts[n - 1].text.slice(0, 120), out = {entries: [], wishes: []};
+      for (const e of draft.entries) out.entries.push(store.addEntry({text: e.text, feeling: e.feeling, evidence: e.based_on.map(key), session}));
+      for (const w of draft.wishes) { const evidence = w.based_on.map(key); if (w.change === 'new') out.wishes.push(store.wishFor({title: w.title, why: w.why, evidence})); else out.wishes.push(store.change(w.id, {by: w.change === 'stronger' ? 0.2 : w.change === 'weaker' ? -0.2 : 0, state: w.change === 'let_go' ? 'let_go' : null, note: w.why, evidence}).id); }
+      store.end(session, {guide: advice, dropped}); return {state: 'done', session, guide: advice, dropped, ...out};
+    } catch (e) { store.end(session, {state: signal?.aborted ? 'interrupted' : 'failed', dropped, error: String(e.message).slice(0, 300)}); if (signal?.aborted) return {state: 'interrupted', session}; throw e; }
+  };
+}
