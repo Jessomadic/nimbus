@@ -42,6 +42,7 @@ import {waterfallStatus} from './runtime/waterfall.js';
 import {openaiCatalogTiers} from './runtime/plan-models.js';
 import { cloudStatus, CodexClient, codexTurn } from './runtime/codex.js';
 import {nodeChat} from './runtime/nodes.js';
+import {createGraphicsCard} from './runtime/graphics-card.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import {createVoice} from './runtime/voice/index.js';
 import {createSpeech} from './runtime/voice/speech.js';
@@ -1013,6 +1014,8 @@ const speech=createSpeech({
     execFile('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(DATA_DIR,config().voice.connectScript)],{windowsHide:true,timeout:180000},error=>error?reject(error):resolve());
   }),
 });
+// Blender and other programs of the agents may borrow the graphics card of this PC from the model.
+createGraphicsCard({dir:path.join(DATA_DIR,'graphics-card'),config}).start();
 const voice=createVoice({db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,
   warm:createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})}),
   speech,
