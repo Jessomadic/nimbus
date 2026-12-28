@@ -49,7 +49,7 @@ test('the list: names, sizes, hashes and when it fits, sorted, no limit', async 
   put('good_night.pack', night);
   put('moves.json', JSON.stringify({good_night: '  he says\n good   night ', wave: 5, other: 'x'}));
   const l = await m.list();
-  assert.deepEqual(l.map(x => ({...x, file: path.basename(x.file)})), [
+  assert.deepEqual(l.map(({base, scene, ...x}) => ({...x, file: path.basename(x.file)})), [
     {name: 'good_night', file: 'good_night.pack', size: night.length, sha256: sha(night), when: 'he says good night', alone: []},
     {name: 'wave', file: 'wave.pack', size: wave.length, sha256: sha(wave), when: '', alone: []},
   ]);

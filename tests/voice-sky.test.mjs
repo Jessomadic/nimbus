@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as sun from '../runtime/voice/sun.js';
 import * as moon from '../runtime/voice/moon.js';
-import {createSky, kindOf, sceneOf} from '../runtime/voice/sky.js';
+import {createSky, kindOf, momentOf, partsOf, sceneOf} from '../runtime/voice/sky.js';
 
 const place = {latitude: 39.74, longitude: -104.99}, near = (a, b, m, what) => assert.ok(Math.abs(a - b) <= m * 60e3, `${what}: ${new Date(a).toISOString()}`);
 const at = (h, m = 0, d = 28, mo = 11, y = 2026) => Date.UTC(y, mo, d, h + 7, m); // Mountain Standard Time
@@ -49,4 +49,10 @@ test('the service: the nearest station with news, a broken service does no harm,
   broken = true; t += 60 * 60e3; await s.look(); assert.equal(s.kind(), 'snow'); t += 150 * 60e3; assert.equal(s.kind(), null, 'too old');
   const none = createSky({place: () => null, get: async () => assert.fail('nobody is asked')}); await none.look(); assert.equal(none.scene(), null);
   const odd = createSky({place: () => { throw new Error('x'); }}); assert.equal(odd.scene(), null);
+});
+
+test('names of files with a scene, and the moment of a scene', () => {
+  assert.deepEqual(partsOf('idle_sleepy_n5'), {base: 'idle_sleepy', scene: 'n5'}); assert.deepEqual(partsOf('ball_td'), {base: 'ball', scene: 'td'});
+  for (const n of ['ball', 'good_night', 'see_sun', 'x_n8', 'x_zz', 'da']) assert.equal(partsOf(n).scene, null, n);
+  assert.deepEqual(['da', 'ss', 'du', 'n4', 'cd', 'cn', 'rd', 'wn', 'td', 'fn', null].map(momentOf), ['sunny', 'sunny', null, null, 'cloudy', 'cloudy', 'rain', 'snow', 'storm', 'fog', null]);
 });

@@ -32,6 +32,16 @@ export function sceneOf(ms, place, kind) {
   return moon.height(ms, place) > 0 ? 'n' + Math.round(moon.phase(ms) * 8) % 8 : 'n0';
 }
 
+// The files of a movement in the light of a scene are named <movement>_<scene>.
+export const SCENE = /^(da|sr|ss|du|n[0-7]|[crwtf][dn])$/;
+export function partsOf(name) { const m = /^(.+)_([a-z0-9]{2})$/.exec(name); return m && SCENE.test(m[2]) ? {base: m[1], scene: m[2]} : {base: name, scene: null}; }
+
+// The moment for what he does by himself (character.js), out of a scene.
+export function momentOf(scene) {
+  if (!scene) return null;
+  return {c: 'cloudy', r: 'rain', w: 'snow', t: 'storm', f: 'fog'}[scene.length === 2 && /^[crwtf][dn]$/.test(scene) ? scene[0] : ''] || (['da', 'sr', 'ss'].includes(scene) ? 'sunny' : null);
+}
+
 // place: () => {latitude, longitude} or null. Nothing here ever throws or waits: now() answers from memory.
 export function createSky({place, get = (url, o) => fetch(url, o), now = () => Date.now(), everyMs = 15 * MIN} = {}) {
   let station = null, stationFor = '', kind = null, seen = 0, timer = null, busy = false;

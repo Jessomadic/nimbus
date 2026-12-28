@@ -14,6 +14,7 @@ import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
 import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
+import {createSky, momentOf, partsOf} from './sky.js'; // the real sky over the house
 import {createCharacter} from './character.js'; // his mood, and what he does by himself
 import {needsFull, setMoves, setCharacter, MOODS} from './words.js'; // step 53: setMoves and the six feelings
 
@@ -27,7 +28,9 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, movesMs = 20000, lifeMs = 60000, character = createCharacter({file: path.join(dataDir, 'voice', 'character.json')}), log = console}) {
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, movesMs = 20000, lifeMs = 60000,
+  sky = createSky({place: () => getConfig().voice?.place ?? null}),
+  character = createCharacter({file: path.join(dataDir, 'voice', 'character.json'), weather: () => momentOf(sky.scene())}), log = console}) {
   let gateway = null;
   let finder = null;
   let word = null; // step 45: the wake-word check of the large model, when it is set up
@@ -50,7 +53,22 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   const ALONE = [{name: 'happy', alone: ['cheerful']}, {name: 'hello', alone: ['morning']}];
   let lifeTimer = null;
   let workSince = 0; // seconds; work that ended after this is new
+  // The sky and how he waits: told to every screen at the beginning of its connection and when it changes.
+  let scene = null; // what the screens show now, null: no sky
+  const tell = () => {
+    let now = null, idle = 'idle';
+    try { now = sky.scene(); idle = character.waits?.() || 'idle'; } catch { /* he stays as he is */ }
+    if (now !== scene) { scene = now; applyMoves(); }
+    for (const e of sessions) {
+      const word = (scene ?? '') + ' ' + idle;
+      if (e.closed || e.told === word || (!e.told && scene === null && idle === 'idle')) continue;
+      try { e.conn.send?.({type: 'lumos', scene: scene ?? '', idle}); e.told = word; } catch { /* the connection is gone */ }
+    }
+  };
+  // Can this screen show this movement now? In the light of the sky, or without a sky in its plain form.
+  const canShow = (e, base) => !!e.card && e.card.moves.includes(scene ? base + '_' + scene : base);
   const life = () => {
+    tell();
     try {
       const done = db.prepare("SELECT status, ended_at FROM runs WHERE parent_run IS NULL AND ended_at > ? AND status IN ('done', 'error') ORDER BY ended_at LIMIT 50").all(workSince);
       for (const r of done) { character.worked(r.status === 'done'); workSince = Math.max(workSince, Number(r.ended_at) || 0); }
@@ -59,10 +77,10 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     if (!awake.length || awake.some(e => e.session.state() !== 'idle')) return; // never while somebody speaks with him
     const free = awake.filter(e => getScreens().get(e.conn.screen.id)?.settings?.alone !== false);
     if (!free.length) return;
-    const name = character.alone([...ALONE, ...lastList.filter(m => m.alone?.length && free.some(e => e.card?.moves.includes(m.name)))]);
+    const name = character.alone([...ALONE, ...bases().filter(m => m.alone.length && free.some(e => canShow(e, m.name)))]);
     if (!name) return;
     for (const e of free) {
-      if (!ALONE.some(a => a.name === name) && !e.card?.moves.includes(name)) continue;
+      if (!ALONE.some(a => a.name === name) && !canShow(e, name)) continue;
       try { e.conn.send?.({type: 'llm', emotion: name}); } catch { /* the connection is gone */ }
     }
   };
@@ -73,14 +91,15 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // ones on the card of an open connection. Runs after every reading, every card
   // report and every end of a connection.
   const applyMoves = () => {
-    const onCard = new Set();
-    for (const e of sessions) {
-      if (e.closed || !e.card) continue;
-      for (const n of e.card.moves) onCard.add(n);
-    }
-    setMoves(lastList.map(m => m.name),
-      lastList.filter(m => onCard.has(m.name)).map(m => ({name: m.name, when: m.when})));
+    const all = bases();
+    setMoves(all.map(m => m.name), all.filter(m => [...sessions].some(e => !e.closed && canShow(e, m.name))));
   };
+  // The movements themselves: the files of all scenes of one count as one.
+  function bases() {
+    const out = new Map();
+    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? []}); }
+    return [...out.values()];
+  }
 
   // Step 53: one reading of the list. When names or hashes differ from the list
   // before, every open connection hears {type: 'lumos', moves: 'changed'}, once
@@ -237,6 +256,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     const entry = {conn, session: null, closed: false, decoder: null, encoder: null, card: null};
     sessions.add(entry);
     sendSettings(conn); // step 18b: once at the beginning of every connection
+    tell();
     const held = [];
     let attached = false;
     // Step 53: the card listener is there from the beginning, also before the
@@ -292,7 +312,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         wake: () => word?.open() ?? null, // step 45: the session uses it in step 46
         // Step 53: the screen may show the six feelings and a movement that is
         // on the card of this very connection.
-        shows: name => MOODS.includes(name) || entry.card?.moves.includes(name),
+        shows: name => MOODS.includes(name) || canShow(entry, name),
       });
       attached = true;
       for (const [ev, arg] of held.splice(0)) conn.emit(ev, arg);
@@ -331,6 +351,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         movesTimer.unref?.();
         setCharacter(owner => character.note(owner));
         workSince = Math.floor(Date.now() / 1000);
+        sky.start?.();
+        tell();
         lifeTimer = setInterval(life, lifeMs);
         lifeTimer.unref?.();
         // Step 45: the large model checks the word "Lumos" when a program and a
@@ -362,7 +384,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       for (const e of [...sessions]) { try { e.session?.stop(); } catch { /* the session is gone */ } }
       sessions.clear();
       if (movesTimer) { clearInterval(movesTimer); movesTimer = null; } // step 53
-      if (lifeTimer) { clearInterval(lifeTimer); lifeTimer = null; setCharacter(null); }
+      if (lifeTimer) { clearInterval(lifeTimer); lifeTimer = null; setCharacter(null); sky.stop?.(); }
       lastList = []; // step 53: the next start reads the list anew
       lastSig = null;
       const gw = gateway;
@@ -384,6 +406,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         port: gateway ? gateway.port() : null,
         lastError,
         connected: [...sessions].filter(e => !e.closed).map(e => e.conn.screen.id),
+        sky: scene, // the scene on the screens, null without a place
         mood: character.word(), // how he feels right now, one word
         wordCheck: word ? word.ready?.() === true : false, // step 45
         // Step 53: all names of the list, and the card of every open connection
@@ -391,7 +414,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         moves: lastList.map(m => m.name),
         cards: [...sessions].filter(e => !e.closed && e.card).map(e => ({
           id: e.conn.screen?.id, state: e.card.state, total: e.card.total,
-          free: e.card.free, moves: e.card.moves.length,
+          free: e.card.free, moves: new Set(e.card.moves.map(n => partsOf(n).base)).size,
+          files: e.card.moves.length,
         })),
       };
     },

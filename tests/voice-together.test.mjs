@@ -69,7 +69,7 @@ const make = async (o = {}) => {
     warm,
     wakeCheck: o.wakeCheck, // step 45: the test may give its own word check
     movesMs: o.movesMs, // step 53: the test may read the list more often
-    lifeMs: o.lifeMs, character: o.character, // his character: the test may give its own
+    lifeMs: o.lifeMs, sky: o.sky, character: o.character ?? {note: () => '', word: () => 'content and curious', waits: () => 'idle', heard() {}, worked() {}, alone: () => null}, // his character: the test may give its own
     log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
   });
   await o.before?.(dir, port); // step 17b: the test may take a port before the start
@@ -117,7 +117,7 @@ const speakTo = async (ws, file = '2-00.raw') => {
 };
 
 test('settings: the defaults and every wrong field', () => {
-  assert.deepEqual(VOICE_DEFAULTS, {enabled: false, port: 8798, speechUrl: 'http://127.0.0.1:17494', speechKeyFile: 'credentials/speech-jesse-server.token', connectScript: 'host-tools/speech/Connect-Speech.ps1', quickOrder: [], rights: 'all', wakePython: '', wakeModel: 'voice/wake/lumos.onnx'}); // step 45
+  assert.deepEqual(VOICE_DEFAULTS, {enabled: false, port: 8798, speechUrl: 'http://127.0.0.1:17494', speechKeyFile: 'credentials/speech-jesse-server.token', connectScript: 'host-tools/speech/Connect-Speech.ps1', quickOrder: [], rights: 'all', wakePython: '', wakeModel: 'voice/wake/lumos.onnx', place: null}); // step 45
   assert.deepEqual(defaults.voice, VOICE_DEFAULTS);
   validateVoice(VOICE_DEFAULTS);
   validateVoice({...VOICE_DEFAULTS, speechUrl: 'http://localhost:17494', quickOrder: ['sol', 'local'], rights: 'answers'});
@@ -137,7 +137,7 @@ test('settings: the defaults and every wrong field', () => {
 test('the word check starts with the voice and stops with it', async () => {
   const calls = [];
   const fake = o => { calls.push(['made', o.python, o.model]); return {start: () => calls.push('start'), stop: () => calls.push('stop'), ready: () => true, open: () => null}; };
-  const x = await make({voice: {wakePython: 'py.exe', wakeModel: 'voice/wake/lumos.onnx'}, wakeCheck: fake,
+  const x = await make({voice: {wakePython: 'py.exe', wakeModel: 'voice/wake/lumos.onnx', place: null}, wakeCheck: fake,
     before: dir => { fs.mkdirSync(dir + '/voice/wake', {recursive: true}); fs.writeFileSync(dir + '/voice/wake/lumos.onnx', 'x'); }});
   assert.deepEqual(calls, [['made', 'py.exe', path.join(x.dir, 'voice', 'wake', 'lumos.onnx')], 'start']);
   assert.equal(x.v.status().wordCheck, true);
@@ -585,11 +585,11 @@ test('step 53: new movements tell the screen once; status shows list and cards',
   await s.until(() => told() === 3, 'the word that a movement is gone');
   s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7.5e9, moves: ['wave', 'strange', '../x', 5]}}));
   await s.until(() => x.v.status().cards.length === 1, 'the card report');
-  assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2}]);
+  assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2, files: 2}]);
   for (const card of [5, 'x', null, [], {}, {state: 'great'}, {state: ['ok']}]) s.ws.send(JSON.stringify({type: 'lumos', card}));
   s.ws.send(JSON.stringify({type: 'lumos'}));
   await wait(150);
-  assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2}], 'strange reports do no harm');
+  assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2, files: 2}], 'strange reports do no harm');
   // Very many names come in parts; only the whole report counts, and one with a gap is not taken.
   const names = Array.from({length: 1100}, (_, i) => 'm' + i), part = (from, more) => s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7e9, from, more, moves: names.slice(from, from + 500)}}));
   part(0, true); part(1000, false);
@@ -602,7 +602,7 @@ test('step 53: new movements tell the screen once; status shows list and cards',
   await s.until(() => x.v.status().cards[0].moves === 1100, 'the report in three parts');
   s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'none', total: -5, free: 'x', moves: 'y'}}));
   await s.until(() => x.v.status().cards[0]?.state === 'none', 'a card report without numbers');
-  assert.deepEqual(x.v.status().cards[0], {id, state: 'none', total: 0, free: 0, moves: 0});
+  assert.deepEqual(x.v.status().cards[0], {id, state: 'none', total: 0, free: 0, moves: 0, files: 0});
   s.ws.terminate();
   await s.until(() => x.v.status().cards.length === 0, 'the card is gone with the screen');
 });
@@ -647,4 +647,23 @@ test('character: the models hear how he is, and by himself he does only what the
   x.v.updateScreen(id, {settings: {alone: false}});
   await wait(150); did.length = 0; await wait(350);
   assert.ok(!did.some(d => d[0] === 'alone'), 'switched off');
+});
+
+test('the sky: the screen hears of the scene and how he waits, and only what is there in this light is offered', async t => {
+  let scene = 'da', word = 'content and curious';
+  const sky = {scene: () => scene, start() {}, stop() {}}, character = {note: () => '', word: () => word, waits: () => word === 'sleepy' ? 'idle_sleepy' : 'idle', heard() {}, worked() {}, alone: () => null};
+  const x = await make({movesMs: 100, lifeMs: 80, sky, character, texts: ['Lumos, hello?'], turn: () => '[ball] Catch!'});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  putMoves(x.dir, {ball: 1, ball_da: 2, ball_n4: 3, wave_n4: 4, idle_da: 5}, {ball: 'a game', wave: 'hello'});
+  const s = await enter(x), told = () => s.ws.json.filter(m => m.type === 'lumos' && 'scene' in m).map(m => [m.scene, m.idle].join());
+  await s.until(() => told().length === 1, 'the sky at the beginning'); assert.deepEqual(told(), ['da,idle']);
+  s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7e9, moves: ['ball', 'ball_da', 'ball_n4', 'wave_n4', 'idle_da']}}));
+  await s.until(() => movesNote() !== '', 'the offer'); assert.match(movesNote(), /\[ball\] \(a game\)\.$/); assert.doesNotMatch(movesNote(), /wave|idle|_da/);
+  assert.equal(x.v.status().sky, 'da'); assert.deepEqual([x.v.status().cards[0].moves, x.v.status().cards[0].files], [3, 5], 'three movements in five files');
+  scene = 'n4'; word = 'sleepy';
+  await s.until(() => told().length === 2, 'the change'); assert.deepEqual(told(), ['da,idle', 'n4,idle_sleepy']); assert.match(movesNote(), /\[wave\]/);
+  await wait(300); assert.equal(told().length, 2, 'only when something changes');
+  await speakTo(s.ws); await s.until(() => s.ws.json.some(m => m.type === 'llm' && m.emotion === 'ball'), 'the name without the scene');
+  scene = 'td'; await s.until(() => told().length === 3, 'a thunderstorm'); assert.equal(movesNote(), '', 'no ball in a thunderstorm');
+  scene = null; await s.until(() => told().length === 4, 'no sky'); assert.equal(told().at(-1), ',idle_sleepy'); assert.match(movesNote(), /\[ball\]/, 'the plain one again');
 });

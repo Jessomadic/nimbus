@@ -14,6 +14,8 @@ export const VOICE_DEFAULTS = {
   // Step 45: the program that runs the large model for the word "Lumos", and the model.
   wakePython: '',
   wakeModel: 'voice/wake/lumos.onnx',
+  // Where the screen stands, {latitude, longitude}: the real sky and weather there. null: no sky. It only goes, rounded, to the US National Weather Service.
+  place: null,
 };
 
 // The models a quick order may name, in the order they are offered.
@@ -46,5 +48,9 @@ export function validateVoice(v) {
   // Step 45: wakePython may be empty (then no word check); wakeModel is a relative file.
   if (v.wakePython !== undefined && typeof v.wakePython !== 'string') throw new Error('voice.wakePython must be a text');
   if (v.wakeModel !== undefined) relFile(v.wakeModel, 'wakeModel');
+  if (v.place !== undefined && v.place !== null) {
+    const {latitude, longitude} = typeof v.place === 'object' ? v.place : {};
+    if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180) throw new Error('voice.place must be null or have a latitude and a longitude');
+  }
   return v;
 }

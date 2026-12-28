@@ -50,9 +50,9 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
         if (card.state === 'none') return 'No memory card';
         if (card.state === 'unreadable') return 'The memory card cannot be read. Format it as FAT32 on the PC.';
         const n = card.moves || 0;
-        const pending = (moves || []).length - n; // only when the answer has more names
+        const pending = (moves || []).length - (card.files ?? n); // only when the answer has more names
         let text = 'Memory card: ' + n + (n === 1 ? ' animation' : ' animations');
-        if (pending > 0) text += ', ' + pending + ' still to load';
+        if (pending > 0) text += ', ' + pending + (pending === 1 ? ' file' : ' files') + ' still to load';
         text += ', ' + sizeText(card.free) + ' of ' + sizeText(card.total) + ' free';
         if (card.state === 'full') text += '. It is full.';
         return text;

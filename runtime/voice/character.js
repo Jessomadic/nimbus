@@ -16,7 +16,7 @@ const UNKIND = /\b(stupid|idiot|dumb|useless|shut up|hate you|you('re| are) (ann
 const KIND = /\b(thanks|thank you|good (job|boy|robot|lumos|work)|well done|nice (job|work|one)|great (job|work)|love (you|it|that)|you('re| are) (so )?(great|awesome|cute|funny|sweet|amazing|the best|right)|awesome|perfect|amazing|brilliant)\b/i;
 
 // The words a movement can have in "alone": in which of these moments he may do it by himself.
-export const MOMENTS = ['any', 'bored', 'cheerful', 'thoughtful', 'morning', 'day', 'evening', 'spring', 'summer', 'autumn', 'winter', 'snow', 'rain'];
+export const MOMENTS = ['any', 'bored', 'cheerful', 'thoughtful', 'morning', 'day', 'evening', 'spring', 'summer', 'autumn', 'winter', 'snow', 'rain', 'storm', 'fog', 'cloudy', 'sunny'];
 
 export function createCharacter({file = null, now = () => Date.now(), random = Math.random, weather = () => null} = {}) {
   // cheer: -1 to 1 at the time at; talked: the last time somebody spoke with him; next: when he may do something by himself.
@@ -64,7 +64,11 @@ export function createCharacter({file = null, now = () => Date.now(), random = M
     'a little bored': 'you are glad that somebody talks to you', quiet: 'you are friendly and calm', 'content and curious': 'you are your normal self',
   };
 
+  // How he waits on the screen in this mood: the movement that repeats.
+  const WAITS = {sleepy: 'idle_sleepy', thoughtful: 'idle_thoughtful', 'in high spirits': 'idle_cheerful', 'a little bored': 'idle_bored', quiet: 'idle_quiet'};
+
   return {
+    waits: () => WAITS[word()] || 'idle',
     // Somebody spoke with him: the text is only looked at, never kept.
     heard(text) {
       s.talked = now();

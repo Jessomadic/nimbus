@@ -8,6 +8,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {MOMENTS} from './character.js';
+import {partsOf} from './sky.js';
 
 export const NAME = /^[a-z0-9_]{1,19}$/;
 
@@ -102,7 +103,7 @@ export function createMoves({dir}) {
         if (!usable(st)) continue;
         const r = await load(file, st);
         if (!r) continue;
-        out.push({name, file, size: r.size, sha256: r.sha256, when: whenOf(data, name), alone: aloneOf(data, name)});
+        out.push({name, file, size: r.size, sha256: r.sha256, ...partsOf(name), when: whenOf(data, partsOf(name).base), alone: aloneOf(data, partsOf(name).base)});
       }
       return out;
     } catch { return []; }
