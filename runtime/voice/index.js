@@ -74,14 +74,18 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       for (const r of done) { character.worked(r.status === 'done'); workSince = Math.max(workSince, Number(r.ended_at) || 0); }
     } catch { /* without the runs only his own things count */ }
     const awake = [...sessions].filter(e => !e.closed && e.session);
+    for (const e of awake) if (e.session.state() !== 'idle') e.shown = Date.now();
     if (!awake.length || awake.some(e => e.session.state() !== 'idle')) return; // never while somebody speaks with him
     const free = awake.filter(e => getScreens().get(e.conn.screen.id)?.settings?.alone !== false);
     if (!free.length) return;
-    const name = character.alone([...ALONE, ...bases().filter(m => m.alone.length && free.some(e => canShow(e, m.name)))]);
+    // Like the screen itself (lumos_view.cc): so many minutes after the last word or movement he falls asleep.
+    const sleeps = e => Math.min(Date.now() - e.shown, character.quiet?.() ?? 0) >= Math.max(1, getScreens().get(e.conn.screen.id)?.settings?.dimMinutes ?? 5) * 60000;
+    const all = [...ALONE, ...bases().filter(m => m.alone.length && free.some(e => canShow(e, m.name)))], name = character.alone(all, {asleep: free.every(sleeps)});
     if (!name) return;
     for (const e of free) {
       if (!ALONE.some(a => a.name === name) && !canShow(e, name)) continue;
-      try { e.conn.send?.({type: 'llm', emotion: name}); } catch { /* the connection is gone */ }
+      e.shown = Date.now(); // a movement wakes him, also on the screen
+      try { if (!(all.find(m => m.name === name)?.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); } catch { /* the connection is gone */ }
     }
   };
 
@@ -97,7 +101,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // The movements themselves: the files of all scenes of one count as one.
   function bases() {
     const out = new Map();
-    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? []}); }
+    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? [], aloud: m.aloud === true}); }
     return [...out.values()];
   }
 
@@ -253,7 +257,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // One connection: the codec is made while the screen may already send; the sound
   // that arrives before is kept. After close both are freed.
   function connect(conn) {
-    const entry = {conn, session: null, closed: false, decoder: null, encoder: null, card: null};
+    const entry = {conn, session: null, closed: false, decoder: null, encoder: null, card: null, shown: Date.now()};
     sessions.add(entry);
     sendSettings(conn); // step 18b: once at the beginning of every connection
     tell();

@@ -81,3 +81,8 @@ test('never at night, never right after a conversation, never right after the st
 test('every moment he can be in has a word that descriptions may use', () => {
   for (let m = 0; m < 12; m++) for (let h = 0; h < 24; h++) for (const x of make(at(h, 0, m)).c.moments()) assert.ok(MOMENTS.includes(x), x);
 });
+
+test('what wakes him up only comes while he sleeps', () => {
+  const list = [{name: 'alarm', alone: ['asleep']}], a = make(at(12), {random: Math.random}); assert.deepEqual(day(a.c, a.go, 5, list), []);
+  const b = make(at(12), {random: Math.random}); let n = 0; for (let i = 0; i < 300; i++) { b.go(MIN); if (b.c.alone(list, {asleep: true}) === 'alarm') n++; } assert.ok(n >= 4, String(n)); assert.equal(b.c.quiet(), 300 * MIN);
+});

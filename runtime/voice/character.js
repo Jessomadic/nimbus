@@ -16,7 +16,7 @@ const UNKIND = /\b(stupid|idiot|dumb|useless|shut up|hate you|you('re| are) (ann
 const KIND = /\b(thanks|thank you|good (job|boy|robot|lumos|work)|well done|nice (job|work|one)|great (job|work)|love (you|it|that)|you('re| are) (so )?(great|awesome|cute|funny|sweet|amazing|the best|right)|awesome|perfect|amazing|brilliant)\b/i;
 
 // The words a movement can have in "alone": in which of these moments he may do it by himself.
-export const MOMENTS = ['any', 'bored', 'cheerful', 'thoughtful', 'morning', 'day', 'evening', 'spring', 'summer', 'autumn', 'winter', 'snow', 'rain', 'storm', 'fog', 'cloudy', 'sunny'];
+export const MOMENTS = ['any', 'bored', 'cheerful', 'thoughtful', 'morning', 'day', 'evening', 'spring', 'summer', 'autumn', 'winter', 'snow', 'rain', 'storm', 'fog', 'cloudy', 'sunny', 'asleep'];
 
 export function createCharacter({file = null, now = () => Date.now(), random = Math.random, weather = () => null} = {}) {
   // cheer: -1 to 1 at the time at; talked: the last time somebody spoke with him; next: when he may do something by himself.
@@ -88,14 +88,16 @@ export function createCharacter({file = null, now = () => Date.now(), random = M
     mood: () => ({word: word(), cheer: +cheer().toFixed(2), energy: +energy().toFixed(2), bored: +bored().toFixed(2)}),
     // For the instructions of the models that speak through the screen.
     note: owner => ' ' + CHARACTER.replaceAll('OWNER', owner || 'the owner') + ` Right now you are ${word()}: ${HOW[word()]}.`,
+    quiet: () => now() - s.talked, // milliseconds since somebody spoke with him
     // What he does by himself now, or null. moves: [{name, alone: [moments]}] that the screen can show.
     // Between 8 in the morning and half past 10 in the evening, not within five minutes after a conversation, and then 15 to 40 minutes nothing.
-    alone(moves) {
+    // asleep: the screen has fallen asleep, for what wakes him up.
+    alone(moves, {asleep = false} = {}) {
       const {hour: h} = clock(), t = now();
       if (h < 8 || h >= 22.5 || t - s.talked < 5 * MIN) return null;
       if (!s.next) { s.next = t + (3 + random() * 12) * MIN; return null; } // not right after a start
       if (t < s.next) return null;
-      const here = moments();
+      const here = moments(); if (asleep) here.add('asleep');
       const fits = moves.map(m => ({name: m.name, points: (m.alone || []).filter(a => here.has(a)).length * (s.last.includes(m.name) ? 0.15 : 1)})).filter(m => m.points > 0);
       s.next = t + (15 + random() * 25) * MIN;
       if (!fits.length) return null;

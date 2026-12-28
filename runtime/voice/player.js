@@ -247,7 +247,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
         }
       }
       if (ended) return;
-      if (!started) { finishEnd('silent'); return; } // nothing could be spoken
+      if (!started && !fx) { finishEnd('silent'); return; } // nothing could be spoken; the sound of a movement alone is played
       while (fx && !ended) { // the sound of the movement is longer than what he said
         const due = heardAt - (ahead - 1) * PACKET_MS; if (due > now()) { await sleepUntil(due); if (ended) return; }
         sendPacket({chunk: new Int16Array(PACKET_SAMPLES)});

@@ -552,8 +552,21 @@ export function createSession({connection, hear, speak, answer, codec,
     setState('idle');
   });
 
+  // A movement with its sound, without anybody asking (the alarm clock may ring by itself, the owner 2026-12-28). Like an answer
+  // without a word: whoever calls him meanwhile interrupts it, and afterwards he rests and does not listen. False: not now, or without a sound.
+  function ring(word) {
+    if (stopped || state !== 'idle' || player || notice) return false;
+    let samples = null; try { samples = soundOf(word); } catch { /* without a sound */ }
+    if (!samples?.length) return false;
+    const mine = turn, p = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    player = p; moodWord = word; p.effect(samples); p.finish(); // the first packet makes him talk, and showMood begins both together
+    p.done.then(() => { if (player === p) player = null; if (mine === turn && !stopped) setState('idle'); });
+    return true;
+  }
+
   return {
     state: () => state,
+    ring,
     // Step 18c: stop() is final. After it the state stays idle, nothing is sent
     // and no timer is set, whatever the connection still sends.
     stop() {

@@ -667,3 +667,13 @@ test('the sky: the screen hears of the scene and how he waits, and only what is 
   scene = 'td'; await s.until(() => told().length === 3, 'a thunderstorm'); assert.equal(movesNote(), '', 'no ball in a thunderstorm');
   scene = null; await s.until(() => told().length === 4, 'no sky'); assert.equal(told().at(-1), ',idle_sleepy'); assert.match(movesNote(), /\[ball\]/, 'the plain one again');
 });
+
+test('the alarm clock comes only when the screen has really fallen asleep, and only it may be heard', async t => {
+  let quiet = 0; const told = [], character = {note: () => '', word: () => 'quiet', waits: () => 'idle', heard() {}, worked() {}, quiet: () => quiet, alone: (moves, o) => { told.push([o.asleep, moves.find(m => m.name === 'alarm')?.aloud, moves.find(m => m.name === 'ball')?.aloud]); return null; }};
+  const x = await make({movesMs: 100, lifeMs: 100, character}); t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  putMoves(x.dir, {alarm: 1, ball: 2}, {alarm: {when: 'time to get up', alone: ['asleep'], aloud: true}, ball: {when: 'a game', alone: ['bored'], aloud: 'yes'}});
+  const s = await enter(x); s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7e9, moves: ['alarm', 'ball']}}));
+  await s.until(() => told.some(o => o[1] === true), 'the clock is offered'); assert.ok(told.every(o => o[0] === false), 'he is awake'); assert.ok(told.every(o => o[2] !== true), 'only a real true counts');
+  const real = Date.now; t.after(() => { Date.now = real; }); quiet = 6 * 60000; await wait(250); assert.ok(told.every(o => o[0] === false), 'the last movement was just now'); Date.now = () => real() + 6 * 60000;
+  await s.until(() => told.at(-1)[0] === true, 'asleep after his five minutes');
+});

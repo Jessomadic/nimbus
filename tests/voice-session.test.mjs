@@ -896,3 +896,13 @@ test('a movement with a sound of its own: at the beginning both at once, later t
   late.msg(wake); await late.say(); for (let i = 0; i < 100 && !emos(late).includes('talking'); i += 1) await late.c.go(20);
   give(); const now = emos(late).includes('hiccup'); await late.c.go(600); assert.equal(now, false, 'not before its sound'); assert.ok(emos(late).includes('hiccup'), 'with its sound'); late.s.stop();
 });
+
+test('he rings by himself: the sound and the movement together, then he rests and does not listen; who calls him interrupts it', async () => {
+  const fx = new Int16Array(24000 * 2).fill(700), x = setup({texts: ["Lumos, what's the weather?"], soundOf: w => w === 'alarm' ? fx : null, settings: {followUp: true}});
+  assert.equal(x.s.ring('ball'), false, 'nothing to hear'); assert.equal(x.sent.length, 0);
+  assert.equal(x.s.ring('alarm'), true); assert.equal(x.s.ring('alarm'), false, 'not twice at once'); await x.c.go(500);
+  assert.deepEqual(x.sent.map(m => m.type + ':' + (m.state ?? m.emotion)), ['llm:talking', 'llm:alarm', 'tts:start']); assert.equal(x.spoken.length, 0, 'no word');
+  await x.c.go(3000); assert.deepEqual(x.states(), ['talking', 'alarm', 'idle'], 'no listening after it, although followUp is on'); assert.equal(x.sent.filter(m => m.state === 'stop').length, 1); assert.equal(x.s.state(), 'idle');
+  assert.equal(x.s.ring('alarm'), true); await x.c.go(300); x.msg(wake); assert.equal(x.s.state(), 'listening'); await x.say(); await x.c.go(3000); assert.ok(x.asked.length === 1, 'the question is asked as always');
+  assert.equal(x.s.ring('alarm'), false, 'never while he listens or talks'); x.s.stop(); assert.equal(x.s.ring('alarm'), false);
+});
