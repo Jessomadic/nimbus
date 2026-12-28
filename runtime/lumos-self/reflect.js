@@ -20,27 +20,32 @@ const low = s => String(s).toLowerCase(), numbers = s => low(s).match(/\d+(?:[.:
 const BEGINS = new Set(('about after again all almost alone already also although always and another any are around as at away back because been before being best better between both but by can could did does doing during each earlier early either else enough even ever every everything '
   + 'first for from good had half has have having he her here his how however if in inside instead is it its just last late later least less let like little long look looking lots many maybe me meanwhile more morning most much my myself never new next nice no nobody none not nothing now of off often old on once one only or other our out outside over own '
   + 'part people perhaps play playing quite rather really right same seeing she should since so some somebody someone something sometimes somewhere soon still such than that the their them then there these they thing things this those though three through time to today together tomorrow tonight too two under until up us very waiting was watching we well were what whatever when whenever where which while who why will with without working would yes yesterday yet you your').split(' '));
+// Counts written as words are numbers too: "four times" needs a 4 in what happened.
+const COUNT = {two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12'}, UNIT = '(?:times?|hours?|minutes?|days?|weeks?|people|persons?|friends?|visitors?|tasks?|messages?|hellos?|snowflakes?)';
+const counted = s => [...low(s).matchAll(new RegExp(`\\b(${Object.keys(COUNT).join('|')}) (?:\\w+ )?${UNIT}\\b`, 'g'))].map(m => COUNT[m[1]]);
 const begins = (s, at) => at === 0 || /[.!?:;"(\n]\s*$/.test(s.slice(0, at));
-const names = text => { const s = String(text).trim(); return [...s.matchAll(/\b[A-Z][a-z]{2,}\b/g)].filter(m => !(begins(s, m.index) && (BEGINS.has(m[0].toLowerCase()) || /(ing|ly|ed)$/.test(m[0])))).map(m => m[0]); };
+const names = text => { const s = String(text).trim(); return [...s.matchAll(/\b[A-Z][a-z]{2,}\b/g)].filter(m => !(begins(s, m.index) && (BEGINS.has(m[0].toLowerCase()) || COUNT[m[0].toLowerCase()] || /(ing|ly|ed)$/.test(m[0])))).map(m => m[0]); };
 const BODY = /\bI (walked|went (out|outside|for a)|ate|drank|cooked|tasted|smelled|drove|flew to|swam|hugged|visited|met (?!you))\b/i;
 const HOLLOW = /\b(hum of|glow of the|symphony|tapestry|dance of|whisper(s|ed)? of|echoes? of|in the quiet of|digital (heart|soul)|circuits? (sing|hum|tingle))\b/i;
 const MONEY = /\b(buy|order|purchase|pay for|subscribe|password|admin rights|permission to)\b/i;
 
 // What is wrong with a sentence, or null. facts: the whole list, on: the numbers it names.
-export function wrong({text, on, facts, owner = 'Jesse', extra = ''}) {
+export function wrong({text, on, facts, owner = 'Jesse', extra = '', known = ''}) {
   if (typeof text !== 'string' || text.trim().length < 12) return 'empty'; if (text.length > MAX.text) return 'too long';
   if (!Array.isArray(on) || !on.length) return 'names nothing it is based on'; if (on.some(n => !Number.isInteger(n) || n < 1 || n > facts.length)) return 'names a number that does not exist';
   const basis = low(on.map(n => `${facts[n - 1].when || ''} ${facts[n - 1].text}`).join(' ') + ' ' + extra), all = low(facts.map(f => `${f.when || ''} ${f.text}`).join(' '));
   for (const n of numbers(text)) if (!numbers(basis).includes(n)) return `the number ${n} is not in what it names`;
-  for (const n of names(text)) if (!['Lumos', 'Nimbus', owner].includes(n) && !all.includes(low(n)) && !basis.includes(low(n))) return `${n} is not in what happened`;
+  for (const n of counted(text)) if (!numbers(basis).includes(n) && !low(basis).includes(Object.keys(COUNT).find(k => COUNT[k] === n))) return `the count ${n} is not in what it names`;
+  for (const n of names(text)) if (!['Lumos', 'Nimbus', owner].includes(n) && !all.includes(low(n)) && !basis.includes(low(n)) && !low(known).includes(low(n))) return `${n} is not in what happened`;
   if (BODY.test(text)) return 'he can not have done that'; if (HOLLOW.test(text)) return 'an empty phrase';
   return null;
 }
-export function sift(draft, facts, {owner, wishes = []} = {}) {
+// known: his own earlier diary and wishes; a name he knows from there is not invented.
+export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
   const good = {entries: [], wishes: []}, dropped = [];
-  for (const e of (Array.isArray(draft?.entries) ? draft.entries : []).slice(0, MAX.entries)) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner}); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
+  for (const e of (Array.isArray(draft?.entries) ? draft.entries : []).slice(0, MAX.entries)) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner, known}); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
   for (const w of (Array.isArray(draft?.wishes) ? draft.wishes : []).slice(0, MAX.wishes)) {
-    const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id); let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`});
+    const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id); let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`, known});
     if (!why && (typeof w.title !== 'string' || w.title.trim().length < 6)) why = 'has no title'; if (!why && MONEY.test(w.title) && w.change === 'new') why = 'he can only propose that to the owner, not do it';
     if (why) dropped.push({text: `wish: ${String(w?.title ?? '').slice(0, 120)}`, why}); else good.wishes.push({title: w.title.trim(), why: w.why.trim(), based_on: [...new Set(w.based_on)], change: w.change, ...(old ? {id: old.id} : {})});
   }
@@ -52,11 +57,11 @@ const parse = text => { const t = String(text ?? ''), a = t.indexOf('{'), b = t.
 export function createReflection({store, think, guide = null, owner = 'Jesse', now = () => Date.now(), id = () => crypto.randomUUID(), log = null}) {
   return async function reflect({facts, reason, feels = '', signal = null}) {
     if (!facts?.length) return {state: 'nothing', entries: [], wishes: []};
-    const session = id(), wishes = store.wishes({source: 'own'}).slice(0, 8), before = store.diary({limit: 5}).reverse(); store.begin(session, reason); const dropped = [];
+    const session = id(), wishes = store.wishes({source: 'own'}).slice(0, 8), before = store.diary({limit: 5}).reverse(), known = [...before.map(e => e.text), ...wishes.map(w => `${w.title} ${w.why}`)].join(' '); store.begin(session, reason); const dropped = [];
     try {
       const own = wishes.length ? wishes.map(w => `#${w.id} (${Math.round(w.strength * 100)} percent) ${w.title}: ${w.why}`).join('\n') : 'none yet';
       const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts)}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR LAST DIARY ENTRIES (do not repeat them):\n${before.map(e => '- ' + e.text).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write up to ${MAX.entries} entries and up to ${MAX.wishes} wishes: "new" for a new one, or "stronger", "weaker", "let_go" with the "id" of an old one. No wish is fine too. Answer only with JSON in exactly this form:\n${FORM}`}];
-      let draft = sift(parse(await think(base, SCHEMA, signal)), facts, {owner, wishes}); dropped.push(...draft.dropped); let advice = null;
+      let draft = sift(parse(await think(base, SCHEMA, signal)), facts, {owner, wishes, known}); dropped.push(...draft.dropped); let advice = null;
       if (guide && (draft.entries.length || draft.wishes.length)) {
         const used = [...new Set([...draft.entries, ...draft.wishes].flatMap(x => x.based_on))].sort((a, b) => a - b);
         try {
@@ -65,7 +70,7 @@ export function createReflection({store, think, guide = null, owner = 'Jesse', n
         } catch (e) { if (signal?.aborted) throw e; advice = null; log?.(e.message); } // nobody there to ask: he decides alone
       }
       if (advice?.questions.length || advice?.thin.length || draft.dropped.length) {
-        const again = sift(parse(await think([...base, {role: 'assistant', content: JSON.stringify({entries: draft.entries, wishes: draft.wishes})}, {role: 'user', content: `${advice ? `A friend has read it and asks: ${advice.questions.join(' ') || '-'}\nHe finds these words empty or not covered: ${advice.thin.join(' | ') || '-'}\nHe likes: ${advice.good.join(' | ') || '-'}\n\n` : ''}${draft.dropped.length ? `These were thrown out because they are not true or not based on anything: ${draft.dropped.map(d => `"${d.text}" (${d.why})`).join('; ')}\n\n` : ''}Think once more, honestly. You need not follow your friend; it is your life. Write the final version, complete, in the same JSON form.`}], SCHEMA, signal)), facts, {owner, wishes});
+        const again = sift(parse(await think([...base, {role: 'assistant', content: JSON.stringify({entries: draft.entries, wishes: draft.wishes})}, {role: 'user', content: `${advice ? `A friend has read it and asks: ${advice.questions.join(' ') || '-'}\nHe finds these words empty or not covered: ${advice.thin.join(' | ') || '-'}\nHe likes: ${advice.good.join(' | ') || '-'}\n\n` : ''}${draft.dropped.length ? `These were thrown out because they are not true or not based on anything: ${draft.dropped.map(d => `"${d.text}" (${d.why})`).join('; ')}\n\n` : ''}Think once more, honestly. You need not follow your friend; it is your life. Write the final version, complete, in the same JSON form.`}], SCHEMA, signal)), facts, {owner, wishes, known});
         dropped.push(...again.dropped); if (again.entries.length || again.wishes.length) draft = again;
       }
       signal?.throwIfAborted(); const key = n => facts[n - 1].key ?? facts[n - 1].text.slice(0, 120), out = {entries: [], wishes: []};

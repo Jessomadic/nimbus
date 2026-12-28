@@ -1058,6 +1058,7 @@ lumosSchedules.start();
 // Lumos's own life: he thinks when he is alone, on the local models; a cloud model reads it like a friend (runtime/lumos-self).
 const life=createLife({db,dataDir:DATA_DIR,getConfig:config,owner:config().lumos?.ownerName||'Jesse',botId:config().lumos?.botId??45,life:()=>voice.life(),chat:nodeChat,usage:getPlanUsage,
   friend:async(messages,signal,tools)=>(await codexTurn({model:resolveCloudModel('sol',await cloudStatus(),config()),effort:'low',instructions:'Answer only with the JSON that is asked for. Never call a tool.',messages,tools,callTool:async()=>({}),cwd:voiceQuickDir,signal,allowPaid:false})).text});
+voice.onStop(()=>life.stop());
 route('GET','/api/lumos/life',(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,life.status());});
 route('POST','/api/lumos/life',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);if(typeof b.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});json(res,200,{enabled:life.set(b.enabled)});});
 route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
@@ -1640,6 +1641,6 @@ server.listen(PORT, HOST, () => {
 });
 
 let closing=false;
-async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();life.stop();await voice.stop().catch(()=>{});await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
+async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await voice.stop().catch(()=>{});await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
 process.on('SIGTERM',()=>shutdown());
 process.on('SIGINT',()=>shutdown());

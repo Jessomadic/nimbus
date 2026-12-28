@@ -50,6 +50,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
 
   // His character: once a minute he learns what has become of the work of Nimbus, and perhaps he does something
   // small by himself. Two movements of the built-in memory belong to it too.
+  const endings = [];
   const ALONE = [{name: 'happy', alone: ['cheerful'], drives: {pride: 0.25}}, {name: 'hello', alone: ['any'], drives: {company: 0.3}}];
   let lifeTimer = null;
   let workSince = 0; // seconds; work that ended after this is new
@@ -389,6 +390,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       }
     },
     async stop() {
+      for (const fn of endings) { try { fn(); } catch { /* the voice ends all the same */ } }
       for (const e of [...sessions]) { try { e.session?.stop(); } catch { /* the session is gone */ } }
       sessions.clear();
       if (movesTimer) { clearInterval(movesTimer); movesTimer = null; } // step 53
@@ -450,6 +452,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       if (existed) closeConnections(id); // also when it is just being answered
       return existed;
     },
+    onStop(fn) { endings.push(fn); }, // what has to end together with the voice
     // His inner state for runtime/lumos-self: what drives him, what he did by himself and why, how long nobody has spoken with him.
     life: () => ({level: character.drives?.() ?? {}, acts: character.acts?.() ?? [], quiet: [...sessions].some(e => !e.closed && e.session && e.session.state() !== 'idle') ? 0 : character.quiet?.() ?? 0, sky: scene, feels: character.word()}),
     // True when somebody still waits for this task; false when nothing runs.
