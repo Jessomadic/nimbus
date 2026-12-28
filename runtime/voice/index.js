@@ -450,6 +450,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       if (existed) closeConnections(id); // also when it is just being answered
       return existed;
     },
+    // His inner state for runtime/lumos-self: what drives him, what he did by himself and why, how long nobody has spoken with him.
+    life: () => ({level: character.drives?.() ?? {}, acts: character.acts?.() ?? [], quiet: [...sessions].some(e => !e.closed && e.session && e.session.state() !== 'idle') ? 0 : character.quiet?.() ?? 0, sky: scene, feels: character.word()}),
     // True when somebody still waits for this task; false when nothing runs.
     voiceReply(x) { return answers.voiceReply(x); },
     // Events of Nimbus that concern a spoken answer. Never throws.

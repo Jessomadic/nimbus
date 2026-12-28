@@ -112,7 +112,7 @@ export function createCharacter({file = null, now = () => Date.now(), weather = 
       save(); return want?.name ?? null;
     },
     awakeFor: minutes => drives.awakeFor(minutes), // so long he stays awake now when nobody talks to him
-    drives: () => drives.level(),
+    drives: () => { live(); return drives.level(); },
     acts: () => drives.acts().map(a => ({...a, why: whyOf(a)})), // what he did by himself, and why
     blocked: by => { drives.blocked(by); save(); }, moved: by => { drives.moved(by); save(); },
   };
