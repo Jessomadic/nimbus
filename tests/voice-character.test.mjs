@@ -8,7 +8,7 @@ import {createCharacter, MOMENTS} from '../runtime/voice/character.js';
 
 const MIN = 60e3, HOUR = 60 * MIN;
 const at = (h, m = 0, month = 11) => new Date(2026, month, 28, h, m).getTime();
-const make = (start = at(12), more = {}) => { let t = start; const c = createCharacter({now: () => t, random: () => 0.5, ...more}); return {c, go: ms => { t += ms; }, to: v => { t = v; }}; };
+const make = (start = at(12), more = {}) => { let t = start; const c = createCharacter({now: () => t, ...more}); return {c, go: ms => { t += ms; }, to: v => { t = v; }}; };
 
 test('a normal day, a kind word, an unkind one, and time heals', () => {
   const {c, go} = make();
@@ -53,7 +53,7 @@ test('the note for the models: character, serious things and the mood; nothing t
 test('only numbers and names of movements are kept, and a broken file does no harm', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'character-')), file = path.join(dir, 'character.json'); t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const a = make(at(12), {file}); a.c.heard('Thank you for the pineapple'); a.c.heard('perfect');
-  const kept = fs.readFileSync(file, 'utf8'); assert.doesNotMatch(kept, /pineapple|perfect|thank/i); assert.deepEqual(Object.keys(JSON.parse(kept)).sort(), ['at', 'cheer', 'last', 'talked']);
+  const kept = fs.readFileSync(file, 'utf8'); assert.doesNotMatch(kept, /pineapple|perfect|thank/i); assert.deepEqual(Object.keys(JSON.parse(kept)).sort(), ['at', 'cheer', 'drives', 'talked']);
   assert.equal(make(at(12, 5), {file}).c.word(), 'in high spirits', 'the mood survives a restart');
   for (const bad of ['', '{', 'null', '[]', '{"cheer":"x","at":9e99,"talked":-4,"last":5}']) { fs.writeFileSync(file, bad); const {c} = make(at(12), {file}); assert.ok(c.word()); assert.equal(typeof c.note('J'), 'string'); }
 });
@@ -61,15 +61,12 @@ test('only numbers and names of movements are kept, and a broken file does no ha
 const moves = [{name: 'ball', alone: ['bored']}, {name: 'firefly', alone: ['evening']}, {name: 'snow', alone: ['snow']}, {name: 'party', alone: []}, {name: 'plain'}];
 const day = (c, go, hours, list = moves) => { const out = []; for (let i = 0; i < hours * 60; i++) { go(MIN); const n = c.alone(list); if (n) out.push([i, n]); } return out; };
 
-test('by himself: a few times an hour at most, what fits the moment, never the ones without a moment', () => {
-  const {c, go} = make(at(12), {random: Math.random});
-  const did = day(c, go, 5);
-  assert.ok(did.length >= 4 && did.length <= 20, did.length + ' in 5 hours');
-  for (let i = 1; i < did.length; i++) assert.ok(did[i][0] - did[i - 1][0] >= 15);
-  assert.deepEqual([...new Set(did.map(d => d[1]))], ['ball'], 'by day only the ball');
-  const e = make(at(18), {random: Math.random}), seen = new Set(day(e.c, e.go, 4.4).map(d => d[1]));
-  assert.ok(seen.has('firefly')); assert.ok(!seen.has('party') && !seen.has('plain') && !seen.has('snow'));
-  const w = make(at(12), {random: Math.random, weather: () => 'snow'}); assert.ok(day(w.c, w.go, 5).some(d => d[1] === 'snow'));
+test('by himself: what he wants and what fits the moment, with a true reason; never the ones without a moment', () => {
+  const {c, go} = make(at(12)), did = day(c, go, 5);
+  assert.ok(did.length >= 2 && did.length <= 20, did.length + ' in 5 hours'); assert.deepEqual([...new Set(did.map(d => d[1]))], ['ball'], 'by day only the ball');
+  assert.equal(c.acts()[0].why, 'you were bored and wanted to play'); assert.match(c.note('Jesse'), /you did "ball" on your screen because you were bored/); go(4 * HOUR); assert.doesNotMatch(c.note('Jesse'), /you did "ball"/, 'long ago');
+  const e = make(at(18)), seen = new Set(day(e.c, e.go, 4.4).map(d => d[1])); assert.ok(seen.has('firefly')); assert.ok(!seen.has('party') && !seen.has('plain') && !seen.has('snow'));
+  const w = make(at(12), {weather: () => 'snow'}); assert.ok(day(w.c, w.go, 5).some(d => d[1] === 'snow'));
 });
 
 test('never at night, never right after a conversation, never right after the start', () => {
@@ -82,7 +79,8 @@ test('every moment he can be in has a word that descriptions may use', () => {
   for (let m = 0; m < 12; m++) for (let h = 0; h < 24; h++) for (const x of make(at(h, 0, m)).c.moments()) assert.ok(MOMENTS.includes(x), x);
 });
 
-test('what wakes him up only comes while he sleeps', () => {
-  const list = [{name: 'alarm', alone: ['asleep']}], a = make(at(12), {random: Math.random}); assert.deepEqual(day(a.c, a.go, 5, list), []);
-  const b = make(at(12), {random: Math.random}); let n = 0; for (let i = 0; i < 300; i++) { b.go(MIN); if (b.c.alone(list, {asleep: true}) === 'alarm') n++; } assert.ok(n >= 4, String(n)); assert.equal(b.c.quiet(), 300 * MIN);
+test('what wakes him up only comes when he oversleeps', () => {
+  const list = [{name: 'alarm', alone: ['asleep']}], a = make(at(12)); assert.deepEqual(day(a.c, a.go, 5, list), [], 'awake');
+  const b = make(at(9)); let n = 0; for (let i = 0; i < 480; i++) { b.go(MIN); if (b.c.alone(list, {asleep: true}) === 'alarm') n++; } assert.equal(n, 1); assert.equal(b.c.quiet(), 480 * MIN);
 });
+test('a limit he runs into annoys him, never the person', () => { const {c} = make(); for (let i = 0; i < 5; i++) c.blocked(); assert.equal(c.word(), 'a little annoyed'); assert.match(c.note('Jesse'), /never the person you talk to/); });

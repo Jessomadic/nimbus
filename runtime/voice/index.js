@@ -50,7 +50,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
 
   // His character: once a minute he learns what has become of the work of Nimbus, and perhaps he does something
   // small by himself. Two movements of the built-in memory belong to it too.
-  const ALONE = [{name: 'happy', alone: ['cheerful']}, {name: 'hello', alone: ['morning']}];
+  const ALONE = [{name: 'happy', alone: ['cheerful'], drives: {pride: 0.25}}, {name: 'hello', alone: ['any'], drives: {company: 0.3}}];
   let lifeTimer = null;
   let workSince = 0; // seconds; work that ended after this is new
   // The sky and how he waits: told to every screen at the beginning of its connection and when it changes.
@@ -79,7 +79,10 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     const free = awake.filter(e => getScreens().get(e.conn.screen.id)?.settings?.alone !== false);
     if (!free.length) return;
     // Like the screen itself (lumos_view.cc): so many minutes after the last word or movement he falls asleep.
-    const sleeps = e => Math.min(Date.now() - e.shown, character.quiet?.() ?? 0) >= Math.max(1, getScreens().get(e.conn.screen.id)?.settings?.dimMinutes ?? 5) * 60000;
+    // The owner's minutes are for when he is tired; wide awake he stays up longer. The screen is told, so both think the same.
+    const minutes = e => { const own = Math.max(1, getScreens().get(e.conn.screen.id)?.settings?.dimMinutes ?? 5), m = character.awakeFor?.(own) ?? own; return Number.isFinite(m) ? Math.min(240, Math.max(1, Math.round(m))) : own; };
+    for (const e of free) { const m = minutes(e); if (Math.abs(m - (e.minutes ?? 0)) >= Math.max(1, (e.minutes ?? 0) * 0.15)) { e.minutes = m; try { e.conn.send?.({type: 'lumos', dim_minutes: m}); } catch { /* the connection is gone */ } } }
+    const sleeps = e => Math.min(Date.now() - e.shown, character.quiet?.() ?? 0) >= (e.minutes ?? minutes(e)) * 60000;
     const all = [...ALONE, ...bases().filter(m => m.alone.length && free.some(e => canShow(e, m.name)))], name = character.alone(all, {asleep: free.every(sleeps)});
     if (!name) return;
     for (const e of free) {
@@ -101,7 +104,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // The movements themselves: the files of all scenes of one count as one.
   function bases() {
     const out = new Map();
-    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? [], aloud: m.aloud === true}); }
+    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? [], aloud: m.aloud === true, ...(m.drives ? {drives: m.drives} : {})}); }
     return [...out.values()];
   }
 
