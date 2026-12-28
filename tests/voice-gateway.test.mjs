@@ -7,6 +7,7 @@ import {createRequire} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import {createGateway, isHome} from '../runtime/voice/gateway.js';
 import {createScreens, createGuard} from '../runtime/voice/screens.js';
+import {createMoves} from '../runtime/voice/moves.js';
 
 const require = createRequire(import.meta.url);
 const WebSocket = require('ws');
@@ -298,4 +299,113 @@ test('the gateway names the address of the report (step 37)', async t => {
   t.after(() => g.stop());
   await ask(g.port(), '/xiaozhi/ota/', {headers: A});
   assert.equal(seen?.address, '127.0.0.1');
+});
+
+// Step 51: the screen loads the movements. Real TLS on this computer.
+const nOs = require('os'), nPath = require('path'), nCrypto = require('crypto');
+const sha = b => nCrypto.createHash('sha256').update(b).digest('hex');
+// A valid movement pack: LUMOS1 head, one picture count, the inner name, and pictures.
+const film = (name, n = 3, seed = 1) => {
+  const pics = Array.from({length: n}, (_, i) => Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(300 + i * 7, seed + i), Buffer.from([0xff, 0xd9])]));
+  const head = Buffer.alloc(48 + n * 16);
+  head.write('LUMOS1', 0, 'latin1');
+  head.writeUInt16LE(466, 8); head.writeUInt16LE(1, 10); head.writeUInt32LE(n, 12);
+  head.write(name, 16, 19, 'latin1'); head.writeUInt16LE(15, 36); head.writeUInt32LE(n, 44);
+  let at = head.length;
+  pics.forEach((p, i) => { head.writeUInt32LE(at, 48 + i * 16); head.writeUInt32LE(p.length, 52 + i * 16); at += p.length; });
+  return Buffer.concat([head, ...pics]);
+};
+const get = (port, where, {headers = {}} = {}) => new Promise((ok, no) => {
+  const r = https.request({host: '127.0.0.1', port, path: where, headers, ca, agent: false}, res => {
+    const parts = [];
+    res.on('data', d => parts.push(d)).on('end', () => ok({status: res.statusCode, body: Buffer.concat(parts), headers: res.headers}));
+  });
+  r.on('error', no);
+  r.end();
+});
+const folder = t => { const d = fs.mkdtempSync(nPath.join(nOs.tmpdir(), 'lumos-gate-moves-')); t.after(() => fs.rmSync(d, {recursive: true, force: true, maxRetries: 5, retryDelay: 100})); return d; };
+const movesDoor = async (t, dir) => {
+  const d = await door(t, {gateway: {moves: createMoves({dir})}});
+  const key = await enter(d);
+  return {...d, h: {headers: {authorization: 'Bearer ' + key}}};
+};
+
+test('the list and the files, only with a key (step 51)', async t => {
+  const dir = folder(t);
+  const wave = film('wave', 400), night = film('good_night', 5, 9);
+  fs.writeFileSync(nPath.join(dir, 'wave.pack'), wave);
+  fs.writeFileSync(nPath.join(dir, 'good_night.pack'), night);
+  fs.writeFileSync(nPath.join(dir, 'moves.json'), '{"wave":"he says hello"}');
+  const x = await movesDoor(t, dir);
+  const l = await get(x.port, '/moves.json', x.h);
+  assert.equal(l.status, 200);
+  assert.deepEqual(JSON.parse(l.body), {moves: [{name: 'good_night', size: night.length, sha256: sha(night)}, {name: 'wave', size: wave.length, sha256: sha(wave)}]}, 'nothing else, above all no path of this PC');
+  const f = await get(x.port, '/moves/wave.pack', x.h);
+  assert.equal(f.status, 200);
+  assert.equal(Number(f.headers['content-length']), wave.length);
+  assert.equal(f.headers['content-type'], 'application/octet-stream');
+  assert.equal(sha(f.body), sha(wave));
+  for (const p of ['/moves.json', '/moves/wave.pack', '/moves/none.pack']) assert.equal((await get(x.port, p)).status, 401, p);
+  for (const p of ['/moves/none.pack', '/moves/Wave.pack', '/moves/..%2fmoves.pack', '/moves/../moves/wave.pack.pack', '/moves/.pack', '/moves/a/wave.pack', '/moves/moves.json', '/moves/']) assert.equal((await get(x.port, p, x.h)).status, 404, p);
+  assert.equal((await ask(x.port, '/moves.json', {method: 'POST', headers: x.h.headers})).status, 404);
+});
+
+test('guessing keys is stopped here too (step 51)', async t => {
+  const dir = folder(t);
+  fs.writeFileSync(nPath.join(dir, 'wave.pack'), film('wave'));
+  const x = await movesDoor(t, dir);
+  for (let i = 0; i < 5; i++) assert.equal((await get(x.port, '/moves.json', {headers: {authorization: 'Bearer ' + 'f'.repeat(64)}})).status, 401);
+  assert.equal((await get(x.port, '/moves.json', x.h)).status, 429);
+});
+
+test('without movements the door is as before (step 51)', async t => {
+  const d = await door(t), key = await enter(d), h = {headers: {authorization: 'Bearer ' + key}};
+  assert.equal((await get(d.port, '/moves.json', h)).status, 404);
+  assert.equal((await get(d.port, '/moves/wave.pack', h)).status, 404);
+  const e = await movesDoor(t, nPath.join(folder(t), 'none'));
+  assert.deepEqual(JSON.parse((await get(e.port, '/moves.json', e.h)).body), {moves: []});
+});
+
+test('at most four movements at a time, and a broken off download frees its place (step 51)', async t => {
+  const dir = folder(t);
+  fs.writeFileSync(nPath.join(dir, 'big.pack'), film('big', 1200));
+  fs.writeFileSync(nPath.join(dir, 'wave.pack'), film('wave', 40));
+  const x = await movesDoor(t, dir);
+  const slow = [];
+  for (let i = 0; i < 6; i++) slow.push(new Promise(ok => {
+    const r = https.request({host: '127.0.0.1', port: x.port, path: '/moves/big.pack', headers: x.h.headers, ca, agent: false}, res => { res.pause(); ok({status: res.statusCode, r}); });
+    r.on('error', () => {});
+    r.end();
+  }));
+  const all = await Promise.all(slow);
+  assert.deepEqual(all.map(a => a.status).sort(), [200, 200, 200, 200, 503, 503]);
+  all.forEach(a => a.r.destroy());
+  let last;
+  for (let i = 0; i < 50; i++) { last = await get(x.port, '/moves/wave.pack', x.h); if (last.status === 200) break; await wait(50); }
+  assert.equal(last.status, 200);
+});
+
+test('the movements have their own counter (step 51)', async t => {
+  const dir = folder(t);
+  fs.writeFileSync(nPath.join(dir, 'big.pack'), film('big', 1200));
+  fs.writeFileSync(nPath.join(dir, 'lumos.pack'), Buffer.alloc(400000)); // big enough that a paused client really holds the place
+  const d = await door(t, {gateway: {moves: createMoves({dir}), files: {program: async () => null, pack: async () => ({file: nPath.join(dir, 'lumos.pack'), size: 400000, sha256: 'x'})}}});
+  const key = await enter(d), h = {headers: {authorization: 'Bearer ' + key}};
+  const held = [];
+  t.after(() => { for (const s of held) s.destroy(); });
+  const pauseGet = (where, headers) => new Promise(ok => {
+    const r = https.request({host: '127.0.0.1', port: d.port, path: where, headers, ca, agent: false}, res => { held.push(res.socket); res.pause(); ok(res.statusCode); });
+    r.on('error', () => {});
+    r.end();
+  });
+  for (let i = 0; i < 4; i++) assert.equal(await pauseGet('/moves/big.pack', h.headers), 200);
+  assert.equal(await pauseGet('/moves/big.pack', h.headers), 503, 'the movements are full');
+  assert.equal(await pauseGet('/lumos.pack', h.headers), 200, 'the pack has its own counter');
+  held.splice(0).forEach(s => s.destroy());
+  let free = false;
+  for (let i = 0; i < 50 && !free; i++) { free = (await get(d.port, '/moves/big.pack', h)).status === 200; if (!free) await wait(50); }
+  assert.ok(free, 'a movement place is free again');
+  for (let i = 0; i < 4; i++) assert.equal(await pauseGet('/lumos.pack', h.headers), 200);
+  assert.equal(await pauseGet('/lumos.pack', h.headers), 503);
+  assert.equal(await pauseGet('/moves/big.pack', h.headers), 200, 'a movement still goes');
 });

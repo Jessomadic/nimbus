@@ -35,14 +35,14 @@ export function isHome(address) {
   return low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
 }
 
-export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, sendMs = 30000} = {}) {
+export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, moves = null, sendMs = 30000} = {}) {
   const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
   const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
   const sockets = new Set();
   const perAddr = new Map(); // address -> open connections (step 37)
   // Step 37: the two kinds of downloads are counted separately, so a stranger
   // holding /lumos.bin cannot keep a screen from its animations.
-  let sendingPack = 0, sendingProgram = 0;
+  let sendingPack = 0, sendingProgram = 0, sendingMoves = 0; // step 51: the movements have their own counter
   let server = null, wss = null, pingTimer = null, stopping = false;
 
   const json = (res, status, value) => {
@@ -134,6 +134,40 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     finally { if (name === 'pack') sendingPack--; else sendingProgram--; }
   }
 
+  // Step 51: GET /moves.json and GET /moves/<name>.pack, both with the key of
+  // a screen like /lumos.pack. The path is taken as it comes: nothing is
+  // decoded, no slash is cut off.
+  async function movesRoute(req, res, raw) {
+    const address = bare(req.socket.remoteAddress);
+    const header = req.headers.authorization || '';
+    const key = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const screen = key ? screens.open(key) : null;
+    if (!screen) {
+      guard.failed(address);
+      return json(res, 401, {error: 'unauthorized'});
+    }
+    guard.passed(address);
+    if (!moves) return json(res, 404, {error: 'not found'});
+    if (raw === '/moves.json') {
+      const list = await moves.list().catch(() => null);
+      if (!list) return json(res, 404, {error: 'not found'});
+      // Only the three fields of step 51, never the path of this PC.
+      return json(res, 200, {moves: list.map(({name, size, sha256}) => ({name, size, sha256}))});
+    }
+    const name = raw.slice('/moves/'.length, -'.pack'.length);
+    const info = await moves.one(name).catch(() => null);
+    if (!info) return json(res, 404, {error: 'not found'});
+    if (sendingMoves >= MAX_FILES) return json(res, 503, {error: 'busy'});
+    sendingMoves++;
+    try {
+      res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': info.size});
+      // Step 26b as for /lumos.pack: a stalled download ends and frees its place.
+      res.setTimeout(sendMs, () => res.destroy());
+      await pipeline(fs.createReadStream(info.file), res);
+    } catch { /* only this connection ends */ }
+    finally { sendingMoves--; }
+  }
+
   function httpHandler(req, res) {
     if (!isHome(bare(req.socket.remoteAddress))) return json(res, 403, {error: 'forbidden'});
     if (!guard.allowed(bare(req.socket.remoteAddress))) return json(res, 429, {error: 'too many attempts'});
@@ -143,6 +177,10 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       // An error of the file route must not end Nimbus either.
       return sendFile(req, res, raw === '/lumos.pack' ? 'pack' : 'program')
         .catch(() => { if (alive(res)) json(res, 500, {error: 'server error'}); });
+    }
+    if (req.method === 'GET' && (raw === '/moves.json' || (raw.startsWith('/moves/') && raw.endsWith('.pack')))) {
+      // An error of the movement route must not end Nimbus either.
+      return movesRoute(req, res, raw).catch(() => { if (alive(res)) json(res, 500, {error: 'server error'}); });
     }
     if ((req.method === 'GET' || req.method === 'POST') && path === '/xiaozhi/ota') {
       // A report that breaks off or any other error of ota must not end Nimbus.

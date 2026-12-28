@@ -1,0 +1,120 @@
+// Lumos Display, step 50: the movements for the memory card, as files. Each
+// movement is <name>.pack in a folder; moves.json in the same folder says when
+// it fits. Everything may be missing, new, broken or half written; list() and
+// one() never reject or throw. files.js (step 33) is the pattern for reading,
+// hashing and remembering.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const NAME = /^[a-z0-9_]{1,19}$/;
+
+const PACK_MIN = 72, PACK_MAX = 512 * 1024 * 1024; // a movement is this long at least, that long at most
+const HEAD = 48; // bytes read to check the magic, the count and the inner name
+const MAX = 200; // at most this many movements in a list
+
+export function createMoves({dir}) {
+  // One entry per file: the size and mtimeMs it was checked with, plus the
+  // promise for its answer. An unchanged file is never read again; a null
+  // answer is not remembered, so a file that changes is looked at anew.
+  const cache = new Map(); // file -> {key, promise}
+
+  const stat = async file => { try { return await fsp.stat(file); } catch { return null; } };
+  const usable = st => st && st.isFile() && st.size >= PACK_MIN && st.size <= PACK_MAX;
+
+  function load(file, st) {
+    const key = st.size + ':' + st.mtimeMs;
+    const hit = cache.get(file);
+    if (hit && hit.key === key) return hit.promise;
+    const entry = {key, promise: null};
+    const promise = Promise.resolve().then(() => read(file, st, path.basename(file, '.pack')))
+      .catch(() => null) // never reject
+      .then(answer => {
+        if (answer === null && cache.get(file) === entry) cache.delete(file);
+        return answer;
+      });
+    entry.promise = promise;
+    cache.set(file, entry);
+    return promise;
+  }
+
+  // {size, sha256} or null. The head must be LUMOS1 + two zero bytes, the u16
+  // at 10 must be 1 (exactly one movement) and the inner name (latin1 from
+  // byte 16 to the first zero byte, at most 20 bytes) must be the file name.
+  // The hash is read as a stream; a file that changes while it is read gives
+  // null and nothing is remembered.
+  async function read(file, st, name) {
+    let fh;
+    try {
+      fh = await fsp.open(file, 'r');
+      const head = Buffer.alloc(HEAD);
+      const {bytesRead} = await fh.read(head, 0, HEAD, 0);
+      if (bytesRead < HEAD) return null;
+      if (head.toString('latin1', 0, 8) !== 'LUMOS1\0\0') return null;
+      if (head.readUInt16LE(10) !== 1) return null;
+      const end = head.indexOf(0, 16);
+      if (head.toString('latin1', 16, end === -1 ? HEAD : end) !== name) return null;
+    } finally { if (fh) await fh.close().catch(() => {}); }
+    const sha256 = await new Promise(ok => {
+      const hash = crypto.createHash('sha256');
+      const s = fs.createReadStream(file);
+      s.on('data', d => hash.update(d));
+      s.on('error', () => ok(null));
+      s.on('end', () => ok(hash.digest('hex')));
+    });
+    if (!sha256) return null;
+    const after = await stat(file); // changed while it was read?
+    if (!after || after.size !== st.size || after.mtimeMs !== st.mtimeMs) return null;
+    return {size: st.size, sha256};
+  }
+
+  // moves.json: the text per name, blanks and line breaks become one blank,
+  // trimmed, cut to 120 characters. Broken, missing or not an object: ''.
+  async function whenText() {
+    try {
+      const data = JSON.parse(await fsp.readFile(path.join(dir, 'moves.json'), 'utf8'));
+      return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+    } catch { return {}; }
+  }
+  const whenOf = (data, name) => {
+    if (!Object.hasOwn(data, name) || typeof data[name] !== 'string') return '';
+    return data[name].replace(/\s+/g, ' ').trim().slice(0, 120);
+  };
+
+  // [{name, file, size, sha256, when}] sorted by name, at most 200 (the first
+  // ones). A missing folder gives [].
+  async function list() {
+    try {
+      let names;
+      try { names = await fsp.readdir(dir); } catch { return []; }
+      const files = names.filter(n => n.endsWith('.pack') && NAME.test(n.slice(0, -5))).sort().slice(0, MAX);
+      const data = await whenText();
+      const out = [];
+      for (const n of files) {
+        const name = n.slice(0, -5), file = path.join(dir, n);
+        const st = await stat(file);
+        if (!usable(st)) continue;
+        const r = await load(file, st);
+        if (!r) continue;
+        out.push({name, file, size: r.size, sha256: r.sha256, when: whenOf(data, name)});
+      }
+      return out;
+    } catch { return []; }
+  }
+
+  // {file, size, sha256} by the same rules, or null. Anything that is not a
+  // text matching NAME gives null at once, without touching the disk.
+  async function one(name) {
+    if (typeof name !== 'string' || !NAME.test(name)) return null;
+    try {
+      const file = path.join(dir, name + '.pack');
+      const st = await stat(file);
+      if (!usable(st)) return null;
+      const r = await load(file, st);
+      return r ? {file, size: r.size, sha256: r.sha256} : null;
+    } catch { return null; }
+  }
+
+  return {list, one};
+}
