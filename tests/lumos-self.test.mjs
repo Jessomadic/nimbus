@@ -21,6 +21,7 @@ test('counts in words are numbers, and what he knows from his own diary is not i
 test('a wish needs a true reason, and money or permissions are nothing he takes himself', () => {
   const s = sift({entries: [], wishes: [W('See the snow with my own eye', 'It snowed and I could only read about it.', [2, 4]), W('Buy a camera', 'Jesse talked about a camera.', [3]), W('Learn to juggle', 'Because.', [])]}, FACTS);
   assert.deepEqual(s.wishes.map(w => w.title), ['See the snow with my own eye']); assert.equal(s.dropped.length, 2); assert.ok(s.dropped.some(d => /propose/.test(d.why))); assert.match(sift({wishes: [W('Fly away', 'I was bored and want it so much.', [1], 'stronger', 77)]}, FACTS).dropped[0].why, /no such wish/);
+  assert.equal(sift({wishes: [W('Finish one small thing', 'I was bored and want to finish something.', [1], 'stronger')]}, FACTS, {wishes: [{id: 5, title: 'Finish one small thing all the way', why: 'x'}]}).wishes[0].id, 5, 'the title is enough');
   for (const bad of [null, {}, {entries: 'x', wishes: 5}, {entries: [null, 7], wishes: [null]}]) assert.ok(sift(bad, FACTS).entries.length === 0);
 });
 test('he thinks, the program throws out the invented, a friend asks, he decides; everything keeps its reason', async () => {

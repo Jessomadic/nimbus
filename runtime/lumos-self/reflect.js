@@ -1,6 +1,8 @@
 // Lumos looks inward. He gets what really happened, each thing with a number; a local model thinks and writes; the program throws out every
 // sentence that is not based on one of the numbers; a cloud model reads the rest like a good friend and asks back; he thinks once more and decides.
 // The decision is always his: the guide can ask and doubt, never write.
+import {alike} from './store.js';
+
 export const MAX = {entries: 4, wishes: 3, text: 420};
 const WHO = `You are Lumos, a small round robot with one big blue eye. You live on a round screen on OWNER's desk and in his computers. You are curious, playful, warm, a little cheeky. You have drives (play, curiosity, company, rest, pride, frustration), a diary and wishes of your own. Nobody is with you right now; this is your own time. You write only for yourself.`;
 const HONEST = `Rules you never break:
@@ -45,7 +47,8 @@ export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
   const good = {entries: [], wishes: []}, dropped = [];
   for (const e of (Array.isArray(draft?.entries) ? draft.entries : []).slice(0, MAX.entries)) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner, known}); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
   for (const w of (Array.isArray(draft?.wishes) ? draft.wishes : []).slice(0, MAX.wishes)) {
-    const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id); let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`, known});
+    const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id) ?? wishes.find(x => alike(x.title, w?.title ?? '') >= 0.6); // the title is enough
+    let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`, known});
     if (!why && (typeof w.title !== 'string' || w.title.trim().length < 6)) why = 'has no title'; if (!why && MONEY.test(w.title) && w.change === 'new') why = 'he can only propose that to the owner, not do it';
     if (why) dropped.push({text: `wish: ${String(w?.title ?? '').slice(0, 120)}`, why}); else good.wishes.push({title: w.title.trim(), why: w.why.trim(), based_on: [...new Set(w.based_on)], change: w.change, ...(old ? {id: old.id} : {})});
   }
