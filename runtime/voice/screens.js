@@ -9,7 +9,7 @@ import {createHash, randomBytes, randomInt, timingSafeEqual} from 'node:crypto';
 const DEVICE_RE = /^[A-Za-z0-9:_-]{5,64}$/;
 const CODE_SECONDS = 600; // a code is valid for ten minutes
 const MAX_WAITING = 5;
-const DEFAULT_SETTINGS = {volume: 70, brightness: 80, dimMinutes: 5, followUp: true};
+const DEFAULT_SETTINGS = {volume: 70, brightness: 80, dimMinutes: 5, followUp: true, alone: true};
 const LIMITS = {volume: [0, 100], brightness: [5, 100], dimMinutes: [1, 240]};
 
 function fail(code, message) {
@@ -31,8 +31,8 @@ function checkSettings(given) {
   if (typeof given !== 'object' || given === null || Array.isArray(given)) throw fail('settings', 'settings must be an object');
   const out = {};
   for (const [key, value] of Object.entries(given)) {
-    if (key === 'followUp') {
-      if (typeof value !== 'boolean') throw fail('followUp', 'followUp must be true or false');
+    if (key === 'followUp' || key === 'alone') { // alone: he may do small things by himself
+      if (typeof value !== 'boolean') throw fail(key, `${key} must be true or false`);
       out[key] = value;
     } else if (key in LIMITS) {
       const [lo, hi] = LIMITS[key];

@@ -50,9 +50,11 @@ test('the list: names, sizes, hashes and when it fits, sorted, no limit', async 
   put('moves.json', JSON.stringify({good_night: '  he says\n good   night ', wave: 5, other: 'x'}));
   const l = await m.list();
   assert.deepEqual(l.map(x => ({...x, file: path.basename(x.file)})), [
-    {name: 'good_night', file: 'good_night.pack', size: night.length, sha256: sha(night), when: 'he says good night'},
-    {name: 'wave', file: 'wave.pack', size: wave.length, sha256: sha(wave), when: ''},
+    {name: 'good_night', file: 'good_night.pack', size: night.length, sha256: sha(night), when: 'he says good night', alone: []},
+    {name: 'wave', file: 'wave.pack', size: wave.length, sha256: sha(wave), when: '', alone: []},
   ]);
+  put('moves.json', JSON.stringify({wave: {when: 'he waves', alone: ['bored', 'never', 5]}, good_night: {alone: 'evening'}}));
+  assert.deepEqual((await m.list()).map(x => [x.when, x.alone]), [['', []], ['he waves', ['bored']]], 'with the moments in which he may do it by himself');
   put('moves.json', JSON.stringify({wave: 'x'.repeat(500)})); // cut to 120
   assert.equal((await m.list())[1].when.length, 120);
   for (const bad of ['{', '[]', 'null', '"x"', '']) { // broken or not an object: no when

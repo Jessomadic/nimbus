@@ -129,6 +129,12 @@ export function quit(text) {
 // one of them in square brackets; the word is never spoken, sent or remembered.
 export const MOODS = ['happy', 'excited', 'proud', 'confused', 'sorry', 'surprised'];
 
+// His character and his mood of the moment (character.js), for the instructions of the models that speak through
+// the screen. setCharacter(owner => text), null: none. iMessage never gets it.
+let characterText = null;
+export function setCharacter(fn) { characterText = typeof fn === 'function' ? fn : null; }
+export function characterNote(owner) { try { return characterText?.(owner) ?? ''; } catch { return ''; } }
+
 // Step 52: the movements on the memory card are such words too. setMoves(known,
 // usable) remembers both until the next call: known are the names of all
 // movements Nimbus has (only /^[a-z0-9_]{1,19}$/ and not in MOODS are kept),

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {MOMENTS} from './character.js';
 
 export const NAME = /^[a-z0-9_]{1,19}$/;
 
@@ -76,9 +77,14 @@ export function createMoves({dir}) {
       return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
     } catch { return {}; }
   }
+  // An entry is the text, or {when, alone}: alone are the moments (character.js)
+  // in which he may do it by himself.
+  const textOf = (data, name) => Object.hasOwn(data, name) ? (typeof data[name] === 'string' ? data[name] : data[name]?.when) : null;
+  const aloneOf = (data, name) => Object.hasOwn(data, name) && Array.isArray(data[name]?.alone) ? data[name].alone.filter(a => MOMENTS.includes(a)) : [];
   const whenOf = (data, name) => {
-    if (!Object.hasOwn(data, name) || typeof data[name] !== 'string') return '';
-    return data[name].replace(/\s+/g, ' ').trim().slice(0, 120);
+    const text = textOf(data, name);
+    if (typeof text !== 'string') return '';
+    return text.replace(/\s+/g, ' ').trim().slice(0, 120);
   };
 
   // [{name, file, size, sha256, when}] sorted by name, as many as there
@@ -96,7 +102,7 @@ export function createMoves({dir}) {
         if (!usable(st)) continue;
         const r = await load(file, st);
         if (!r) continue;
-        out.push({name, file, size: r.size, sha256: r.sha256, when: whenOf(data, name)});
+        out.push({name, file, size: r.size, sha256: r.sha256, when: whenOf(data, name), alone: aloneOf(data, name)});
       }
       return out;
     } catch { return []; }

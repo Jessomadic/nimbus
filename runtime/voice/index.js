@@ -14,7 +14,8 @@ import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
 import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
-import {needsFull, setMoves, MOODS} from './words.js'; // step 53: setMoves and the six feelings
+import {createCharacter} from './character.js'; // his mood, and what he does by himself
+import {needsFull, setMoves, setCharacter, MOODS} from './words.js'; // step 53: setMoves and the six feelings
 
 const ONLY_ANSWERS = 'I can only answer questions by voice right now.';
 const RECENT_MS = 30 * 60 * 1000; // the quick questions and answers are kept half an hour
@@ -26,7 +27,7 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, movesMs = 20000, log = console}) {
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, movesMs = 20000, lifeMs = 60000, character = createCharacter({file: path.join(dataDir, 'voice', 'character.json')}), log = console}) {
   let gateway = null;
   let finder = null;
   let word = null; // step 45: the wake-word check of the large model, when it is set up
@@ -43,6 +44,28 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   let lastSig = null; // names and hashes of that list, or null before the first reading
   let movesTimer = null;
   let scanning = false;
+
+  // His character: once a minute he learns what has become of the work of Nimbus, and perhaps he does something
+  // small by himself. Two movements of the built-in memory belong to it too.
+  const ALONE = [{name: 'happy', alone: ['cheerful']}, {name: 'hello', alone: ['morning']}];
+  let lifeTimer = null;
+  let workSince = 0; // seconds; work that ended after this is new
+  const life = () => {
+    try {
+      const done = db.prepare("SELECT status, ended_at FROM runs WHERE parent_run IS NULL AND ended_at > ? AND status IN ('done', 'error') ORDER BY ended_at LIMIT 50").all(workSince);
+      for (const r of done) { character.worked(r.status === 'done'); workSince = Math.max(workSince, Number(r.ended_at) || 0); }
+    } catch { /* without the runs only his own things count */ }
+    const awake = [...sessions].filter(e => !e.closed && e.session);
+    if (!awake.length || awake.some(e => e.session.state() !== 'idle')) return; // never while somebody speaks with him
+    const free = awake.filter(e => getScreens().get(e.conn.screen.id)?.settings?.alone !== false);
+    if (!free.length) return;
+    const name = character.alone([...ALONE, ...lastList.filter(m => m.alone?.length && free.some(e => e.card?.moves.includes(m.name)))]);
+    if (!name) return;
+    for (const e of free) {
+      if (!ALONE.some(a => a.name === name) && !e.card?.moves.includes(name)) continue;
+      try { e.conn.send?.({type: 'llm', emotion: name}); } catch { /* the connection is gone */ }
+    }
+  };
 
   const getScreens = () => screens || (screens = createScreens({db}));
 
@@ -168,6 +191,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // hand-over of the quick model is refused too: the first words are not said, what
   // was passed on is taken back by answers itself, and the refusal answers.
   const answerFor = (text, opts) => {
+    character.heard(text); // looked at for a kind or unkind word, never kept
     const only = getConfig().voice?.rights === 'answers';
     if (only && needsFull(text)) {
       opts.onText(ONLY_ANSWERS);
@@ -305,6 +329,10 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         scanMoves();
         movesTimer = setInterval(() => scanMoves(), movesMs);
         movesTimer.unref?.();
+        setCharacter(owner => character.note(owner));
+        workSince = Math.floor(Date.now() / 1000);
+        lifeTimer = setInterval(life, lifeMs);
+        lifeTimer.unref?.();
         // Step 45: the large model checks the word "Lumos" when a program and a
         // model are set up. A failure here ends nothing; it stays in lastError.
         try {
@@ -334,6 +362,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       for (const e of [...sessions]) { try { e.session?.stop(); } catch { /* the session is gone */ } }
       sessions.clear();
       if (movesTimer) { clearInterval(movesTimer); movesTimer = null; } // step 53
+      if (lifeTimer) { clearInterval(lifeTimer); lifeTimer = null; setCharacter(null); }
       lastList = []; // step 53: the next start reads the list anew
       lastSig = null;
       const gw = gateway;
@@ -355,6 +384,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         port: gateway ? gateway.port() : null,
         lastError,
         connected: [...sessions].filter(e => !e.closed).map(e => e.conn.screen.id),
+        mood: character.word(), // how he feels right now, one word
         wordCheck: word ? word.ready?.() === true : false, // step 45
         // Step 53: all names of the list, and the card of every open connection
         // that reported one (moves there is the number of names).

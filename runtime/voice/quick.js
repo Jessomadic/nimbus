@@ -2,7 +2,7 @@
 // Step 16b: after each piece the timer starts anew with stallMs; a model that stops
 // in the middle is given up like a failed one (restart, abort, next model).
 // Step 52: the movements on the memory card are words of the answer too.
-import {movesNote} from './words.js';
+import {movesNote, characterNote} from './words.js';
 const TEMPLATE = `You are Lumos, the assistant of OWNER, in the shape of a small friendly robot on the desk. What you write is read aloud. It is NOW.
 Answer in one or two short, natural sentences. No list, no markdown, no emoji, no link. Write numbers and units the way they are spoken.
 You have no tools here except full_lumos. Call full_lumos, without writing anything, when the request needs: current facts (weather, news, prices, scores), OWNER's calendar, messages, files, money, devices or reminders, something from an older conversation, any action, or when you are not sure.
@@ -43,7 +43,7 @@ export function createQuick({order, turns, context, firstMs = 8000, stallMs = 80
       // replace gets a function so a 'when' with $& or $' comes out unchanged.
       const instructions = TEMPLATE.replaceAll('OWNER', ctx.owner).replaceAll('NOW', ctx.now)
         .replace('It is not read aloud. Most answers need none.',
-          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.');
+          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.') + characterNote(ctx.owner);
       const messages = buildMessages(ctx, text);
       const runNext = () => {
         if (done) return;

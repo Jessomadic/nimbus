@@ -69,6 +69,7 @@ const make = async (o = {}) => {
     warm,
     wakeCheck: o.wakeCheck, // step 45: the test may give its own word check
     movesMs: o.movesMs, // step 53: the test may read the list more often
+    lifeMs: o.lifeMs, character: o.character, // his character: the test may give its own
     log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
   });
   await o.before?.(dir, port); // step 17b: the test may take a port before the start
@@ -622,4 +623,28 @@ test('step 53: Lumos is told only what is on the card, and the screen shows it',
   assert.ok(!x.said.join(' ').includes('night]'), 'the word is never spoken');
   s.ws.close();
   await s.until(() => movesNote() === '', 'a gone connection offers nothing');
+});
+
+test('character: the models hear how he is, and by himself he does only what the screen can show', async t => {
+  const did = [], character = {note: o => ` CHARACTER of ${o}.`, word: () => 'content and curious', heard: x => did.push(['heard', x]), worked: g => did.push(['worked', g]),
+    alone: moves => { did.push(['alone', moves.map(m => m.name).join()]); return next; }};
+  let next = null;
+  const x = await make({movesMs: 100, lifeMs: 100, character, texts: ['Lumos, how do you feel?'], turn: () => 'Fine.'});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  putMoves(x.dir, {ball: 1, party: 2, far: 3}, {ball: {when: 'a game', alone: ['bored', 'nonsense']}, party: 'a birthday', far: {when: 'x', alone: ['any']}});
+  const s = await enter(x);
+  s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7e9, moves: ['ball', 'party']}}));
+  await s.until(() => did.some(d => d[0] === 'alone' && d[1] === 'happy,hello,ball'), 'only what is on the card and has a moment is offered');
+  next = 'ball';
+  await s.until(() => s.ws.json.some(m => m.type === 'llm' && m.emotion === 'ball'), 'the ball on the screen');
+  next = null;
+  assert.equal(x.v.status().mood, 'content and curious');
+  await speakTo(s.ws);
+  await s.until(() => x.asked.length > 0, 'the question');
+  assert.match(x.asked[0][1].instructions, / CHARACTER of /);
+  assert.ok(did.some(d => d[0] === 'heard' && /how do you feel/i.test(d[1])));
+  const id = x.v.status().connected[0];
+  x.v.updateScreen(id, {settings: {alone: false}});
+  await wait(150); did.length = 0; await wait(350);
+  assert.ok(!did.some(d => d[0] === 'alone'), 'switched off');
 });

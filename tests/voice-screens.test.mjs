@@ -27,7 +27,7 @@ test('a new screen waits, the owner confirms, then it is known with a fresh key'
   assert.deepEqual(s.list(), []);
   const screen = s.approve(w.code, '  Desk  ');
   assert.equal(screen.name, 'Desk');
-  assert.deepEqual(screen.settings, {volume: 70, brightness: 80, dimMinutes: 5, followUp: true});
+  assert.deepEqual(screen.settings, {volume: 70, brightness: 80, dimMinutes: 5, followUp: true, alone: true});
   assert.deepEqual(s.waiting(), []);
   assert.throws(() => s.approve(w.code), e => e.code === 'unknown_code');
   const k1 = s.contact({...A, firmware: '1.0'});
@@ -103,10 +103,10 @@ test('settings and removal', () => {
   const id = s.approve(s.contact(A).code).id;
   assert.equal(s.get(id).name, 'Lumos', 'without a name the screen is called Lumos');
   assert.equal(s.update(id, {settings: {brightness: 20, followUp: false}}).settings.brightness, 20);
-  assert.deepEqual(s.get(id).settings, {volume: 70, brightness: 20, dimMinutes: 5, followUp: false});
+  assert.deepEqual(s.get(id).settings, {volume: 70, brightness: 20, dimMinutes: 5, followUp: false, alone: true});
   assert.equal(s.update(id, {name: 'Bed'}).settings.brightness, 20, 'what is not given stays');
   for (const [bad, why] of [[{volume: 101}, /volume/], [{volume: 5.5}, /volume/], [{brightness: 4}, /brightness/],
-    [{dimMinutes: 0}, /dimMinutes/], [{followUp: 1}, /followUp/], [{color: 1}, /color/]]) {
+    [{dimMinutes: 0}, /dimMinutes/], [{followUp: 1}, /followUp/], [{alone: 'yes'}, /alone/], [{color: 1}, /color/]]) {
     assert.throws(() => s.update(id, {name: 'X', settings: bad}), why);
   }
   assert.throws(() => s.update(id, {name: ' '}), /name/);

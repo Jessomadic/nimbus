@@ -59,7 +59,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
       };
       for (const sc of s.screens || []) {
         const id = esc(sc.id), st = sc.settings || {};
-        const seen = (s.connected || []).includes(sc.id) ? 'Connected'
+        const seen = (s.connected || []).includes(sc.id) ? 'Connected' + (s.mood ? '. Mood: ' + esc(s.mood) : '')
           : sc.lastSeen ? 'Last seen ' + esc(time(sc.lastSeen)) : 'Never connected';
         // An older Nimbus without cards and moves gives no line.
         const card = (s.cards || []).find(c => String(c.id) === String(sc.id));
@@ -73,6 +73,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
           '<label class="voice-field"><span>Brightness</span><input type="range" data-brightness min="5" max="100" value="' + Number(st.brightness ?? 0) + '"><output data-brightness-out>' + Number(st.brightness ?? 0) + '</output></label>' +
           '<label class="voice-field"><span>Falls asleep after minutes</span><input type="number" data-dim min="1" max="240" value="' + Number(st.dimMinutes ?? 1) + '"></label>' +
           '<label class="voice-toggle"><span>Keep listening after an answer</span><input type="checkbox" data-follow' + (st.followUp ? ' checked' : '') + '></label>' +
+          '<label class="voice-toggle"><span>Small things by himself, without sound</span><input type="checkbox" data-alone' + (st.alone !== false ? ' checked' : '') + '></label>' +
           cardLine +
           '<div class="voice-actions"><button class="btn small danger" data-remove>Remove</button></div></div>');
       }
@@ -81,7 +82,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
       return parts.join('');
     }
     // Where the focus was, so a drawing can give it back to the same field of the same screen.
-    const FIELDS = ['data-name', 'data-volume', 'data-brightness', 'data-dim', 'data-follow', 'data-new-name'];
+    const FIELDS = ['data-name', 'data-volume', 'data-brightness', 'data-dim', 'data-follow', 'data-alone', 'data-new-name'];
     function anchor() {
       const a = document.activeElement;
       if (!a || a === document.body || !element.contains(a)) return null;
@@ -135,6 +136,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
       else if (t.matches('[data-volume]') && Number(t.value) !== Number(st.volume)) body = {settings: {volume: Number(t.value)}};
       else if (t.matches('[data-brightness]') && Number(t.value) !== Number(st.brightness)) body = {settings: {brightness: Number(t.value)}};
       else if (t.matches('[data-dim]') && Number(t.value) !== Number(st.dimMinutes)) body = {settings: {dimMinutes: Number(t.value)}};
+      else if (t.matches('[data-alone]') && t.checked !== (st.alone !== false)) body = {settings: {alone: t.checked}};
       else if (t.matches('[data-follow]') && t.checked !== !!st.followUp) body = {settings: {followUp: t.checked}};
       if (!body) return;
       await act(() => api('/api/voice/screens/' + encodeURIComponent(id), {method: 'PATCH', body}));
