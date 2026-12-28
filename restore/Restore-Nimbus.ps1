@@ -154,8 +154,8 @@ try {
     $inside = @(Get-Children $from); $files = @($inside | Where-Object { $_.type -ne 'dir' })
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     if ($files.Count) { $loose.Add([pscustomobject]@{ from = $from; target = $target; files = @($files.name); not = @($inside | Where-Object { $_.type -eq 'dir' } | ForEach-Object { '--exclude'; '/' + $_.name.Replace('[', '[[]') }) }) }
-    # Split further only where most of the files are: the data folder and the large folders in it.
-    foreach ($d in $inside) { if ($d.type -eq 'dir') { $deeper = $(if ($split -eq 3) { if ($d.name -eq 'data') { 2 } else { 0 } } elseif ($split -eq 2) { if ($d.name -in 'bots', 'hermes', 'projects') { 1 } else { 0 } } else { 0 }); Add-Folder "$($from.TrimEnd('/'))/$($d.name)" (Join-Path $target $d.name) $deeper } }
+    # Split further only where most of the files are: the data folder, the large folders in it, and the home of Lumos (330,000 files, which ran alone at the end).
+    foreach ($d in $inside) { if ($d.type -eq 'dir') { $deeper = $(if ($split -eq 3) { if ($d.name -eq 'data') { 2 } else { 0 } } elseif ($split -eq 2) { if ($d.name -in 'bots', 'hermes', 'projects') { 1 } else { 0 } } elseif ($d.name -in 'HermesPilot', 'home') { 1 } else { 0 }); Add-Folder "$($from.TrimEnd('/'))/$($d.name)" (Join-Path $target $d.name) $deeper } }
   }
   function Start-Part($part, [int]$number) {
     New-Item -ItemType Directory -Force -Path $part.target | Out-Null
