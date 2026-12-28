@@ -1,6 +1,6 @@
 # Restores Nimbus one to one on a new PC. Uses only what Windows has, restic.exe beside this file, the backup, the recovery key and the internet for the programs.
 param(
-  [string]$Backup,                              # name of a backup; without it the newest good one
+  [string]$Backup,                              # name of a backup; without it the newest one that can be restored
   [string]$KeyFile,                             # file with the recovery key; without it the key is asked for
   [switch]$OldPcIsOff,                          # answers the question about the old PC
   [string]$DriveFolder = 'C:\NimbusDrives',     # holds drives that this PC does not have
@@ -31,6 +31,14 @@ function Test-NotFresh([string]$Database, [string]$Begun, [bool]$Installed) {
   if ((Test-Path -LiteralPath $Database) -and -not (Test-Path -LiteralPath $Begun)) { return "There is already a Nimbus with its own data in $(Split-Path -Parent (Split-Path -Parent $Database)). Rename that folder if you want to restore a backup instead. Nothing was changed." }
   return ''
 }
+# Which backup, when none is named: always the newest usable one. A complete but older one would lose everything since then without a word,
+# and what a newer one misses is mostly missing in the older one too. Only when the newest one misses databases, sign-ins or files that could
+# not be read, and there is a complete older one, it has to be decided: Ask is true then.
+function Select-Run($Usable, $States, [string[]]$Problems) {
+  $newest = @($Usable)[0]; $good = @($Usable | Where-Object { $States[$_] -eq 'good' })[0]
+  $serious = @($Problems | Where-Object { $_ -and $_ -notlike 'Not in the backup:*' -and $_ -notlike 'The folder for restoring*' })
+  return @{ Run = $newest; Good = $good; Complete = ($newest -and $newest -eq $good); Ask = [bool]($newest -and $good -and $newest -ne $good -and $serious.Count) }
+}
 function Attempt([string]$what, [scriptblock]$work) { try { & $work } catch { $problems.Add("${what}: $($_.Exception.Message)"); Say "   ! ${what}: $($_.Exception.Message)" 'Yellow' } }
 
 try {
@@ -60,7 +68,18 @@ try {
   foreach ($s in $all) { $run = @($s.tags | Where-Object { $_ -like 'run-*' })[0]; if (-not $run) { continue }; $run = $run.Substring(4); if (-not $runs[$run]) { $runs[$run] = @{ state = 'unfinished' } }
     foreach ($p in 'files','databases','sign-ins','info','result') { if ($s.tags -contains $p) { $runs[$run][$p] = $s.id; if ($p -eq 'files') { $runs[$run].bytes = $s.summary.total_bytes_processed }; if ($p -eq 'result') { $runs[$run].state = $(if ($s.tags -contains 'good') { 'good' } else { 'incomplete' }) } } } }
   $usable = $runs.Keys | Where-Object { $r = $runs[$_]; $r.files -and $r.databases -and $r.info -and $r.'sign-ins' -and $r.state -ne 'unfinished' } | Sort-Object -Descending
-  if (-not $Backup) { $Backup = @($usable | Where-Object { $runs[$_].state -eq 'good' })[0]; if (-not $Backup) { $Backup = @($usable)[0] } }
+  if (-not $Backup -and @($usable).Count) {
+    $newest = @($usable)[0]; $why = @(); $states = @{}; foreach ($x in $runs.Keys) { $states[$x] = $runs[$x].state }
+    if ($states[$newest] -ne 'good' -and $runs[$newest].result) { try { $why = @(((Read-Restic @('dump','--no-lock',$runs[$newest].result,'/result.json')) | ConvertFrom-Json).problems) } catch { $why = @('What is missing could not be read') } }
+    $choice = Select-Run -Usable $usable -States $states -Problems $why; $Backup = $choice.Run
+    if (-not $choice.Complete) {
+      Say "   The newest backup, $newest, is not complete:" 'Yellow'; foreach ($x in $why) { Say "   - $x" 'Yellow' }
+      if ($choice.Good) { Say "   The newest complete one is $($choice.Good). Everything that is newer is only in $newest." 'Yellow' }
+      # Nobody is there to answer when everything is given on the command line: then the newest one, and it is told at the end.
+      if ($choice.Ask -and -not ($KeyFile -and $OldPcIsOff)) { if ((Read-Host "Press Enter for the newest one, or type OLD for $($choice.Good)") -ceq 'OLD') { $Backup = $choice.Good } }
+      if ($Backup -eq $newest) { foreach ($x in $why) { $problems.Add("The backup itself: $x") } }
+    }
+  }
   if (-not $Backup -or $usable -notcontains $Backup) { throw 'There is no usable backup with this name.' }
   $run = $runs[$Backup]; $info = (Read-Restic @('dump','--no-lock',$run.info,'/info.json')) | ConvertFrom-Json
   if ($info.version -ne 1) { throw 'This backup has an unknown format.' }

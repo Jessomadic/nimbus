@@ -70,3 +70,14 @@ winTest('P6 a step that is stuck is stopped, one that works or fails is not mist
   const r=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-Command',code],{encoding:'utf8',windowsHide:true,env:{...process.env,S:script,L:s.p('log.txt'),N:process.execPath,E:s.p('ends.js'),K:s.p('stuck.js'),TEMP:s.p('temp')}});
   assert.match(r.stdout,/code 7/,r.stdout+r.stderr);assert.match(r.stdout,/stopped: it did nothing/);assert.match(r.stdout,/left 0/);assert.match(fs.readFileSync(s.p('log.txt'),'utf8'),/two words/);
 });
+
+winTest('P7 the restore takes the newest usable backup and asks only when something serious is missing',()=>{
+  const script=path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))),'restore','Restore-Nimbus.ps1');
+  const code=`$a=[Management.Automation.Language.Parser]::ParseFile($env:S,[ref]$null,[ref]$null);. ([scriptblock]::Create($a.Find({param($x)$x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Select-Run'},$true).Extent.Text))
+foreach($c in ($env:C|ConvertFrom-Json)){$h=@{};foreach($p in $c.states.PSObject.Properties){$h[$p.Name]=$p.Value};$r=Select-Run -Usable @($c.states.PSObject.Properties.Name|Sort-Object -Descending) -States $h -Problems @($c.problems);"$($r.Run)|$($r.Good)|$($r.Complete)|$($r.Ask)"}`;
+  const cases=[{states:{'20261224':'good','20261228':'incomplete'},problems:['Not in the backup: T:\\Movies (not in the backup)']},{states:{'20261224':'good','20261228':'incomplete'},problems:['Not in the backup: x','Databases that could not be copied cleanly: nimbus.db']},
+    {states:{'20261227':'incomplete','20261228':'good'},problems:[]},{states:{'20261227':'incomplete','20261228':'incomplete'},problems:['Files that could not be read: x']}];
+  const r=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-Command',code],{encoding:'utf8',windowsHide:true,env:{...process.env,S:script,C:JSON.stringify(cases)}});
+  assert.equal(r.status,0,r.stderr);
+  assert.deepEqual(r.stdout.trim().split(/\r?\n/),['20261228|20261224|False|False','20261228|20261224|False|True','20261228|20261228|True|False','20261228||False|False']);
+});
