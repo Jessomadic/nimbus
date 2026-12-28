@@ -82,7 +82,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   };
 
   // Step 53: a card report of a screen, kept only when it makes sense: one of
-  // the four states, bytes from 0 on (else 0), at most 200 names of the file rule.
+  // the four states, bytes from 0 on (else 0), names of the file rule. Very many
+  // names come in parts: from says where a part begins, more that another follows.
   const parseCard = m => {
     if (!m || typeof m !== 'object' || m.type !== 'lumos') return null;
     const c = m.card;
@@ -90,8 +91,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     if (c.state !== 'ok' && c.state !== 'none' && c.state !== 'unreadable' && c.state !== 'full') return null;
     const bytes = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : 0;
     const mv = (Array.isArray(c.moves) ? c.moves : [])
-      .filter(n => typeof n === 'string' && NAME.test(n)).slice(0, 200);
-    return {state: c.state, total: bytes(c.total), free: bytes(c.free), moves: mv};
+      .filter(n => typeof n === 'string' && NAME.test(n));
+    return {state: c.state, total: bytes(c.total), free: bytes(c.free), moves: mv, from: bytes(c.from), more: c.more === true};
   };
 
   // Step 17b: the warm client is prepared without waiting; its errors, also of
@@ -218,7 +219,17 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     // codec loads; a report that makes sense is kept with the connection.
     conn.on('message', m => {
       const card = parseCard(m);
-      if (card) { entry.card = card; applyMoves(); }
+      if (card) {
+        const {from, more, ...part} = card;
+        // A part that does not follow the one before is not taken; the next report begins at 0 again.
+        if (from === 0) entry.parts = {next: 0, names: []};
+        const p = entry.parts;
+        if (p && from === p.next) {
+          for (const n of part.moves) p.names.push(n);
+          p.next += Array.isArray(m.card.moves) ? m.card.moves.length : 0;
+          if (!more) { entry.card = {...part, moves: [...new Set(p.names)]}; entry.parts = null; applyMoves(); }
+        }
+      }
       if (!attached) held.push(['message', m]);
     });
     conn.on('sound', p => { if (!attached) held.push(['sound', p]); });

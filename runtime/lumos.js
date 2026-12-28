@@ -47,7 +47,7 @@ const NOTE_TRIES=20;
 const digest=value=>createHash('sha256').update(value).digest('hex');
 // Step 14: a request spoken to the screen. The answer is read aloud, so what is better
 // read than heard goes after a line that is only --- and is sent by iMessage instead.
-const voiceNote=name=>'\n\n<spoken-request>\n'+name+' said this aloud to the screen; speech recognition wrote it down, so a word can be wrong. Your answer is read aloud: at most three short sentences, no list, no link, no markdown. What is better read than heard (a list, amounts to choose from, a link, a receipt) goes after a line that is only ---; that part is sent by iMessage, and you say that you sent it. Your body can show a feeling. Only when one clearly fits the answer, begin with it in square brackets: [happy], [excited], [proud], [confused], [sorry] or [surprised]. It is not read aloud.'+movesNote()+' Most answers need none. When the request can mean two things and acting on it would cost money or could not be undone, ask first.\n</spoken-request>';
+const voiceNote=(name,text)=>'\n\n<spoken-request>\n'+name+' said this aloud to the screen; speech recognition wrote it down, so a word can be wrong. Your answer is read aloud: at most three short sentences, no list, no link, no markdown. What is better read than heard (a list, amounts to choose from, a link, a receipt) goes after a line that is only ---; that part is sent by iMessage, and you say that you sent it. Your body can show a feeling. Only when one clearly fits the answer, begin with it in square brackets: [happy], [excited], [proud], [confused], [sorry] or [surprised]. It is not read aloud.'+movesNote(text)+' Most answers need none. When the request can mean two things and acting on it would cost money or could not be undone, ask first.\n</spoken-request>';
 
 // iMessage shows plain text: drop Markdown markers but keep link targets, then
 // one bubble per paragraph (Hermes bluebubbles.py format_message + send).
@@ -608,7 +608,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     try{
       // Like the Hermes holographic provider: a few relevant remembered facts per turn.
       let facts=[];try{facts=t?await memory.prefetch(t):[];}catch{}
-      const prompt=t+voiceNote(ownerName())+earlier+sentSince(row)+recallBlock(facts);
+      const prompt=t+voiceNote(ownerName(),t)+earlier+sentSince(row)+recallBlock(facts);
       return {runId:startTopicRun(row,payload,t,[],{id:oneChatMapped(),label:''},prompt)};
     }catch(error){
       q("UPDATE lumos_inbox SET state='failed',error=? WHERE guid=?").run(String(error.message).slice(0,500),guid);

@@ -43,7 +43,7 @@ export function createQuick({order, turns, context, firstMs = 8000, stallMs = 80
       // replace gets a function so a 'when' with $& or $' comes out unchanged.
       const instructions = TEMPLATE.replaceAll('OWNER', ctx.owner).replaceAll('NOW', ctx.now)
         .replace('It is not read aloud. Most answers need none.',
-          () => 'It is not read aloud.' + movesNote() + ' Most answers need none.');
+          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.');
       const messages = buildMessages(ctx, text);
       const runNext = () => {
         if (done) return;

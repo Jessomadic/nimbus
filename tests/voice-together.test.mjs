@@ -589,6 +589,16 @@ test('step 53: new movements tell the screen once; status shows list and cards',
   s.ws.send(JSON.stringify({type: 'lumos'}));
   await wait(150);
   assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2}], 'strange reports do no harm');
+  // Very many names come in parts; only the whole report counts, and one with a gap is not taken.
+  const names = Array.from({length: 1100}, (_, i) => 'm' + i), part = (from, more) => s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7e9, from, more, moves: names.slice(from, from + 500)}}));
+  part(0, true); part(1000, false);
+  await wait(150);
+  assert.equal(x.v.status().cards[0].moves, 2, 'a report with a gap is not taken');
+  part(0, true); part(500, true);
+  await wait(150);
+  assert.equal(x.v.status().cards[0].moves, 2, 'half a report is not taken');
+  part(1000, false);
+  await s.until(() => x.v.status().cards[0].moves === 1100, 'the report in three parts');
   s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'none', total: -5, free: 'x', moves: 'y'}}));
   await s.until(() => x.v.status().cards[0]?.state === 'none', 'a card report without numbers');
   assert.deepEqual(x.v.status().cards[0], {id, state: 'none', total: 0, free: 0, moves: 0});

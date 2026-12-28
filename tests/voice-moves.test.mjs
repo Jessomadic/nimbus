@@ -39,7 +39,7 @@ test('NAME: the shape of a movement name', () => {
   for (const bad of ['', 'Wave', 'a-b', 'a.b', 'x'.repeat(20), 'a b', 'ä']) assert.ok(!NAME.test(bad), bad);
 });
 
-test('the list: names, sizes, hashes and when it fits, sorted, at most 200', async t => {
+test('the list: names, sizes, hashes and when it fits, sorted, no limit', async t => {
   const dir = folder(t), m = createMoves({dir});
   const put = (n, b) => fs.writeFileSync(path.join(dir, n), b);
   assert.deepEqual(await m.list(), [], 'an empty folder');
@@ -60,11 +60,11 @@ test('the list: names, sizes, hashes and when it fits, sorted, at most 200', asy
     assert.deepEqual((await m.list()).map(x => x.when), ['', ''], bad);
   }
   const dir2 = folder(t), put2 = (n, b) => fs.writeFileSync(path.join(dir2, n), b);
-  for (let i = 0; i < 205; i++) put2('m' + String(i).padStart(3, '0') + '.pack', film('m' + String(i).padStart(3, '0'), 1));
+  for (let i = 0; i < 1300; i++) put2('m' + String(i).padStart(4, '0') + '.pack', film('m' + String(i).padStart(4, '0'), 1));
   const many = await createMoves({dir: dir2}).list();
-  assert.equal(many.length, 200, 'at most 200');
-  assert.equal(many[0].name, 'm000');
-  assert.equal(many[199].name, 'm199', 'the first ones in name order');
+  assert.equal(many.length, 1300);
+  assert.equal(many[0].name, 'm0000');
+  assert.equal(many[1299].name, 'm1299', 'in name order');
 });
 
 test('files that can not be used are left out', async t => {

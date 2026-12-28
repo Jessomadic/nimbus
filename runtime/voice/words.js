@@ -133,30 +133,60 @@ export const MOODS = ['happy', 'excited', 'proud', 'confused', 'sorry', 'surpris
 // usable) remembers both until the next call: known are the names of all
 // movements Nimbus has (only /^[a-z0-9_]{1,19}$/ and not in MOODS are kept),
 // usable are the [{name, when}] on the card of a connected screen (only those
-// whose name is in the kept known and whose when is not empty, at most the
-// first 40).
+// whose name is in the kept known and whose when is not empty). There can be
+// thousands of them.
 const MOVE_NAME = /^[a-z0-9_]{1,19}$/;
-let knownMoves = [];
-let usableMoves = [];
+let knownMoves = new Set();
+let usableMoves = []; // {name, when, words: Map word -> weight}
+let rareness = new Map(); // word -> in how many movements it is
+let turn = 0; // where the others begin that fill the offer up
+
+// The offer goes into the instructions of the model with every question, so it
+// has a size. It is no limit for the movements: which ones are offered depends
+// on what was said, and the others take turns.
+const OFFER = 40;
+const COMMON = new Set('the and for are was you your with that this have has not but can what when where how why who about into from there then than them they his her him she its our out just very some any all one get got will would could should does did don let please tell show make give something somebody someone thing things'.split(' '));
+const wordsOf = text => (String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+  .filter(w => w.length > 2 && !COMMON.has(w))
+  .map(w => w.length > 4 ? w.replace(/(ies|ing|ed|es|s|y)$/, '') : w.replace(/s$/, ''));
 
 export function setMoves(known = [], usable = []) {
-  knownMoves = (Array.isArray(known) ? known : [])
-    .filter(n => typeof n === 'string' && MOVE_NAME.test(n) && !MOODS.includes(n));
+  knownMoves = new Set((Array.isArray(known) ? known : [])
+    .filter(n => typeof n === 'string' && MOVE_NAME.test(n) && !MOODS.includes(n)));
   usableMoves = [];
+  rareness = new Map();
   for (const u of Array.isArray(usable) ? usable : []) {
-    if (usableMoves.length >= 40) break;
-    if (u && typeof u.name === 'string' && knownMoves.includes(u.name)
-      && typeof u.when === 'string' && u.when !== '') usableMoves.push({name: u.name, when: u.when});
+    if (!u || typeof u.name !== 'string' || !knownMoves.has(u.name) || typeof u.when !== 'string' || u.when === '') continue;
+    const words = new Map(wordsOf(u.when).map(w => [w, 1]));
+    for (const w of wordsOf(u.name.replaceAll('_', ' '))) words.set(w, 3); // its name counts more
+    for (const w of words.keys()) rareness.set(w, (rareness.get(w) || 0) + 1);
+    usableMoves.push({name: u.name, when: u.when, words});
   }
 }
 
-// movesNote() -> '' without usable movements, otherwise the sentence that is
+// offered(text) -> the movements for this question: all of them when they are
+// few, otherwise first those whose name or when has words of the text (rare
+// words count more), then others in turn, so that every one gets its chance.
+function offered(text) {
+  if (usableMoves.length <= OFFER) return usableMoves;
+  const said = new Set(wordsOf(text));
+  const fits = said.size ? usableMoves.map(m => {
+    let points = 0;
+    for (const w of said) if (m.words.has(w)) points += m.words.get(w) * Math.log(1 + usableMoves.length / rareness.get(w));
+    return {m, points};
+  }).filter(x => x.points > 0).sort((a, b) => b.points - a.points).slice(0, OFFER - 10).map(x => x.m) : [];
+  const out = new Set(fits);
+  for (let i = 0; i < usableMoves.length && out.size < OFFER; i++) { out.add(usableMoves[turn % usableMoves.length]); turn++; }
+  return [...out];
+}
+
+// movesNote(text) -> '' without usable movements, otherwise the sentence that is
 // put between 'It is not read aloud.' and 'Most answers need none.' in the
 // instructions of the quick model and of the full Lumos (step 52).
-export function movesNote() {
+export function movesNote(text = '') {
   if (!usableMoves.length) return '';
   return ' You can also begin with one of these when it fits: '
-    + usableMoves.map(m => `[${m.name}] (${m.when})`).join(', ') + '.';
+    + offered(text).map(m => `[${m.name}] (${m.when})`).join(', ') + '.';
 }
 
 // splitMood(text) -> {mood, text}: when the text begins (blanks allowed) with
@@ -166,10 +196,9 @@ export function movesNote() {
 // gives ''.
 export function splitMood(text) {
   const t = String(text ?? '');
-  const words = MOODS.concat(knownMoves).join('|');
-  const m = t.match(new RegExp(`^\\s*\\[(${words})\\]`, 'i'));
-  if (!m) return {mood: null, text: t};
-  return {mood: m[1].toLowerCase(), text: t.slice(m[0].length).replace(/^\s+/, '')};
+  const m = t.match(/^\s*\[([a-z0-9_]{1,19})\]/i), word = m?.[1].toLowerCase();
+  if (!m || !(MOODS.includes(word) || knownMoves.has(word))) return {mood: null, text: t};
+  return {mood: word, text: t.slice(m[0].length).replace(/^\s+/, '')};
 }
 
 // What stands before and after the first line of three or more dashes.

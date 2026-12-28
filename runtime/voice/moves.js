@@ -12,7 +12,6 @@ export const NAME = /^[a-z0-9_]{1,19}$/;
 
 const PACK_MIN = 72, PACK_MAX = 512 * 1024 * 1024; // a movement is this long at least, that long at most
 const HEAD = 48; // bytes read to check the magic, the count and the inner name
-const MAX = 200; // at most this many movements in a list
 
 export function createMoves({dir}) {
   // One entry per file: the size and mtimeMs it was checked with, plus the
@@ -82,13 +81,13 @@ export function createMoves({dir}) {
     return data[name].replace(/\s+/g, ' ').trim().slice(0, 120);
   };
 
-  // [{name, file, size, sha256, when}] sorted by name, at most 200 (the first
-  // ones). A missing folder gives [].
+  // [{name, file, size, sha256, when}] sorted by name, as many as there
+  // are. A missing folder gives [].
   async function list() {
     try {
       let names;
       try { names = await fsp.readdir(dir); } catch { return []; }
-      const files = names.filter(n => n.endsWith('.pack') && NAME.test(n.slice(0, -5))).sort().slice(0, MAX);
+      const files = names.filter(n => n.endsWith('.pack') && NAME.test(n.slice(0, -5))).sort();
       const data = await whenText();
       const out = [];
       for (const n of files) {

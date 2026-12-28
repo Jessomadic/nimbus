@@ -157,13 +157,27 @@ test('step 52: splitMood takes the movement words, the feelings stay the six', (
   setMoves([], []);
 });
 
-test('step 52: at most the first 40 usable movements are offered', () => {
-  const names = Array.from({length: 60}, (_, i) => 'm' + i);
-  setMoves(names, names.map(n => ({name: n, when: 'x'})));
-  assert.equal(movesNote().match(/\[/g).length, 40);
+test('thousands of movements: what fits is offered first, the others take turns', () => {
+  const names = Array.from({length: 3000}, (_, i) => 'm' + i);
+  const usable = names.map((name, i) => ({name, when: 'something about topic' + i}));
+  names.push('rocket', 'cake');
+  usable.push({name: 'rocket', when: 'it is about space, stars or a launch'}, {name: 'cake', when: 'a birthday or a party'});
+  setMoves(names, usable);
+  const offer = text => movesNote(text).match(/\[[a-z0-9_]+\]/g);
+  assert.equal(offer('').length, 40);
+  assert.equal(offer("It's my birthday today!")[0], '[cake]');
+  assert.equal(offer('Do you like the stars?')[0], '[rocket]');
+  assert.equal(offer('show me the rocket')[0], '[rocket]');
+  const seen = new Set();
+  for (let i = 0; i < 80; i++) for (const n of offer('hello')) seen.add(n);
+  assert.equal(seen.size, 3002, 'every one gets its turn');
+  assert.deepEqual(splitMood('[M2999] Look!'), {mood: 'm2999', text: 'Look!'});
+  assert.equal(splitMood('[m3000] Look!').mood, null);
+  const t0 = performance.now();
+  for (let i = 0; i < 20; i++) movesNote('Do you like the stars?');
+  assert.ok((performance.now() - t0) / 20 < 60, 'fast enough for every question');
   setMoves([], []);
 });
-
 test('parts splits at the first line of three dashes', () => {
   assert.deepEqual(parts('Say this.\n---\nSend that.'), {say: 'Say this.', send: 'Send that.'});
   assert.deepEqual(parts('No split here.'), {say: 'No split here.', send: ''});
