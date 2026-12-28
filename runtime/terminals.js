@@ -52,7 +52,7 @@ export class Terminals {
   }
   read(owner,{sessionId,offset=0,maxBytes=16000}) {
     const session=this.owned(owner,sessionId),log=path.join(this.dir,sessionId+'.log');
-    const size=fs.statSync(log).size,start=Math.min(size,Math.max(0,Number(offset)||0)),count=Math.min(64000,Math.max(1,Number(maxBytes)||16000),size-start);
+    const size=fs.statSync(log).size;session.seen=size;const start=Math.min(size,Math.max(0,Number(offset)||0)),count=Math.min(64000,Math.max(1,Number(maxBytes)||16000),size-start);
     const fd=fs.openSync(log,'r'),bytes=Buffer.alloc(count);try{fs.readSync(fd,bytes,0,count,start);}finally{fs.closeSync(fd);}
     return {...session.state,sessionId,output:bytes.toString('utf8'),nextOffset:start+count,hasMore:start+count<size,
       ...(session.state.status==='unknown_after_restart'?{note:'The process outcome is unknown after restart. Inspect retained logs and effects; do not relaunch automatically.'}:{})};
@@ -68,7 +68,9 @@ export class Terminals {
     await this.wait(session,args.yieldMs??1000);
     // Asking "is it done yet" every few seconds costs a model a whole turn each time (task 3202: nine times for one
     // test run). While a command prints nothing new, the answer waits for its end or its next output.
-    if(input===undefined&&!args.terminate)for(const until=Date.now()+QUIET_WAIT_MS;session.child&&session.state.status==='running'&&Date.now()<until&&fs.statSync(path.join(this.dir,session.id+'.log')).size<=(Number(args.offset)||0);)await this.wait(session,250);
+    // Who does not say how far it has read has seen what was there at its last look.
+    const known=Number(args.offset)||session.seen||0;
+    if(input===undefined&&!args.terminate)for(const until=Date.now()+QUIET_WAIT_MS;session.child&&session.state.status==='running'&&Date.now()<until&&fs.statSync(path.join(this.dir,session.id+'.log')).size<=known;)await this.wait(session,250);
     // The last text and the end of a command belong together; without this the end took another turn.
     if(input===undefined&&!args.terminate&&session.child&&session.state.status==='running')await this.wait(session,750);
     return this.read(owner,args);

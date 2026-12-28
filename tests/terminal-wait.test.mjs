@@ -19,3 +19,8 @@ test('a silent command is waited for, output and input are answered at once',asy
   const input=await terminals.execute('1',{command:node("process.stdin.once('data',()=>setTimeout(()=>{},60000))"),yieldMs:0},{cwd:dir}),t1=Date.now();
   await terminals.write('1',{sessionId:input.sessionId,chars:'x\n',yieldMs:200});assert.ok(Date.now()-t1<5000,'sending input does not wait');await terminals.write('1',{sessionId:input.sessionId,terminate:true,yieldMs:5000});
 });
+test('who asks again without saying how far it has read waits for something new',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-wait-')),terminals=new Terminals(dir);t.after(async()=>{await terminals.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
+  const run=await terminals.execute('1',{command:node("console.log('begin');setTimeout(()=>console.log('end'),7000)"),yieldMs:0},{cwd:dir}),look=()=>terminals.write('1',{sessionId:run.sessionId,yieldMs:0});
+  assert.match((await look()).output,/begin/);const last=await look();assert.equal(last.status,'done');assert.match(last.output,/begin[^]*end/,'the whole output, not only the new part');
+});
