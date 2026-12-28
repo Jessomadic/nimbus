@@ -98,7 +98,8 @@ function Install-Files($list) {
           $code = Invoke-Logged (Join-Path $env:SystemRoot 'System32\curl.exe') @('--fail','--location','--silent','--show-error','--proto','=https','--proto-redir','=https','--connect-timeout','30','--speed-limit','1000','--speed-time','60','--continue-at','-','--output',"$to.part",$f.url)
           if ($code -eq 0) { break }; if ($try -ge 8) { throw "it could not be downloaded from $(([Uri]$f.url).Host) (code $code)" }; Start-Sleep (5 * $try)
         }
-        if ((Get-Sum "$to.part") -ne $f.sha256) { Remove-Item -LiteralPath "$to.part" -Force; throw 'the download does not have the expected checksum' }
+        # Small files have no published checksum; their size has to fit.
+        if ($(if ($f.sha256) { (Get-Sum "$to.part") -ne $f.sha256 } else { (Get-Item -LiteralPath "$to.part").Length -ne $f.bytes })) { Remove-Item -LiteralPath "$to.part" -Force; throw 'the download does not have the expected checksum' }
         Move-Item -LiteralPath "$to.part" -Destination $to -Force
       }
     } catch { $wrong += "$($p.name): $($_.Exception.Message)"; Say "   ! $($p.name): $($_.Exception.Message)" 'Yellow' }

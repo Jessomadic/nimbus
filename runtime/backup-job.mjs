@@ -131,11 +131,13 @@ async function tryRestore({store,stage,dbSnap,mainCopy,dbFile,fileSnap,configFil
 }
 
 export async function runBackup({store,type='manual',setup,configFile,dbFile,folders,leftOut,optional=[],stage,lockFile,
-  windows,credentials=async()=>[],programs:findPrograms=async()=>({}),gaps:findGaps=()=>[],unprotect,rules,onProgress=()=>{},signal,now=Date.now()}){
+  windows,credentials=async()=>[],programs:findPrograms=async()=>({}),gaps:findGaps=()=>[],prepare=async()=>[],unprotect,rules,onProgress=()=>{},signal,now=Date.now()}){
   const began=Date.now(),problems=[],notes=[],unlock=takeLock(lockFile);
   const clean=()=>fs.rmSync(stage,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   try{
     clean();await fsp.mkdir(stage,{recursive:true});
+    // Copies from other computers, so that they are in this backup. Without one the backup goes on, and it is told.
+    onProgress({phase:'other computers'});const other=await prepare().catch(e=>[{path:'A copy of another computer: '+e.message,from:''}]);
     const {created}=await store.open();await store.clearDeadLocks();
     const before=await listRuns(store);
     let run=fmtRun(now);while(before.some(r=>r.run===run))run+='x';
@@ -155,7 +157,7 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
     if(prog.programs?.length)notes.push('Installed again by a restore, not saved: '+prog.programs.map(p=>`${p.name} (${p.version})`).join(', '));
     notes.push(...prog.notes??[]);
     // New things that a restore would not bring back. The backup itself is fine, so it stays a good one; the owner hears of it.
-    let gaps=[];try{gaps=findGaps({folders,leftOut,programs:prog});}catch(e){notes.push('New things could not be looked for: '+e.message);}
+    let gaps=[...other];try{gaps.push(...findGaps({folders,leftOut,programs:prog}));}catch(e){notes.push('New things could not be looked for: '+e.message);}
     gaps.push(...(prog.notes??[]).filter(n=>/would be missing after a restore/.test(n)).map(n=>({path:n,from:''})));
 
     // Databases in use are copied before the files, so that a copy is never newer than the files around it.

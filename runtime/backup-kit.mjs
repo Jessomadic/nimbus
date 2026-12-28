@@ -19,13 +19,21 @@ the details are in C:\\Nimbus-Restore.log.
 The new PC may ask once for the user name and password of the network drive. ChatGPT, Claude,
 Google, Apple and other services can ask you to confirm the new device; that is their decision.
 
+What only you can do afterwards:
+- Paying by text: open chrome://extensions in Chrome, switch on developer mode, choose "Load unpacked" and
+  take F:\\Nimbus\\data\\lumos\\connectors\\affirm-chrome. Then sign in to Affirm.
+- Sign in again wherever a service asks for it.
+
+If the model server (Jesse-server) is new too: start Restore-Server.ps1 on it, in PowerShell as administrator. It
+brings back the models, the voice and their tasks, and names what is left to do.
+
 An older backup:  Restore-Nimbus.cmd -Backup <name>    (names look like 20261222-031500)
 `;
 export async function writeRestoreKit({ target, root, modules = HERE }) {
   const kit = path.join(target, 'restore'), part = kit + '.new', old = kit + '.old';
   await fsp.rm(part, { recursive: true, force: true }); await fsp.mkdir(part, { recursive: true });
   for (const name of MODULES) await fsp.copyFile(path.join(modules, name), path.join(part, name));
-  for (const name of ['Restore-Nimbus.cmd', 'Restore-Nimbus.ps1', 'Install-Programs.ps1', 'finish.mjs']) await fsp.copyFile(path.join(root, 'restore', name), path.join(part, name));
+  for (const name of ['Restore-Nimbus.cmd', 'Restore-Nimbus.ps1', 'Install-Programs.ps1', 'Restore-Server.ps1', 'finish.mjs']) await fsp.copyFile(path.join(root, 'restore', name), path.join(part, name));
   await fsp.copyFile(path.join(root, 'data', 'tools', 'restic', 'restic.exe'), path.join(part, 'restic.exe'));
   await fsp.writeFile(path.join(part, 'README.txt'), README.replaceAll('\n', '\r\n'));
   await fsp.rm(old, { recursive: true, force: true }); if (fs.existsSync(kit)) await fsp.rename(kit, old);

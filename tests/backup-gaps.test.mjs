@@ -24,3 +24,10 @@ test('only what a restore would not bring back is named, once, with the program 
   assert.deepEqual(gaps.map((g) => g.path), ['C:\\U\\me\\AppData\\Local\\Fresh', 'D:\\New\\more\\x.dll', 'D:\\New\\tool.exe', 'D:\\Saved\\left\\big.bin'].sort((a, b) => a.localeCompare(b)));
   assert.match(gaps.find((g) => g.path.endsWith('tool.exe')).from, /run\.mjs$/);
 });
+
+test('a model on the server without a noted source is named', async (t) => {
+  const { unknownModels } = await import('../runtime/backup-setup.mjs'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-srv-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'model-sources.json'), JSON.stringify([{ file: 'M\\a.gguf', url: 'x', sha256: 'y' }])); fs.writeFileSync(path.join(dir, 'server.json'), '\ufeff' + JSON.stringify({ modelFiles: [{ file: 'm\\A.gguf' }, { file: 'M\\new.gguf' }, { file: 'M\\note.txt' }] }));
+  assert.deepEqual(unknownModels(dir).map((g) => g.path), ['Jesse-server: M\\new.gguf, nobody noted where it came from']);
+  assert.match(unknownModels(path.join(dir, 'none'))[0].path, /cannot be read/);
+});
