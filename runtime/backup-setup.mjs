@@ -16,6 +16,8 @@ export function backupTarget(dbFile) {
   const db = new DatabaseSync(dbFile, { readOnly: true, timeout: 10_000 });
   try { return String(db.prepare("SELECT value FROM settings WHERE key='backup_target'").get()?.value || '').trim(); } finally { db.close(); }
 }
+// The model files of this PC, also while its switch is off: it is often off only for an evening, and a restore needs them all the same.
+export const nodeModels = (c) => (c.local?.nodes || []).filter((n) => n.start === 'here').flatMap((n) => [n.file, n.images]).filter(Boolean);
 // Model files of the server are fetched again by a restore, so it has to be noted where each one came from.
 export function unknownModels(folder) {
   const read = (name) => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8').replace(/^\uFEFF/, ''));
@@ -46,7 +48,7 @@ export async function backupSetup({ root, data, home = os.homedir(), onProgress,
     leftOut: [...defaultLeftOut(setup), ...settings.leftOut], optional: settings.optional, stage: path.join(data, 'backup-stage'), lockFile: path.join(data, 'backup.lock'),
     windows: readWindows, credentials: readCredentials,
     programs: () => findPrograms({ home, nimbus: root, cacheFile: path.join(data, 'backup-cache', 'programs.json'),
-      models: (config().local?.nodes || []).filter((n) => n.enabled && n.start === 'here').flatMap((n) => [n.file, n.images]) }),
+      models: nodeModels(config()) }),
     prepare: () => copyServer(data),
     gaps: ({ folders, leftOut, programs }) => findGaps({ roots: ownRoots(root), covered: [...folders.map((f) => f.path), ...programs.leftOut ?? [], ...programs.covers ?? []], leftOut, known: settings.optional }), rules: settings.keep, onProgress, signal } };
 }

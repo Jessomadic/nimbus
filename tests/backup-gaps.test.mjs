@@ -31,3 +31,8 @@ test('a model on the server without a noted source is named', async (t) => {
   assert.deepEqual(unknownModels(dir).map((g) => g.path), ['Jesse-server: M\\new.gguf, nobody noted where it came from']);
   assert.match(unknownModels(path.join(dir, 'none'))[0].path, /cannot be read/);
 });
+
+test('the model of this PC belongs to a restore, also while its switch is off', async () => {
+  const { nodeModels } = await import('../runtime/backup-setup.mjs');
+  assert.deepEqual(nodeModels({ local: { nodes: [{ start: 'here', enabled: false, file: 'a.gguf', images: 'b.gguf' }, { start: 'there', enabled: true, url: 'x' }, { start: 'here', enabled: true, file: 'c.gguf' }] } }), ['a.gguf', 'b.gguf', 'c.gguf']); assert.deepEqual(nodeModels({}), []);
+});
