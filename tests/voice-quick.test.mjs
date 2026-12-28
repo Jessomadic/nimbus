@@ -124,6 +124,25 @@ test('step 44: the quick model is told about the six feelings', async () => {
   assert.ok(a.instructions.includes('Most answers need none'));
 });
 
+test('step 52: the quick model hears of the movements, asked anew per question', async () => {
+  const {setMoves} = await import('../runtime/voice/words.js');
+  setMoves([], []);
+  const x = make({sol: async () => 'Fine.'});
+  assert.equal(await x.ask('hm?'), 'Fine.');
+  const a = x.asked[0][1];
+  assert.ok(a.instructions.includes('[sorry] or [surprised]. It is not read aloud. Most answers need none.'));
+  assert.ok(!a.instructions.includes('You can also begin'), 'without movements the text is as before');
+  // With movements the note stands between the two sentences, and a 'when'
+  // with $& or $' in it comes out unchanged.
+  setMoves(['wave'], [{name: 'wave', when: "he says $& and $'"}]);
+  assert.equal(await x.ask('ho?'), 'Fine.');
+  const b = x.asked[1][1];
+  assert.ok(b.instructions.includes("It is not read aloud. You can also begin with one of these when it fits: [wave] (he says $& and $'). Most answers need none."));
+  setMoves([], []);
+  assert.equal(await x.ask('hi?'), 'Fine.');
+  assert.ok(!x.asked[2][1].instructions.includes('You can also begin'), 'asked anew for every question');
+});
+
 test('an already-aborted signal rejects without asking any model', async () => {
   const c = new AbortController(); c.abort(new Error('gone'));
   const x = make({sol: async () => 'no'});

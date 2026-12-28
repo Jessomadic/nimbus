@@ -45,6 +45,7 @@ function setup(o = {}) {
     speak: async t => { spoken.push(t); return Buffer.alloc(24 * 2 * 120, 1); },
     answer: (t, a) => { asked.push({t, a}); return (o.answer || DEFAULT)(t, a); },
     now: c.now, later: c.later, cancel: c.cancel,
+    shows: o.shows, // step 52: which words the screen can show
     wake: o.wake, // step 46: the second check of the word
     onListen: o.onListen,
     codec: {
@@ -643,6 +644,39 @@ test('step 44: the feeling goes out right after talking, only the first one', as
   assert.equal(e[at + 1], 'happy', 'the feeling follows the talking state');
   assert.equal(e.filter(v => v === 'happy').length, 1);
   assert.equal(e.includes('excited'), false, 'the second feeling is ignored');
+  x.s.stop();
+});
+
+test('step 52: a word the screen can not show is ignored and does not take the place', async () => {
+  const x = setup({texts: ["Lumos, what's the weather?"], shows: n => n === 'happy',
+    answer: async (t, a) => {
+      a.onMood('wave'); // not on the screen: ignored
+      a.onMood('excited'); // still ignored, moodTaken stayed false
+      a.onMood('happy'); // shown: this one counts
+      return 'One. Two three.';
+    }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(3000);
+  const e = emos(x);
+  const at = e.indexOf('talking');
+  assert.ok(at >= 0, 'he talks');
+  assert.equal(e[at + 1], 'happy', 'the shown feeling follows the talking state');
+  assert.equal(e.includes('wave'), false);
+  assert.equal(e.includes('excited'), false);
+  x.s.stop();
+});
+
+test('step 52: without a shows option every word is sent, as before', async () => {
+  const x = setup({texts: ["Lumos, what's the weather?"], answer: async (t, a) => {
+    a.onMood('sorry');
+    return 'One. Two three.';
+  }});
+  x.msg(wake);
+  await x.say();
+  await x.c.go(3000);
+  const e = emos(x);
+  assert.equal(e[e.indexOf('talking') + 1], 'sorry', 'the default shows everything');
   x.s.stop();
 });
 

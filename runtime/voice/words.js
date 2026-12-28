@@ -129,13 +129,45 @@ export function quit(text) {
 // one of them in square brackets; the word is never spoken, sent or remembered.
 export const MOODS = ['happy', 'excited', 'proud', 'confused', 'sorry', 'surprised'];
 
+// Step 52: the movements on the memory card are such words too. setMoves(known,
+// usable) remembers both until the next call: known are the names of all
+// movements Nimbus has (only /^[a-z0-9_]{1,19}$/ and not in MOODS are kept),
+// usable are the [{name, when}] on the card of a connected screen (only those
+// whose name is in the kept known and whose when is not empty, at most the
+// first 40).
+const MOVE_NAME = /^[a-z0-9_]{1,19}$/;
+let knownMoves = [];
+let usableMoves = [];
+
+export function setMoves(known = [], usable = []) {
+  knownMoves = (Array.isArray(known) ? known : [])
+    .filter(n => typeof n === 'string' && MOVE_NAME.test(n) && !MOODS.includes(n));
+  usableMoves = [];
+  for (const u of Array.isArray(usable) ? usable : []) {
+    if (usableMoves.length >= 40) break;
+    if (u && typeof u.name === 'string' && knownMoves.includes(u.name)
+      && typeof u.when === 'string' && u.when !== '') usableMoves.push({name: u.name, when: u.when});
+  }
+}
+
+// movesNote() -> '' without usable movements, otherwise the sentence that is
+// put between 'It is not read aloud.' and 'Most answers need none.' in the
+// instructions of the quick model and of the full Lumos (step 52).
+export function movesNote() {
+  if (!usableMoves.length) return '';
+  return ' You can also begin with one of these when it fits: '
+    + usableMoves.map(m => `[${m.name}] (${m.when})`).join(', ') + '.';
+}
+
 // splitMood(text) -> {mood, text}: when the text begins (blanks allowed) with
-// one of MOODS in square brackets, in any case, mood is the word in lower case
-// and text is what follows without blanks in front. Otherwise mood is null and
-// the text is unchanged; no text at all gives ''.
+// one of MOODS or the kept movement names in square brackets, in any case,
+// mood is the word in lower case and text is what follows without blanks in
+// front. Otherwise mood is null and the text is unchanged; no text at all
+// gives ''.
 export function splitMood(text) {
   const t = String(text ?? '');
-  const m = t.match(new RegExp(`^\\s*\\[(${MOODS.join('|')})\\]`, 'i'));
+  const words = MOODS.concat(knownMoves).join('|');
+  const m = t.match(new RegExp(`^\\s*\\[(${words})\\]`, 'i'));
   if (!m) return {mood: null, text: t};
   return {mood: m[1].toLowerCase(), text: t.slice(m[0].length).replace(/^\s+/, '')};
 }

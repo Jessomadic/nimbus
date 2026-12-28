@@ -23,6 +23,7 @@ export function createSession({connection, hear, speak, answer, codec,
   later = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
   cancel = t => clearTimeout(t),
   onListen = () => {},
+  shows = () => true, // step 52: which words the screen can show
   wake = null}) { // step 16b: called when the state changes to listening; step 46: the second check of the word
   let state = 'idle';
   let withWord = false; // the listening waits for his name
@@ -376,6 +377,9 @@ export function createSession({connection, hear, speak, answer, codec,
         // he talks. An old question or an ended one is ignored.
         onMood: word => {
           if (mine !== turn || over || moodTaken) return;
+          // Step 52: a word the screen can not show is ignored; it does not
+          // take the place of the next one.
+          if (!shows(word)) return;
           moodTaken = true;
           moodWord = word;
           if (state === 'talking') { const w = moodWord; moodWord = null; connection.send({type: 'llm', emotion: w}); }

@@ -1,7 +1,7 @@
 // Tests of runtime/voice/words.js (Lumos Display, step 11).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {afterWake, findWake, repair, needsFull, quit, parts, MOODS, splitMood} from '../runtime/voice/words.js';
+import {afterWake, findWake, repair, needsFull, quit, parts, MOODS, splitMood, setMoves, movesNote} from '../runtime/voice/words.js';
 
 test('afterWake finds the name and keeps what follows', () => {
   assert.deepEqual(afterWake('Lumos, what is the time?'), {woken: true, rest: 'what is the time?'});
@@ -124,6 +124,44 @@ test('step 44: splitMood takes the feeling word at the beginning', () => {
   assert.deepEqual(splitMood(''), {mood: null, text: ''});
   assert.deepEqual(splitMood(null), {mood: null, text: ''});
   assert.deepEqual(splitMood(undefined), {mood: null, text: ''});
+});
+
+test('step 52: setMoves keeps only known names and usable card entries', () => {
+  setMoves([], []);
+  assert.equal(movesNote(), '');
+  setMoves(['good_night', 'wave', 'Big', 'a|b', '.*', 'happy', 'x'.repeat(20), 'ok_move'], [
+    {name: 'good_night', when: 'he says good night'},
+    {name: 'wave', when: ''}, // no note: not offered
+    {name: 'Big', when: 'x'}, // not a known name
+    {name: 'happy', when: 'x'}, // a feeling, not a movement
+    {name: 'unknown', when: 'x'}, // not on the kept list
+    {name: 'wave', when: 'he says hello'},
+  ]);
+  assert.equal(movesNote(), ' You can also begin with one of these when it fits: [good_night] (he says good night), [wave] (he says hello).');
+  // A known movement is a word even when it is not on the card.
+  setMoves(['wave'], []);
+  assert.equal(movesNote(), '');
+  assert.deepEqual(splitMood('[Wave] Hi.'), {mood: 'wave', text: 'Hi.'});
+  setMoves([], []); // the next call forgets everything
+  assert.deepEqual(splitMood('[wave] Hi.'), {mood: null, text: '[wave] Hi.'});
+});
+
+test('step 52: splitMood takes the movement words, the feelings stay the six', () => {
+  setMoves(['good_night', 'wave'], []);
+  assert.deepEqual(splitMood(' [Good_Night] Sleep well.'), {mood: 'good_night', text: 'Sleep well.'});
+  assert.deepEqual(splitMood('[wave] Hello.'), {mood: 'wave', text: 'Hello.'});
+  for (const t of ['[a|b] x', '[a] x', '[xyz] x', '[big] x', 'I [wave] x']) {
+    assert.deepEqual(splitMood(t), {mood: null, text: t}, t);
+  }
+  assert.deepEqual(MOODS, ['happy', 'excited', 'proud', 'confused', 'sorry', 'surprised']);
+  setMoves([], []);
+});
+
+test('step 52: at most the first 40 usable movements are offered', () => {
+  const names = Array.from({length: 60}, (_, i) => 'm' + i);
+  setMoves(names, names.map(n => ({name: n, when: 'x'})));
+  assert.equal(movesNote().match(/\[/g).length, 40);
+  setMoves([], []);
 });
 
 test('parts splits at the first line of three dashes', () => {
