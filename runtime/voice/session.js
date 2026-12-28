@@ -24,6 +24,7 @@ export function createSession({connection, hear, speak, answer, codec,
   cancel = t => clearTimeout(t),
   onListen = () => {},
   shows = () => true, // step 52: which words the screen can show
+  soundOf = () => null, // the sound of a movement: 24,000 samples per second, or null
   wake = null}) { // step 16b: called when the state changes to listening; step 46: the second check of the word
   let state = 'idle';
   let withWord = false; // the listening waits for his name
@@ -55,13 +56,19 @@ export function createSession({connection, hear, speak, answer, codec,
   let pendNoTail = false; // step 46: the waiting evaluate gets no tail (listen stop)
   let hidden = false; // step 46: listening inside, but the screen never saw it
 
+  // A movement with a sound of its own: the sound is mixed into his voice, and the movement waits until exactly that is heard.
+  function showMood(word) {
+    let samples = null; try { samples = soundOf(word); } catch { /* without a sound */ }
+    const wait = samples && player ? player.effect(samples) : 0, mine = turn, go = () => connection.send({type: 'llm', emotion: word});
+    if (wait > 0) later(() => { if (mine === turn && !stopped && state === 'talking') go(); }, wait); else go();
+  }
   function setState(next, force) {
     // Step 46: force sends the state once more although it did not change.
     if (stopped || (state === next && !force)) return; // step 18c: a stopped session sends nothing
     state = next;
     connection.send({type: 'llm', emotion: next});
     // Step 44: the kept feeling goes right after the talking state was sent.
-    if (next === 'talking' && moodWord) { const w = moodWord; moodWord = null; connection.send({type: 'llm', emotion: w}); }
+    if (next === 'talking' && moodWord) { const w = moodWord; moodWord = null; showMood(w); }
     if (next === 'listening') { try { onListen(); } catch {} } // step 16b: an error is ignored
   }
 
@@ -382,7 +389,7 @@ export function createSession({connection, hear, speak, answer, codec,
           if (!shows(word)) return;
           moodTaken = true;
           moodWord = word;
-          if (state === 'talking') { const w = moodWord; moodWord = null; connection.send({type: 'llm', emotion: w}); }
+          if (state === 'talking') { const w = moodWord; moodWord = null; showMood(w); }
         },
       }));
     } catch {

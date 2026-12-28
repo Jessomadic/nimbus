@@ -15,6 +15,18 @@ export const NAME = /^[a-z0-9_]{1,19}$/;
 const PACK_MIN = 72, PACK_MAX = 512 * 1024 * 1024; // a movement is this long at least, that long at most
 const HEAD = 48; // bytes read to check the magic, the count and the inner name
 
+export function samplesOf(b) {
+  if (b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WAVE') return null;
+  let right = false;
+  for (let at = 12; at + 8 <= b.length;) {
+    const id = b.toString('latin1', at, at + 4), size = b.readUInt32LE(at + 4), from = at + 8;
+    if (id === 'fmt ') right = b.readUInt16LE(from) === 1 && b.readUInt16LE(from + 2) === 1 && b.readUInt32LE(from + 4) === 24000 && b.readUInt16LE(from + 14) === 16;
+    if (id === 'data') { if (!right) return null; const n = Math.min(size, b.length - from) >> 1, out = new Int16Array(n); for (let i = 0; i < n; i += 1) out[i] = b.readInt16LE(from + i * 2); return n ? out : null; }
+    at = from + size + size % 2;
+  }
+  return null;
+}
+
 export function createMoves({dir}) {
   // One entry per file: the size and mtimeMs it was checked with, plus the
   // promise for its answer. An unchanged file is never read again; a null
@@ -122,5 +134,18 @@ export function createMoves({dir}) {
     } catch { return null; }
   }
 
-  return {list, one};
+  // The sound of a movement, <name>.wav beside its files: 16 bit, one channel, 24,000 per second, at most 12 seconds. Anything else is
+  // no sound. Remembered until the file changes; never throws.
+  const heard = new Map();
+  function sound(name) {
+    if (typeof name !== 'string' || !NAME.test(name)) return null;
+    try {
+      const file = path.join(dir, name + '.wav'), st = fs.statSync(file), key = st.size + ':' + st.mtimeMs, hit = heard.get(name);
+      if (hit?.key === key) return hit.samples;
+      let samples = null; if (st.isFile() && st.size > 44 && st.size <= 44 + 12 * 48000) samples = samplesOf(fs.readFileSync(file));
+      heard.set(name, {key, samples}); return samples;
+    } catch { return null; }
+  }
+
+  return {list, one, sound};
 }

@@ -149,7 +149,8 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
     const win=await windows(),references=collectReferences({configFile,dbFile,windows:win});
     // What a restore can install again is not saved. If that cannot be found out, it is saved like everything else.
     const prog=await findPrograms().catch(e=>({notes:['All programs are saved in the backup, because '+e.message]}));
-    const open=findUncovered({references,folders,leftOut,optional}),whole=wholeSetup({folders,leftOut:[...leftOut,...prog.leftOut??[]],references});
+    // covers: a restore brings it back although no saved folder holds it, for example the model files.
+    const open=findUncovered({references,folders,leftOut,optional:[...optional,...prog.covers??[]]}),whole=wholeSetup({folders,leftOut:[...leftOut,...prog.leftOut??[]],references});
     if(open.requiredMissing.length)problems.push('Missing folders: '+list5(open.requiredMissing));
     if(open.uncovered.length)problems.push('Not in the backup: '+list5(open.uncovered.map(u=>`${u.path} (${u.reason})`)));
     if(open.notNeeded.length)notes.push('Not saved, and not needed for Nimbus: '+list5(open.notNeeded.map(u=>u.path)));

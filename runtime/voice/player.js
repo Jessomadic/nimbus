@@ -41,6 +41,15 @@ const PACKET_SAMPLES = 1440; // 60 ms at 24,000 per second
 const PACKET_MS = 60;
 const SILENCE_PACKETS = 2; // 120 ms of silence between two sentences
 
+// The sound of a movement (2026-12-28, the hiccup) is mixed into his voice. effect(samples) begins with the next packet and returns
+// how many milliseconds later that packet is heard, so the movement can wait for it. It goes on in the pauses between sentences and to
+// its end when he has finished before. A second one takes the place of the first.
+export function mix(chunk, samples, from) {
+  const out = new Int16Array(chunk.length);
+  for (let i = 0; i < out.length; i += 1) out[i] = Math.max(-32768, Math.min(32767, chunk[i] + (samples[from + i] ?? 0)));
+  return out;
+}
+
 export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = () => {}, quietMs = 400, now = () => performance.now(), later = setTimeout, cancel = clearTimeout}) {
   const queue = []; // sentences that were said but not taken yet
   const controllers = new Set(); // signals of the speak calls that run
@@ -54,6 +63,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
   let heardAt = 0; // time when the last packet that went out has been heard
   let sendTimer = null; // timer of the next paced packet
   let quietTimer = null; // timer that reports the silence
+  let fx = null; // {samples, at}: the sound of a movement that is being mixed in
   let quietOn = false; // onQuiet(true) was called, onQuiet(false) is due
   let stopTimer = null; // timer of the stop message
   let resolveDone;
@@ -146,6 +156,23 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
     if (quietOn) { quietOn = false; try { onQuiet(false); } catch { /* ignored */ } }
   }
 
+  // Waits for `promise` (it never rejects). While the sound of a movement runs, silent packets carry it on; the silence is
+  // reported only after it.
+  async function during(promise) {
+    let over = false; promise.then(() => { over = true; });
+    await null; await null;
+    while (fx && started && !ended && !over) {
+      const due = heardAt - (ahead - 1) * PACKET_MS;
+      if (due > now()) {
+        await Promise.race([promise, sleepUntil(due)]);
+        if (over || ended) { if (sendTimer) { cancel(sendTimer); sendTimer = null; sleepResolve = null; } break; }
+      }
+      quietOff(); sendPacket({chunk: new Int16Array(PACKET_SAMPLES)});
+    }
+    if (!over && !ended) armQuiet(heardAt + quietMs);
+    return promise;
+  }
+
   // One packet goes out, with the markers that come before it.
   function sendPacket(packet) {
     if (!started) {
@@ -154,7 +181,9 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
       connection.send({type: 'tts', state: 'start'});
     }
     if (packet.start) connection.send({type: 'tts', state: 'sentence_start', text: packet.start});
-    connection.sound(encode(packet.chunk));
+    let chunk = packet.chunk;
+    if (fx) { chunk = mix(chunk, fx.samples, fx.at); fx.at += chunk.length; if (fx.at >= fx.samples.length) fx = null; }
+    connection.sound(encode(chunk));
     madeTotal += 1;
     heardAt = Math.max(heardAt, now()) + PACKET_MS; // step 12c: until when the screen has sound
   }
@@ -193,8 +222,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
         // Before finish() was called the player waits as long as it takes.
         if (!queue.length && !asked) {
           if (finished) break;
-          armQuiet(heardAt + quietMs); // step 12c: while it waits for a sentence
-          await waitEnd();
+          await during(waitEnd()); // step 12c: while it waits for a sentence
           if (ended) break;
           continue;
         }
@@ -202,8 +230,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
         if (asked && asked.text === queue[0]) { item = asked; asked = null; queue.shift(); }
         else item = startSpeak(queue.shift());
         prepare(); // step 12c: the sentence behind is asked for at once
-        armQuiet(heardAt + quietMs); // step 12c: while it waits for the sound
-        const buffer = await item.promise; // never throws: a failed speak is null
+        const buffer = await during(item.promise); // never throws: a failed speak is null; step 12c: the silence is reported
         if (ended) break;
         const packets = packetsOf(buffer, item.text);
         if (!packets.length) { missedSentence = true; continue; } // step 42: the sentence is left out
@@ -221,6 +248,10 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
       }
       if (ended) return;
       if (!started) { finishEnd('silent'); return; } // nothing could be spoken
+      while (fx && !ended) { // the sound of the movement is longer than what he said
+        const due = heardAt - (ahead - 1) * PACKET_MS; if (due > now()) { await sleepUntil(due); if (ended) return; }
+        sendPacket({chunk: new Int16Array(PACKET_SAMPLES)});
+      }
       // The stop comes when the last packet has been heard.
       await sleepUntil(heardAt);
       if (ended) return;
@@ -238,6 +269,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
     // Step 42: true when at least one sentence could not be spoken and was
     // left out; otherwise false.
     missed: () => missedSentence,
+    effect(samples) { if (ended || !samples?.length) return 0; fx = {samples, at: 0}; return Math.max(0, heardAt - now()); },
     say(text) {
       if (ended) return;
       queue.push(text);

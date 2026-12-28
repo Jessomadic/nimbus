@@ -26,7 +26,8 @@ export function variablePaths(text, env) {
   for (const m of text.matchAll(/environ\.get\(["'](\w+)["']\)\s*or\s*[\w.]+\([^()]*\)\s*,\s*["']([^"'*?<>|:%$]+)["']/gi)) add(m[1], [m[2]]);
   return out;
 }
-export const ownRoots = (nimbus) => ['runtime', 'bin', 'scripts', 'restore', 'data/skills', 'data/host-tools', 'data/tools', 'data/lumos/connectors', 'data/voice', 'data/projects'].map((n) => w32.join(nimbus, n));
+// Not "restore": it names places on the new computer.
+export const ownRoots = (nimbus) => ['runtime', 'bin', 'scripts', 'data/skills', 'data/host-tools', 'data/tools', 'data/lumos/connectors', 'data/voice', 'data/projects'].map((n) => w32.join(nimbus, n));
 
 // covered: folders of the backup and what a restore installs or fetches again. known: places the owner decided about.
 export function findGaps({ roots, covered, leftOut = [], known = [], env = process.env, exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } }, real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } } }) {
@@ -38,7 +39,8 @@ export function findGaps({ roots, covered, leftOut = [], known = [], env = proce
       const p = path.join(dir, e.name); if (e.isSymbolicLink()) continue;
       // A copy of a whole repository, for example a second checkout, is read where it is in use.
       if (e.isDirectory()) { if (!SKIP.test(e.name) && !leftOut.some((l) => inside(p, l)) && !(dir !== roots[0] && fs.existsSync(path.join(p, '.git')) && fs.existsSync(path.join(p, 'server.js')))) walk(p); continue; }
-      if (!READ.test(e.name)) continue;
+      // The start files of a Python environment keep the place where it was made first.
+      if (!READ.test(e.name) || /^(activate|deactivate)\b/i.test(e.name)) continue;
       try { if (fs.statSync(p).size <= MAX) look(fs.readFileSync(p, 'utf8'), p); } catch { /* gone in the meantime */ }
     }
   };

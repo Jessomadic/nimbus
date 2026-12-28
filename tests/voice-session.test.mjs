@@ -39,6 +39,7 @@ function setup(o = {}) {
   conn.sound = () => {};
   const texts = [...(o.texts || [])];
   const s = createSession({
+    ...(o.soundOf ? {soundOf: o.soundOf} : {}),
     connection: conn,
     hear: o.hearThrows ? () => { throw new Error('no service'); }
       : async b => { heard.push(b.length); const t = texts.shift(); if (t instanceof Error) throw t; return typeof t === 'function' ? t() : t ?? ''; },
@@ -885,4 +886,13 @@ test('step 46 rule 7: the endpoint result nothing and the 8 s of silence end the
   assert.ok(f.all[1].stopped, 'the 8 s of silence end the check');
   assert.deepEqual(y.states(), ['idle']);
   y.s.stop();
+});
+
+test('a movement with a sound of its own: at the beginning both at once, later the movement waits until the sound is heard', async () => {
+  const fx = new Int16Array(24000).fill(700), asks = [];
+  const early = setup({texts: ["Lumos, what's the weather?"], soundOf: w => { asks.push(w); return w === 'hiccup' ? fx : null; }, answer: async (t, a) => { a.onMood('hiccup'); return 'One. Two three.'; }});
+  early.msg(wake); await early.say(); await early.c.go(3000); const e = emos(early); assert.equal(e[e.indexOf('talking') + 1], 'hiccup'); assert.deepEqual(asks, ['hiccup']); early.s.stop();
+  let give; const when = [], late = setup({texts: ["Lumos, what's the weather?"], soundOf: () => fx, answer: (t, a) => new Promise(r => { a.onText('This is a long first sentence. '); give = () => { when.push(late.c.now()); a.onMood('hiccup'); }; late.c.later(() => r('This is a long first sentence. And more.'), 5000); })});
+  late.msg(wake); await late.say(); for (let i = 0; i < 100 && !emos(late).includes('talking'); i += 1) await late.c.go(20);
+  give(); const now = emos(late).includes('hiccup'); await late.c.go(600); assert.equal(now, false, 'not before its sound'); assert.ok(emos(late).includes('hiccup'), 'with its sound'); late.s.stop();
 });

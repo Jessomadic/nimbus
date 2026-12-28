@@ -153,3 +153,12 @@ test('a file that changes while it is read is left out this time', async t => {
   }
   assert.equal((await m.list()).length, 1, 'and the next call sees the settled file');
 });
+
+test('the sound beside a movement: only 16 bit, one channel, 24,000 per second; a new file is read again', async t => {
+  const {createMoves: make} = await import('../runtime/voice/moves.js'), fsx = await import('node:fs'), osx = await import('node:os'), px = await import('node:path');
+  const dir = fsx.mkdtempSync(px.join(osx.tmpdir(), 'moves-sound-')); t.after(() => fsx.rmSync(dir, {recursive: true, force: true}));
+  const wav = (rate, values, channels = 1) => { const b = Buffer.alloc(44 + values.length * 2); b.write('RIFF', 0); b.writeUInt32LE(36 + values.length * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(channels, 22); b.writeUInt32LE(rate, 24); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(values.length * 2, 40); values.forEach((v, i) => b.writeInt16LE(v, 44 + i * 2)); return b; };
+  const put = (n, b) => fsx.writeFileSync(px.join(dir, n + '.wav'), b), m = make({dir}); put('hiccup', wav(24000, [1, -2, 3])); put('slow', wav(16000, [1])); put('two', wav(24000, [1, 2], 2)); put('broken', 'x'.repeat(99));
+  assert.deepEqual([...m.sound('hiccup')], [1, -2, 3]); assert.equal(m.sound('hiccup'), m.sound('hiccup')); for (const n of ['slow', 'two', 'broken', 'none', '../hiccup', null]) assert.equal(m.sound(n), null, String(n));
+  put('hiccup', wav(24000, [7, 7, 7, 7])); assert.equal(m.sound('hiccup').length, 4); assert.deepEqual(await m.list(), []);
+});

@@ -350,3 +350,25 @@ test('an error of onQuiet is ignored and stop leaves nothing behind', async () =
   assert.deepEqual(w, [true, false], 'nothing is reported after stop');
   assert.equal(a.c.timers.size, 0, 'no timer stays after stop');
 });
+
+// 2026-12-28: a movement can have a sound of its own, the hiccup was the first.
+const effectSetup = speech => {
+  const c = clock(), out = [], sent = [];
+  const p = createPlayer({connection: {send: m => sent.push([c.now(), m.state ?? m.type]), sound: b => out.push([c.now(), b])}, speak: async t => speech(t, c), encode: a => Int16Array.from(a), ...c, onQuiet: q => sent.push([c.now(), 'quiet ' + q])});
+  return {c, out, sent, p, all: () => out.flatMap(([, b]) => [...b])};
+};
+test('the sound of a movement is mixed in from the next packet, together with his voice', async () => {
+  const x = effectSetup(() => pcm(600, 1000)); const fx = new Int16Array(2880).fill(500); assert.equal(x.p.effect(fx), 0);
+  x.p.say('Hello.'); x.p.finish(); await x.c.go(2000); const a = x.all();
+  assert.equal(a[0], 1500); assert.equal(a[2879], 1500); assert.equal(a[2880], 1000); assert.equal(await x.p.done, 'played'); assert.equal(a.length, 14400);
+});
+test('it goes on to its end when he said less, and in a pause between two sentences', async () => {
+  const x = effectSetup(() => pcm(120, 1000)); x.p.effect(new Int16Array(24000).fill(500)); x.p.say('Hi.'); x.p.finish(); await x.c.go(3000);
+  const a = x.all(); assert.equal(a.length, 24480); assert.equal(a[2880], 500); assert.equal(a[23999], 500); assert.equal(await x.p.done, 'played');
+  const y = effectSetup((t, c) => t === 'One.' ? pcm(120, 1000) : new Promise(r => c.later(() => r(pcm(120, 1000)), 900))); y.p.effect(new Int16Array(24000 * 2).fill(500)); y.p.say('One.'); await y.c.go(100); y.p.say('Two.'); y.p.finish(); await y.c.go(4000);
+  const b = y.all(), holes = b.slice(0, 48000).filter(v => v < 500).length; assert.equal(holes, 0, 'no hole in the sound'); assert.ok(b.includes(1500)); assert.ok(!y.sent.some(([, s]) => s === 'quiet true'), 'no thoughtful face in the middle of the movement'); assert.equal(await y.p.done, 'played');
+});
+test('while he talks it says how much later it is heard, it never gets too loud, and stop ends it', async () => {
+  const x = effectSetup(() => pcm(3000, 30000)); x.p.say('Long.'); await x.c.go(300); const wait = x.p.effect(new Int16Array(24000).fill(9000)); assert.ok(wait > 0 && wait <= 480, String(wait));
+  await x.c.go(600); assert.ok(x.all().includes(32767) && !x.all().some(v => v < 0)); x.p.stop(); const n = x.out.length; await x.c.go(3000); assert.equal(x.out.length, n); assert.equal(await x.p.done, 'stopped'); assert.equal(x.p.effect(new Int16Array(9)), 0);
+});

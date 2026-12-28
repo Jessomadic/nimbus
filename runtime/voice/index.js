@@ -313,6 +313,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         // Step 53: the screen may show the six feelings and a movement that is
         // on the card of this very connection.
         shows: name => MOODS.includes(name) || canShow(entry, name),
+        soundOf: name => moves.sound(name),
       });
       attached = true;
       for (const [ev, arg] of held.splice(0)) conn.emit(ev, arg);
