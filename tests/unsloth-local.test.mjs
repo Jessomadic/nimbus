@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {usageTotals} from '../runtime/usage.js';
+import {inspectImage} from '../runtime/workbench.js';
 import http from 'node:http';
 import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
@@ -114,6 +115,15 @@ test('pure thinking is ended after a while and handed back whole; an answer that
   // The owner stopping the task stays a stop.
   f.s.stream=[[0,many(100,()=>({reasoning_content:'t '}))],[60000,'']];const stop=new AbortController();setTimeout(()=>stop.abort(new Error('stopped by the owner')),200);
   await assert.rejects(localChat(user,{c,guard:noGuard,onProgress(){},signal:stop.signal}),e=>e.kind!=='thinking');
+});
+test('whoever judges a picture gets twice the room to think, but never more than one answer holds',async t=>{
+  const piece=delta=>'data: '+JSON.stringify({model:'m/one',choices:[{delta}]})+'\n\n',long=n=>[[0,Array.from({length:n},(_,i)=>piece({reasoning_content:'t'+i+' '})).join('')],[60000,piece({content:'too late'})]];
+  const f=await fake({loaded:['m/one'],ctx:65536,stream:long(9000)});t.after(f.close);const c=cfg(f.port),dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-look-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'a.png');fs.writeFileSync(file,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64'));
+  const looked=[...user,{role:'assistant',content:'',tool_calls:[{id:'v1',type:'function',function:{name:'view_image',arguments:'{}'}}]},{role:'tool',tool_call_id:'v1',content:JSON.stringify(inspectImage(file))}];
+  const thought=async(messages,o={})=>(await localChat(messages,{c,guard:noGuard,onProgress(){},...o}).then(()=>null,e=>e)).usage.completion_tokens,near=(n,want)=>assert.ok(n>want&&n<want+900,n+' instead of '+want);
+  near(await thought(user),4000);near(await thought(looked),8000);near(await thought(looked,{thinkingTokens:2000}),4000);near(await thought(looked,{thinkingTokens:7000}),8240);
+  fs.appendFileSync(file,'x');near(await thought(looked),4000);
 });
 test('concurrent callers share one server probe and one model load',async t=>{
   const f=await fake({loadDelay:150});t.after(f.close);

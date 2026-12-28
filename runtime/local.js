@@ -151,7 +151,10 @@ export async function localChat(messages, { model, tools, jsonSchema, signal, gu
     onProgress?.({ phase: 'reading', model: selected });
     if (answer) Object.assign(body, { stream: true, stream_options: { include_usage: true }, return_progress: true });
     const enough = new AbortController();
-    const listen = text => { answer.push(text); if (think && !jsonSchema && answer.thought().tokens > thinkingTokens) enough.abort(); };
+    // Judging pictures needs more room than code, for which the limit was measured: in task 3446 all six thoughts that were cut
+    // came right after a look at 24 pictures, and the fault in them stayed. It stays inside what is reserved for one answer.
+    const room = visual.some(v => Array.isArray(v.content)) ? Math.max(thinkingTokens, Math.min(thinkingTokens * 2, reserve - 2000)) : thinkingTokens;
+    const listen = text => { answer.push(text); if (think && !jsonSchema && answer.thought().tokens > room) enough.abort(); };
     live?.restart(); // what comes now is the answer; nothing written before this request counts
     const response = await unslothFetch(c, '/v1/chat/completions', { method: 'POST', body, signal: signal ? AbortSignal.any([signal, enough.signal]) : enough.signal, ...(answer ? { onText: listen } : {}) }).catch(error => {
       if (!enough.signal.aborted || signal?.aborted) throw error;
