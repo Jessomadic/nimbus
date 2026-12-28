@@ -138,8 +138,8 @@ try {
     & $restic restore --no-lock "$($run.files):$from" --target $target --exclude-xattr '*' @more 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\[') { Write-Host "`r      $l   " -NoNewline } elseif ($l -match 'error|fatal|ignoring') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $l } }
     $code = $LASTEXITCODE; $ErrorActionPreference = $old; Write-Host ''; return $code
   }
-  function Get-Children([string]$from) {
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $out = & $restic ls --no-lock --json "$($run.files):$from" / 2>$null; $code = $LASTEXITCODE; $ErrorActionPreference = $old
+  function Get-Children([string]$from, [bool]$all) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $more = @(); if ($all) { $more = @('--recursive') }; $out = & $restic ls --no-lock --json @more "$($run.files):$from" / 2>$null; $code = $LASTEXITCODE; $ErrorActionPreference = $old
     if ($code -ne 0) { throw "The list of $from could not be read (restic code $code)." }
     return @($out | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.path -and $_.path -ne '/' })
   }
@@ -178,13 +178,19 @@ try {
     foreach ($x in @($active | Where-Object { $_.process.HasExited })) {
       $active = @($active | Where-Object { $_ -ne $x }); $finished++
       if ($x.process.ExitCode -ne 0 -or (Test-Path -LiteralPath "$($x.note).failed")) {
+        # Windows' tar leaves out names with letters that the language of this PC does not have, for example Chinese ones, and does the rest. Only those are missing then.
+        $said1 = @(Get-Content -LiteralPath "$($x.note).tar" -ErrorAction SilentlyContinue | Where-Object { $_ -and $_ -notmatch 'empty or unreadable filename|Error exit delayed' })
+        if (-not $said1.Count -and -not (Test-Path -LiteralPath "$($x.note).failed")) { $x | Add-Member -Force names @(Get-Children $x.from $true | Where-Object { $_.type -ne 'dir' -and $_.path -match '[^\x20-\x7e]' } | ForEach-Object { $_.path }) }
+        if ($x.names) { $slow.Add($x); continue }
         foreach ($f in 'restic', 'tar') { Get-Content -LiteralPath "$($x.note).$f" -TotalCount 20 -ErrorAction SilentlyContinue | ForEach-Object { Add-Content -LiteralPath $log -Encoding UTF8 -Value "      $_" } }
         Say "   ! $($x.target) did not come back completely; it is done again the slow way" 'Yellow'; $slow.Add($x)
       }
     }
     if (((Get-Date) - $said).TotalSeconds -ge 60) { $said = Get-Date; Say "   $finished of $($parts.Count) parts are done; now: $((@($active | ForEach-Object { Split-Path -Leaf $_.target })) -join ', ')" }
   }
-  foreach ($x in $slow) { Say "   $($x.target)"; $code = Restore-Plain $x.from $x.target; if ($code -ne 0) { $problems.Add("Some files in $($x.target) could not be restored (see $log)"); Say "      restic code $code" 'Yellow' } }
+  foreach ($x in $slow) {
+    $only = @(); if ($x.names) { Say "   $($x.names.Count) files with unusual names in $($x.target)"; foreach ($f in $x.names) { $only += @('--include', ($f -replace '([\[*?])', '[$1]')) } } else { Say "   $($x.target)" }
+    $code = Restore-Plain $x.from $x.target $only; if ($code -ne 0) { $problems.Add("Some files in $($x.target) could not be restored (see $log)"); Say "      restic code $code" 'Yellow' } }
   Say "   All $($parts.Count) parts are done"
   return $slow.ToArray()
   }
@@ -216,7 +222,7 @@ try {
   # and runs without those rights: so the folders must belong to this user.
   foreach ($p in $info.paths) { $q = Get-RealPlace $p; if ($p -notlike "$env:ProgramFiles*" -and $p -notlike "${env:ProgramFiles(x86)}*" -and $p -notlike "$env:ProgramData*") { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & icacls.exe $q /setowner "*$($me.User.Value)" /C /Q 2>&1 | Out-Null; $ErrorActionPreference = $old }; Reset-Rights $q $false }
   # Only what came the slow way brought rights of the old PC; everything else has those of its folder already.
-  foreach ($x in $slow) { Reset-Rights (Get-RealPlace $x.target) $true }
+  foreach ($x in $slow) { if ($x.names) { foreach ($f in $x.names) { $f = (Get-RealPlace $x.target) + $f.Replace('/', '\'); Reset-Rights $f $false; Reset-Rights (Split-Path -Parent $f) $false } } else { Reset-Rights (Get-RealPlace $x.target) $true } }
   $node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
   $env:NIMBUS_RESTORE = (@{ backup = $Backup; repo = $repo; restic = $restic } | ConvertTo-Json -Compress)
   $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $done = ($key | & $node --no-warnings (Join-Path $PSScriptRoot 'finish.mjs') 2>> "$log.errors.txt") -join "`n"; $ErrorActionPreference = $old

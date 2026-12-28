@@ -84,7 +84,7 @@ foreach($c in ($env:C|ConvertFrom-Json)){$h=@{};foreach($p in $c.states.PSObject
 
 test('P8 the files come back complete, also from a split folder, with long names, and a part that fails goes the slow way',{timeout:120000},async t=>{
   const s=pc(t),key=randomBytes(32),long='d'.repeat(60),put=(n,d)=>{const f='\\\\?\\'+s.p('N',...n.split('/'));fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,d);fs.utimesSync(f,1e9,1e9);};
-  const files={'root.txt':'1','data/loose [1].txt':'2','data/bots/7/a b.txt':'3','data/bots/top.txt':'4','data/other/\u00e4\u00f6 & (x).txt':'5','.git/HEAD':'6','data/50% off/in.txt':'7',['data/hermes/'+Array(6).fill(long).join('/')+'/deep.txt']:'8','data/bots/broken/x.txt':'9'};
+  const files={'root.txt':'1','data/loose [1].txt':'2','data/bots/7/a b.txt':'3','data/bots/top.txt':'4','data/other/\u00e4\u00f6 & (x).txt':'5','.git/HEAD':'6','data/50% off/in.txt':'7',['data/hermes/'+Array(6).fill(long).join('/')+'/deep.txt']:'8','data/bots/broken/x.txt':'9','data/bots/8/\u754c [1] \ud83d\ude00/\u4e16.txt':'10','data/bots/8/plain.txt':'11'};
   for(const [n,d] of Object.entries(files))put(n,d);fs.mkdirSync(s.p('N/data/bots/7/empty'));put('../one.json','{}');put('../two.json','{}');
   const store=openRestic({exe,repo:s.p('repo'),key,cacheDir:s.p('cache')});await store.open();const snap=await store.backup({paths:[s.p('N'),s.p('one.json')]});
   const script=path.join(ROOT,'restore','Restore-Nimbus.ps1'),info={paths:[s.p('N'),s.p('one.json')],singleFiles:[s.p('one.json')],setup:{nimbus:s.p('N')}};
@@ -92,10 +92,10 @@ test('P8 the files come back complete, also from a split folder, with long names
   const code=`$ErrorActionPreference='Stop';$a=[Management.Automation.Language.Parser]::ParseFile($env:S,[ref]$null,[ref]$null);foreach($n in 'Restore-Files','ConvertTo-StorePath'){. ([scriptblock]::Create($a.Find({param($x)$x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n},$true).Extent.Text))}
 [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;function Say([string]$t,[string]$c){Write-Host $t};function Get-Place([string]$p){return $p.Replace($env:R,$env:R+'\\PC2')};$info=$env:I|ConvertFrom-Json;$run=@{files=$env:F};$restic=$env:X;$log=$env:R+'\\log.txt';$problems=New-Object Collections.Generic.List[string]
 $place=Get-Place ($info.setup.nimbus+'\\data\\bots\\broken');New-Item -ItemType Directory $place -Force|Out-Null;New-Item -ItemType Directory ($place+'\\x.txt') -Force|Out-Null;Set-Content ($place+'\\x.txt\\in the way') 1
-$slow=@(Restore-Files);'RESULT '+(@{slow=@($slow|%{$_.target});problems=@($problems)}|ConvertTo-Json -Compress)`;
+$slow=@(Restore-Files);'RESULT '+(@{names=@($slow|?{$_.names}|%{$_.names.Count});slow=@($slow|?{-not $_.names}|%{$_.target});problems=@($problems)}|ConvertTo-Json -Compress)`;
   const r=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-Command',code],{encoding:'utf8',windowsHide:true,env:{...process.env,S:script,R:fs.realpathSync.native(s.p('.')),I:JSON.stringify(info),F:snap.id,X:exe,RESTIC_PASSWORD:key.toString('base64'),RESTIC_REPOSITORY:s.p('repo'),RESTIC_CACHE_DIR:s.p('cache')}});
   assert.equal(r.status,0,r.stdout+r.stderr);const out=JSON.parse(r.stdout.split('RESULT ')[1]);
-  assert.deepEqual(out.slow.map(x=>path.basename(x)).sort(),['50% off','broken']);
+  assert.deepEqual(out.slow.map(x=>path.basename(x)).sort(),['50% off','broken']);assert.deepEqual(out.names,[1],'only the names that tar cannot write are done again');
   for(const [n,d] of Object.entries(files)){if(n.includes('broken'))continue;const f='\\\\?\\'+s.p('PC2','N',...n.split('/'));assert.equal(fs.readFileSync(f,'utf8'),d,n);assert.equal(fs.statSync(f).mtimeMs,1e12,n);}
   assert.ok(fs.existsSync(s.p('PC2/N/data/bots/7/empty')));assert.ok(fs.existsSync(s.p('PC2/one.json')));assert.equal(fs.existsSync(s.p('PC2/two.json')),false);
   assert.ok(out.problems.some(x=>x.includes('broken'))||fs.readFileSync(s.p('PC2/N/data/bots/broken/x.txt'),'utf8')==='9','what does not come back is told');
