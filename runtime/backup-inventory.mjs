@@ -79,6 +79,7 @@ function defaultFolders({home, nimbus, lumos, systemDrive = 'C:'}) {
     ['unsloth', home+'\\.unsloth', false],
     ['nimbus-local', home+'\\AppData\\Local\\Nimbus', false],
     ['openhumanpilot', home+'\\AppData\\Local\\OpenHumanPilot', false],
+    ['affirm-bridge', home+'\\AppData\\Local\\NimbusAffirmBridge', false],
   ];
   return L.map(([name,p,required]) => ({name, path: norm(p), required}));
 }
@@ -314,7 +315,9 @@ $startup = foreach ($k in 'HKCU','HKLM') {
   $run = Get-ItemProperty ($k + ':\\Software\\Microsoft\\Windows\\CurrentVersion\\Run') -ErrorAction SilentlyContinue
   if ($run) { $run.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { @{ hive=$k; name=$_.Name; command="$($_.Value)" } } }
 }
+$chromeHosts = Get-ChildItem 'HKCU:\\Software\\Google\\Chrome\\NativeMessagingHosts' -ErrorAction SilentlyContinue | ForEach-Object { @{ name=$_.PSChildName; file="$($_.GetValue(''))" } }
 [pscustomobject]@{
+  chromeHosts=@($chromeHosts)
   tasks=@($tasks); services=@($svcs); firewall=@($rules); startup=@($startup)
   scripts=@{ machine="$(Get-ExecutionPolicy -Scope LocalMachine)"; user="$(Get-ExecutionPolicy -Scope CurrentUser)" }
   longPaths=((Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem').LongPathsEnabled -eq 1)
@@ -345,8 +348,10 @@ function readWindows({match = /nimbus|hermes|lumos|openbubbles|cloudflared|cua-d
     const services = (raw.services || []).filter(s => hit(s.name) || hit(s.display) || hit(s.command));
     const firewall = (raw.firewall || []).filter(r => hit(r.name) || hit(r.program) || /^Node\.js/i.test(String(r.name ?? '')));
     const startup = (raw.startup || []).filter(r => hit(r.name) || hit(r.command));
+    // Programs that Chrome may talk to, for example the bridge for paying by text.
+    const chromeHosts = (raw.chromeHosts || []).filter(r => hit(r.name));
     // scripts: a new Windows refuses to run PowerShell scripts, and Nimbus is started by one.
-    return {tasks, services, firewall, startup, scripts: raw.scripts ?? {}, longPaths: raw.longPaths === true, userPath: raw.userPath ?? '', machinePath: raw.machinePath ?? ''};
+    return {tasks, services, firewall, startup, chromeHosts, scripts: raw.scripts ?? {}, longPaths: raw.longPaths === true, userPath: raw.userPath ?? '', machinePath: raw.machinePath ?? ''};
   });
 }
 

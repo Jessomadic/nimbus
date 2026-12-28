@@ -131,7 +131,7 @@ async function tryRestore({store,stage,dbSnap,mainCopy,dbFile,fileSnap,configFil
 }
 
 export async function runBackup({store,type='manual',setup,configFile,dbFile,folders,leftOut,optional=[],stage,lockFile,
-  windows,credentials=async()=>[],programs:findPrograms=async()=>({}),unprotect,rules,onProgress=()=>{},signal,now=Date.now()}){
+  windows,credentials=async()=>[],programs:findPrograms=async()=>({}),gaps:findGaps=()=>[],unprotect,rules,onProgress=()=>{},signal,now=Date.now()}){
   const began=Date.now(),problems=[],notes=[],unlock=takeLock(lockFile);
   const clean=()=>fs.rmSync(stage,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   try{
@@ -154,6 +154,9 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
 
     if(prog.programs?.length)notes.push('Installed again by a restore, not saved: '+prog.programs.map(p=>`${p.name} (${p.version})`).join(', '));
     notes.push(...prog.notes??[]);
+    // New things that a restore would not bring back. The backup itself is fine, so it stays a good one; the owner hears of it.
+    let gaps=[];try{gaps=findGaps({folders,leftOut,programs:prog});}catch(e){notes.push('New things could not be looked for: '+e.message);}
+    gaps.push(...(prog.notes??[]).filter(n=>/would be missing after a restore/.test(n)).map(n=>({path:n,from:''})));
 
     // Databases in use are copied before the files, so that a copy is never newer than the files around it.
     const scan=await scanFolders({paths:whole.paths,exclude:whole.exclude,changedSince:now-2*DAY,onProgress,signal});
@@ -207,7 +210,7 @@ export async function runBackup({store,type='manual',setup,configFile,dbFile,fol
     await tryRestore({store,stage,dbSnap,mainCopy,dbFile,fileSnap,configFile,signSnap,signs});
 
     const result={ok:!problems.length,run,type,at:Date.now(),durationMs:Date.now()-began,files:fileSnap.files,bytes:fileSnap.bytes,newBytes:fileSnap.newBytes+dbSnap.newBytes,
-      checked:part,databases:dbs.copies.length,signIns:signs.count,problems,notes,unreadable:bad.lost.slice(0,200)};
+      checked:part,databases:dbs.copies.length,signIns:signs.count,problems,notes,gaps:gaps.slice(0,50),unreadable:bad.lost.slice(0,200)};
     await store.saveData({name:'result.json',data:Buffer.from(JSON.stringify(result)),tags:[...tags('result'),problems.length?'incomplete':'good']});
 
     // Old backups go only after a good one, and a problem with that never spoils the new backup.

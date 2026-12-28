@@ -860,6 +860,10 @@ function runBackup(type = 'manual') {
     setSetting('backup_last', JSON.stringify(r));
     if (r.run) setSetting('backup_last_saved', String(r.at));
     if (r.ok) setSetting('backup_last_ok', String(r.at));
+    // Something new that a restore from scratch would not bring back: told once for each thing.
+    const known = new Set(saved('backup_gaps') || []), fresh = (r.gaps || []).filter((g) => !known.has(g.path));
+    if (r.gaps) setSetting('backup_gaps', JSON.stringify(r.gaps.map((g) => g.path)));
+    if (fresh.length) addMessage(backupLead(), 'system', 'note', `⚠ New, and a restore from scratch would not bring it back yet: ${redact(fresh.map((g) => g.path + (g.from ? ` (used by ${g.from})` : '')).join(', '))}. It has to be added to the backup.`);
     // One notice when it starts failing or fails for another reason, and one when it works again.
     if (!r.ok && !again) addMessage(backupLead(), 'system', 'note', r.run ? `⚠ The backup was saved but is not complete: ${backupProblem(r)}` : `⚠ Backup failed: ${backupProblem(r)}. Nimbus tries again every hour.`);
     if (r.ok && before?.ok === false) addMessage(backupLead(), 'system', 'note', `Backups work again: ${Number(r.files).toLocaleString('en-US')} files are saved in ${r.target}.`);

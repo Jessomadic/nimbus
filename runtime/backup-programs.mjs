@@ -80,8 +80,8 @@ print(json.dumps(out))`;
 async function pool(items, size, work) { const open = [...items]; await Promise.all(Array.from({ length: size }, async () => { while (open.length) await work(open.shift()); })); }
 
 // Returns the programs a restore installs, and what the backup may therefore leave out.
-export async function findPrograms({ home, nimbus, cacheFile, programFiles = process.env.ProgramFiles || 'C:\\Program Files', programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', systemDrive = process.env.SystemDrive || 'C:', ask = fetch, list = recipes, windows = list === recipes }) {
-  const w = web(ask), known = readJson(cacheFile) ?? {}, cache = {}, programs = [], leftOut = [], notes = [];
+export async function findPrograms({ home, nimbus, cacheFile, programFiles = process.env.ProgramFiles || 'C:\\Program Files', programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', systemDrive = process.env.SystemDrive || 'C:', ask = fetch, models = [], list = recipes, windows = list === recipes }) {
+  const w = web(ask), known = readJson(cacheFile) ?? {}, cache = {}, programs = [], leftOut = [], notes = [], covers = [];
   // What was found once is asked for again only to see that it is still there. Without internet the last answer counts.
   const confirm = async (key, search, still) => {
     const old = known[key];
@@ -104,6 +104,35 @@ export async function findPrograms({ home, nimbus, cacheFile, programFiles = pro
     const version = /Version\s+REG_SZ\s+v(\d+\.\d+\.\d+)/.exec(await run('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64', '/v', 'Version']))?.[1];
     if (version) programs.push({ name: 'Visual C++ runtime', version, kind: 'runtime', stage: 'before', url: 'https://aka.ms/vc14/vc_redist.x64.exe', sha256: '', bytes: await w.size('https://aka.ms/vc14/vc_redist.x64.exe').catch(() => 0), signer: 'Microsoft Corporation', args: ['/install', '/quiet', '/norestart'] });
   } catch { /* not installed here, so nothing needs it */ }
+
+  // Blender draws the animations of Lumos. The Store and its maker offer the same version; a restore takes the one of the maker.
+  if (windows) try {
+    const base = path.join(programFiles, 'Blender Foundation'), own = names(base).map((e) => path.join(base, e.name, 'blender.exe')).filter(has).at(-1), store = path.join(home, 'AppData', 'Local', 'Microsoft', 'WindowsApps', 'blender-launcher.exe');
+    let version = null; if (own) version = /Blender (\d+\.\d+\.\d+)/.exec(await run(own, ['--version']))?.[1]; else { try { fs.lstatSync(store); version = /^(\d+\.\d+\.\d+)/.exec((await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-AppxPackage BlenderFoundation.Blender).Version'])).trim())?.[1]; } catch { /* not installed */ } }
+    if (version) {
+      const short = version.split('.').slice(0, 2).join('.'), web1 = `https://download.blender.org/release/Blender${short}/`, file = `blender-${version}-windows-x64.msi`, target = path.join(base, 'Blender ' + short);
+      const found = await confirm('Blender ' + version, async () => { const line = (await w.text(`${web1}blender-${version}.sha256`)).split('\n').find((l) => l.trim().endsWith('  ' + file)); if (!line) throw new Gone('it is not offered any more'); return { url: web1 + file, sha256: line.trim().split(/\s+/)[0], bytes: await w.size(web1 + file) }; }, (old) => w.size(old.url));
+      programs.push({ name: 'Blender', version, kind: 'msi', stage: 'before', target, exe: path.join(target, 'blender.exe'), ask: ['--version'], ...found }); covers.push(store, base);
+    }
+  } catch (e) { notes.push(`Blender would be missing after a restore, because ${e.message}`); }
+
+  // Google offers only its newest Chrome, and that one fits: paying by text runs in it.
+  const chrome = path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe');
+  if (windows && has(chrome)) try {
+    const version = names(path.dirname(chrome)).map((e) => e.name).filter((n) => /^\d+\.\d+\.\d+\.\d+$/.test(n)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1), url = 'https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi';
+    if (version) { programs.push({ name: 'Chrome', version, kind: 'msi', newer: true, stage: 'before', target: path.dirname(chrome), exe: chrome, ask: [], url, sha256: '', bytes: await w.size(url).catch(() => 0), signer: 'Google LLC' }); covers.push(path.join(programFiles, 'Google')); }
+  } catch (e) { notes.push(`Chrome would be missing after a restore, because ${e.message}`); }
+
+  // The model files of this PC are large and can be had again: exactly the same revision, with the checksum of its maker.
+  for (const file of new Set(models.filter(Boolean))) try {
+    const m = /[\\/]hub[\\/]models--(.+?)--(.+?)[\\/]snapshots[\\/]([0-9a-f]{40})[\\/](.+)$/i.exec(file); if (!m) throw new Error('nobody knows where it came from');
+    const [, org, repo, revision, rest] = m, inRepo = rest.replaceAll('\\', '/'), part = /-00001-of-(\d{5})(\.\w+)$/.exec(inRepo), wanted = part ? Array.from({ length: Number(part[1]) }, (_, i) => inRepo.replace(/-00001-of-/, `-${String(i + 1).padStart(5, '0')}-of-`)) : [inRepo];
+    const files = await confirm(`model ${org}/${repo} ${revision} ${inRepo}`, async () => {
+      const all = await w.json(`https://huggingface.co/api/models/${org}/${repo}/tree/${revision}?recursive=true`);
+      return wanted.map((n) => { const f = all.find((x) => x.path === n); if (!f?.lfs?.oid) throw new Gone('it is not offered any more'); return { url: `https://huggingface.co/${org}/${repo}/resolve/${revision}/${n}`, sha256: f.lfs.oid, bytes: f.size, to: path.join(file.slice(0, -rest.length), n) }; });
+    }, (old) => w.size(old[0].url));
+    programs.push({ name: 'Model ' + path.basename(file), version: revision.slice(0, 8), kind: 'files', stage: 'last', files, bytes: files.reduce((n, f) => n + f.bytes, 0) }); covers.push(...files.map((f) => f.to));
+  } catch (e) { notes.push(`The model ${path.basename(file)} would be missing after a restore, because ${e.message}`); }
 
   // Packages for Python: all of them can be had again, or Python stays in the backup as a whole.
   const python = programs.find((p) => p.name === 'Python');
@@ -139,5 +168,6 @@ export async function findPrograms({ home, nimbus, cacheFile, programFiles = pro
   }
   if (cacheFile) { await fsp.mkdir(path.dirname(cacheFile), { recursive: true }); await fsp.writeFile(cacheFile, JSON.stringify(cache)); }
   const order = ['Visual C++ runtime', 'Node', 'Git', 'GitHub CLI', 'Python', 'FFmpeg', 'cloudflared', 'Claude'], rank = (p) => (order.indexOf(p.name) + 1) || 99;
-  return { programs: programs.sort((a, b) => rank(a) - rank(b)), leftOut, notes: notes.sort() };
+  // covers: what a restore brings back although no saved folder holds it.
+  return { programs: programs.sort((a, b) => rank(a) - rank(b)), leftOut, notes: notes.sort(), covers };
 }

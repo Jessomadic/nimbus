@@ -22,6 +22,9 @@ function Get-ProgramVersion($p) {
 }
 function Get-RuntimeVersion { return "$((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue).Version)".TrimStart('v') }
 function Test-ProgramThere($p) {
+  if ($p.kind -eq 'files') { return -not @($p.files | Where-Object { $f = Get-Place $_.to; -not (Test-Path -LiteralPath $f) -or (Get-Item -LiteralPath $f).Length -ne $_.bytes }).Count }
+  # Its maker offers only the newest one, and that fits as well.
+  if ($p.newer) { $exe = Get-Place $p.exe; if (-not (Test-Path -LiteralPath $exe)) { return $false }; return [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ge [version]"$(([version]$p.version).Major).0" }
   # A part of Windows that Python packages need. A newer one fits as well (learn.microsoft.com: latest-supported-vc-redist).
   # Microsoft offers only its current one, and the last part of the number can be a little lower than on the old PC.
   if ($p.kind -eq 'runtime') { $have = Get-RuntimeVersion; $want = [version]$p.version; return [bool]($have -and ([version]$have -ge [version]"$($want.Major).$($want.Minor)")) }
@@ -79,6 +82,26 @@ function Install-Programs($list) {
       if ($p.kind -eq 'runtime') { if (-not (Get-RuntimeVersion)) { throw 'it is not there after its installation' } } elseif (-not (Test-ProgramThere $p)) { throw "after the installation it reports '$(Get-ProgramVersion $p)' instead of $($p.version)" }
     } catch { $wrong += "$($p.name): $($_.Exception.Message)"; Say "   ! $($p.name): $($_.Exception.Message)" 'Yellow' }
     Remove-Item -LiteralPath $r.file -Force -ErrorAction SilentlyContinue
+  }
+  return $wrong
+}
+# Large files that belong to no program, for example the model of this PC. A download that broke off goes on where it stopped.
+function Install-Files($list) {
+  $wrong = @()
+  foreach ($p in $list) {
+    try {
+      if (Test-ProgramThere $p) { Say "   $($p.name) is already there"; continue }
+      foreach ($f in $p.files) {
+        $to = Get-Place $f.to; if ((Test-Path -LiteralPath $to) -and (Get-Item -LiteralPath $to).Length -eq $f.bytes) { continue }
+        Say "   Downloading $(Split-Path -Leaf $to) ($([math]::Round($f.bytes / 1GB, 1)) GB)"; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+        for ($try = 1; $true; $try++) {
+          $code = Invoke-Logged (Join-Path $env:SystemRoot 'System32\curl.exe') @('--fail','--location','--silent','--show-error','--proto','=https','--proto-redir','=https','--connect-timeout','30','--speed-limit','1000','--speed-time','60','--continue-at','-','--output',"$to.part",$f.url)
+          if ($code -eq 0) { break }; if ($try -ge 8) { throw "it could not be downloaded from $(([Uri]$f.url).Host) (code $code)" }; Start-Sleep (5 * $try)
+        }
+        if ((Get-Sum "$to.part") -ne $f.sha256) { Remove-Item -LiteralPath "$to.part" -Force; throw 'the download does not have the expected checksum' }
+        Move-Item -LiteralPath "$to.part" -Destination $to -Force
+      }
+    } catch { $wrong += "$($p.name): $($_.Exception.Message)"; Say "   ! $($p.name): $($_.Exception.Message)" 'Yellow' }
   }
   return $wrong
 }

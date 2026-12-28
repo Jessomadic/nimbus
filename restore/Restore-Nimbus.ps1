@@ -108,8 +108,9 @@ try {
     Say "   Drive ${letter}: is kept in $place"
   }
   $disks = $info.paths | ForEach-Object { $l = $_.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath (Join-Path $DriveFolder $l)) { $DriveFolder.Substring(0,1).ToUpper() } else { $l } } | Sort-Object -Unique
+  $later = [double](($info.programs | Where-Object { $_.stage -eq 'last' } | ForEach-Object { $_.bytes } | Measure-Object -Sum).Sum)
   $free = ($disks | ForEach-Object { (New-Object IO.DriveInfo $_).AvailableFreeSpace } | Measure-Object -Sum).Sum
-  if ($free -lt $run.bytes + 20GB) { throw "Not enough free space: $([math]::Round($run.bytes / 1GB) + 20) GB are needed." }
+  if ($free -lt $run.bytes + $later + 20GB) { throw "Not enough free space: $([math]::Round(($run.bytes + $later) / 1GB) + 20) GB are needed." }
   if ($info.setup.home -ne $env:USERPROFILE -and -not (Test-Path -LiteralPath $info.setup.home)) {
     New-Item -ItemType Junction -Path $info.setup.home -Target $env:USERPROFILE | Out-Null; Say "   $($info.setup.home) leads to $env:USERPROFILE" }
 
@@ -245,6 +246,7 @@ try {
   # A new Windows runs no PowerShell scripts, and Nimbus is started by one. The old PC's own setting comes back.
   foreach ($scope in @(@('machine','LocalMachine'), @('user','CurrentUser'))) { $want = $info.windows.scripts.($scope[0]); if ($want -and $want -ne 'Undefined' -and "$(Get-ExecutionPolicy -Scope $scope[1])" -ne $want) { Attempt 'Permission to run scripts' { try { Set-ExecutionPolicy -Scope $scope[1] -ExecutionPolicy $want -Force } catch { if ("$(Get-ExecutionPolicy -Scope $scope[1])" -ne $want) { throw } } } } }
   foreach ($r in $info.windows.startup) { Attempt "Start at sign-in $($r.name)" { $k = "$($r.hive):\Software\Microsoft\Windows\CurrentVersion\Run"; if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }; Set-ItemProperty $k -Name $r.name -Value $r.command } }
+  foreach ($r in $info.windows.chromeHosts) { Attempt "Program for Chrome $($r.name)" { $k = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$($r.name)"; New-Item $k -Force | Out-Null; Set-Item $k -Value $r.file } }
   foreach ($r in $info.windows.firewall) { Attempt "Firewall rule $($r.name)" { if ($r.enabled -and -not (Get-NetFirewallRule -DisplayName $r.name -ErrorAction SilentlyContinue | Where-Object { "$($_.Direction)" -eq $r.direction })) {
     $a = @{ DisplayName = $r.name; Direction = $r.direction; Action = $r.action; Profile = ($r.profile -split ',\s*') }; if ($r.protocol -and $r.protocol -ne 'Any') { $a.Protocol = $r.protocol; if ($r.ports -and "$($r.ports)" -ne 'Any') { $a.LocalPort = @($r.ports) } }
     if ($r.program -and $r.program -ne 'Any') { $a.Program = $r.program }; if ($r.remote -and "$($r.remote)" -ne 'Any') { $a.RemoteAddress = @($r.remote) }; New-NetFirewallRule @a | Out-Null } } }
@@ -265,6 +267,9 @@ try {
     $up = $false; for ($i = 0; $i -lt 180 -and -not $up; $i++) { try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 5; $up = [bool]$health.ok } catch { Start-Sleep 2 } }
     if ($up) { Say '   Nimbus is running' 'Green' } else { $problems.Add('Nimbus did not answer after its start') }
   }
+
+  # After the start, because Nimbus works without them and they are large.
+  if ($info.programs | Where-Object { $_.stage -eq 'last' }) { Step 'Fetching the model files'; foreach ($x in @(Install-Files @($info.programs | Where-Object { $_.stage -eq 'last' }))) { $problems.Add($x) } }
 
   Step 'Check of every part'
   $rows = @(); function Test-Part([string]$name, [scriptblock]$work) { $ok = $false; $text = ''; try { $text = "$(& $work)".Trim(); $ok = $true } catch { $text = $_.Exception.Message }; $script:rows += [pscustomobject]@{ Part = $name; OK = $ok; Result = $text }; Say ("   {0} {1}: {2}" -f $(if ($ok) { 'OK ' } else { 'NO ' }), $name, $text) $(if ($ok) { 'Green' } else { 'Yellow' }); if (-not $ok) { $problems.Add("${name}: $text") } }
