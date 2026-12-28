@@ -44,15 +44,17 @@ export function momentOf(scene) {
 
 // place: () => {latitude, longitude} or null. Nothing here ever throws or waits: now() answers from memory.
 export function createSky({place, get = (url, o) => fetch(url, o), now = () => Date.now(), everyMs = 15 * MIN} = {}) {
-  let station = null, stationFor = '', kind = null, seen = 0, timer = null, busy = false;
+  let station = null, stationFor = '', kind = null, seen = 0, timer = null, busy = false, asked = -Infinity, askedFor = '';
   const where = () => { try { const p = place(); return p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude) && Math.abs(p.latitude) <= 90 && Math.abs(p.longitude) <= 180 ? {latitude: +p.latitude.toFixed(2), longitude: +p.longitude.toFixed(2)} : null; } catch { return null; } };
   const json = async path => { const r = await get(API + path, {headers: HEADERS, signal: AbortSignal.timeout(20000), redirect: 'follow'}); if (!r.ok) throw new Error('weather ' + r.status); return r.json(); };
   async function look() {
     const p = where();
     if (!p || busy) return;
     busy = true;
+    const key = p.latitude + ',' + p.longitude;
+    if (askedFor && askedFor !== key) kind = null; // another place: its weather is not known yet
+    asked = now(); askedFor = key;
     try {
-      const key = p.latitude + ',' + p.longitude;
       if (stationFor !== key || !station) { const list = await json(`/points/${key}/stations`); station = (list.features || []).map(f => f?.properties?.stationIdentifier).filter(s => /^[A-Z0-9]{3,8}$/.test(s)).slice(0, 3); stationFor = key; }
       for (const s of station) {                      // the nearest one that has something new to say
         const o = (await json(`/stations/${s}/observations/latest`)).properties, at = Date.parse(o?.timestamp), k = kindOf(o);
@@ -60,9 +62,15 @@ export function createSky({place, get = (url, o) => fetch(url, o), now = () => D
       }
     } catch { /* without the weather service the sky is clear after a while */ } finally { busy = false; }
   }
+  // Once a minute: is it time to ask again? Every 15 minutes; at once for another place; every two minutes while nobody knows the weather.
+  async function check() {
+    const p = where();
+    if (!p) return;
+    if (askedFor !== p.latitude + ',' + p.longitude || now() - asked >= (kind && now() - seen < 2 * everyMs ? everyMs : 2 * MIN)) await look();
+  }
   return {
-    look,
-    start() { if (timer) return; look(); timer = setInterval(look, everyMs); timer.unref?.(); },
+    look, check,
+    start() { if (timer) return; check(); timer = setInterval(check, MIN); timer.unref?.(); },
     stop() { clearInterval(timer); timer = null; },
     // The weather, or null when nobody knows it (no place, or nothing new for three hours).
     kind: () => kind && now() - seen < 180 * MIN ? kind : null,

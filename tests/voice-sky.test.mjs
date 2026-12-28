@@ -56,3 +56,14 @@ test('names of files with a scene, and the moment of a scene', () => {
   for (const n of ['ball', 'good_night', 'see_sun', 'x_n8', 'x_zz', 'da']) assert.equal(partsOf(n).scene, null, n);
   assert.deepEqual(['da', 'ss', 'du', 'n4', 'cd', 'cn', 'rd', 'wn', 'td', 'fn', null].map(momentOf), ['sunny', 'sunny', null, null, 'cloudy', 'cloudy', 'rain', 'snow', 'storm', 'fog', null]);
 });
+
+test('asked again in time: a place that is set later, a service that was down, else every 15 minutes', async () => {
+  let t = at(12), place = null, down = false, asked = 0;
+  const get = async url => { if (/latest/.test(url)) asked++; if (down) { asked++; throw new Error('down'); } return {ok: true, json: async () => /stations$/.test(url) ? {features: [{properties: {stationIdentifier: 'KAAA'}}]} : {properties: {timestamp: new Date(t).toISOString(), textDescription: 'Cloudy'}}}; };
+  const s = createSky({place: () => place, get, now: () => t}), minute = async n => { for (let i = 0; i < n; i++) { t += 60e3; await s.check(); } };
+  await s.check(); await minute(5); assert.equal(asked, 0, 'no place, nobody is asked');
+  place = {latitude: 39.74, longitude: -104.99}; await minute(1); assert.equal(s.kind(), 'cloudy', 'at once when the place is there'); assert.equal(asked, 1);
+  await minute(14); assert.equal(asked, 1); await minute(1); assert.equal(asked, 2, 'after 15 minutes');
+  place = {latitude: 40, longitude: -75}; down = true; await minute(1); assert.equal(s.kind(), null, 'the weather of the old place is forgotten');
+  asked = 0; await minute(6); assert.equal(asked, 3, 'every two minutes while it is not known'); down = false; await minute(2); assert.equal(s.kind(), 'cloudy');
+});
