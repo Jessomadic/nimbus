@@ -118,6 +118,8 @@ try {
 
   # The real place of a path: restic would replace a link that it is told to restore into.
   function Get-Place([string]$p) { $h = $info.setup.home; if ($h -ne $env:USERPROFILE -and ($p -eq $h -or $p.StartsWith($h + '\', [StringComparison]::OrdinalIgnoreCase))) { return $env:USERPROFILE + $p.Substring($h.Length) }; return $p }
+  # Windows does not take over folders through a substitute drive, so the rights are set at the real place.
+  function Get-RealPlace([string]$p) { $q = Get-Place $p; $own = Join-Path $DriveFolder $q.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath $own) { return Join-Path $own $q.Substring(3) }; return $q }
   if ($info.programs) {
     Step 'Installing programs'
     # First, because a missing internet connection then shows before anything large is copied.
@@ -194,6 +196,11 @@ try {
   Say "   All $($parts.Count) parts are done"
   return $slow.ToArray()
   }
+  # Set while the folder is still empty, so everything that comes in has these rights from the start: only this user, administrators and
+  # Windows itself may open it, because it holds sign-ins. On a drive of its own anybody with an account on this PC could read it otherwise.
+  $own = Get-RealPlace $info.setup.nimbus; New-Item -ItemType Directory -Force -Path $own | Out-Null
+  & icacls.exe $own /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($me.User.Value):(OI)(CI)F" /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "The rights of $own could not be set." }
   $slow = @(Restore-Files)
 
   Step 'Rights, databases, links and sign-ins'
@@ -216,11 +223,9 @@ try {
       if ($other) { $problems.Add("Setting the rights of ${p}: $other") }
     } finally { $ErrorActionPreference = $old }
   }
-  # Windows does not take over folders through a substitute drive, so the rights are set at the real place.
-  function Get-RealPlace([string]$p) { $q = Get-Place $p; $own = Join-Path $DriveFolder $q.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath $own) { return Join-Path $own $q.Substring(3) }; return $q }
   # Restored with administrator rights, everything belongs to the administrators. Nimbus locks its folder to the owner of it,
   # and runs without those rights: so the folders must belong to this user.
-  foreach ($p in $info.paths) { $q = Get-RealPlace $p; if ($p -notlike "$env:ProgramFiles*" -and $p -notlike "${env:ProgramFiles(x86)}*" -and $p -notlike "$env:ProgramData*") { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & icacls.exe $q /setowner "*$($me.User.Value)" /C /Q 2>&1 | Out-Null; $ErrorActionPreference = $old }; Reset-Rights $q $false }
+  foreach ($p in $info.paths) { $q = Get-RealPlace $p; if ($p -notlike "$env:ProgramFiles*" -and $p -notlike "${env:ProgramFiles(x86)}*" -and $p -notlike "$env:ProgramData*") { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & icacls.exe $q /setowner "*$($me.User.Value)" /C /Q 2>&1 | Out-Null; $ErrorActionPreference = $old }; }
   # Only what came the slow way brought rights of the old PC; everything else has those of its folder already.
   foreach ($x in $slow) { if ($x.names) { foreach ($f in $x.names) { $f = (Get-RealPlace $x.target) + $f.Replace('/', '\'); Reset-Rights $f $false; Reset-Rights (Split-Path -Parent $f) $false } } else { Reset-Rights (Get-RealPlace $x.target) $true } }
   $node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
