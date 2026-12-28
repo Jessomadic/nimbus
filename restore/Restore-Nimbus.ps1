@@ -128,15 +128,67 @@ try {
 
   Step 'Restoring files (this is the long part)'
   function ConvertTo-StorePath([string]$p) { return '/' + $p.Substring(0,1).ToUpper() + '/' + $p.Substring(3).Replace('\','/') }
-  $n = 0
-  foreach ($p in $info.paths) { $n++; Say "   $n of $($info.paths.Count): $p"
-    if ($info.singleFiles -contains $p) { $from = ConvertTo-StorePath (Split-Path -Parent $p); $target = Get-Place (Split-Path -Parent $p); $more = @('--include',('/' + (Split-Path -Leaf $p))) } else { $from = ConvertTo-StorePath $p; $target = Get-Place $p; $more = @() }
+  # Brings back all files of the backup. Returns the parts that had to go the slow way.
+  function Restore-Files {
+  # The plain way of restic. It also puts back the old rights of every folder, and Windows then hands those down to everything inside, each time:
+  # with 1.4 million files that took hours (2026-12-28). So it is only used for single files, and where the way below fails.
+  function Restore-Plain([string]$from, [string]$target, [string[]]$more = @()) {
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & $restic restore --no-lock "$($run.files):$from" --target $target --exclude-xattr '*' @more 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\[') { Write-Host "`r      $l   " -NoNewline } elseif ($l -match 'error|fatal|ignoring') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $l } }
-    $code = $LASTEXITCODE; $ErrorActionPreference = $old; Write-Host ''
-    if ($code -ne 0) { $problems.Add("Some files in $p could not be restored (see $log)"); Say "      restic code $code" 'Yellow' }
+    $code = $LASTEXITCODE; $ErrorActionPreference = $old; Write-Host ''; return $code
   }
+  function Get-Children([string]$from) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $out = & $restic ls --no-lock --json "$($run.files):$from" / 2>$null; $code = $LASTEXITCODE; $ErrorActionPreference = $old
+    if ($code -ne 0) { throw "The list of $from could not be read (restic code $code)." }
+    return @($out | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.path -and $_.path -ne '/' })
+  }
+  # Folders come as an archive that goes straight into Windows' own tar: names, contents and times, and the rights of the place they come to.
+  # The large ones are split, and several parts run at the same time.
+  $parts = New-Object Collections.Generic.List[object]; $loose = New-Object Collections.Generic.List[object]; $slow = New-Object Collections.Generic.List[object]
+  function Add-Folder([string]$from, [string]$target, [int]$split) {
+    if ($split -le 0) { $parts.Add([pscustomobject]@{ from = $from; target = $target }); return }
+    $inside = @(Get-Children $from); $files = @($inside | Where-Object { $_.type -ne 'dir' })
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    if ($files.Count) { $loose.Add([pscustomobject]@{ from = $from; target = $target; files = @($files.name); not = @($inside | Where-Object { $_.type -eq 'dir' } | ForEach-Object { '--exclude'; '/' + $_.name.Replace('[', '[[]') }) }) }
+    # Split further only where most of the files are: the data folder and the large folders in it.
+    foreach ($d in $inside) { if ($d.type -eq 'dir') { $deeper = $(if ($split -eq 3) { if ($d.name -eq 'data') { 2 } else { 0 } } elseif ($split -eq 2) { if ($d.name -in 'bots', 'hermes', 'projects') { 1 } else { 0 } } else { 0 }); Add-Folder "$($from.TrimEnd('/'))/$($d.name)" (Join-Path $target $d.name) $deeper } }
+  }
+  function Start-Part($part, [int]$number) {
+    New-Item -ItemType Directory -Force -Path $part.target | Out-Null
+    $note = Join-Path $work "part$number"; $part | Add-Member -Force note $note
+    # The mark "failed" is needed because cmd only tells how tar ended, and an archive that breaks off between two files looks complete.
+    $line = "(`"$restic`" dump --no-lock --archive tar `"$($run.files):$($part.from)`" / 2>`"$note.restic`" || echo x>`"$note.failed`") | `"$env:SystemRoot\System32\tar.exe`" -xf - -C `"$($part.target)`" 2>`"$note.tar`""
+    $part | Add-Member -Force process (Start-Process cmd.exe -ArgumentList "/d /s /c `"$line`"" -WindowStyle Hidden -PassThru); $null = $part.process.Handle
+  }
+  $work = Join-Path $env:TEMP ('nimbus-parts-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory -Path $work | Out-Null
+  Say '   Reading the list of folders'
+  foreach ($p in $info.paths) {
+    if ($info.singleFiles -contains $p) { $loose.Add([pscustomobject]@{ from = (ConvertTo-StorePath (Split-Path -Parent $p)); target = (Get-Place (Split-Path -Parent $p)); files = @(Split-Path -Leaf $p); not = @('--include', ('/' + (Split-Path -Leaf $p))) }) }
+    else { Add-Folder (ConvertTo-StorePath $p) (Get-Place $p) $(if ($p -eq $info.setup.nimbus) { 3 } else { 0 }) }
+  }
+  foreach ($l in $loose) { if ((Restore-Plain $l.from $l.target $l.not) -ne 0) { $problems.Add("Some files in $($l.target) could not be restored (see $log)") }
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; foreach ($f in $l.files) { & icacls.exe (Join-Path $l.target $f) /reset /C /Q 2>&1 | Out-Null }; $ErrorActionPreference = $old }
+  $wait = New-Object Collections.Generic.Queue[object]; foreach ($x in $parts) { if ("$($x.from)$($x.target)" -match '[%"]') { $slow.Add($x) } else { $wait.Enqueue($x) } }
+  $atOnce = [math]::Max(2, [math]::Min(6, [int]([Environment]::ProcessorCount / 2))); $active = @(); $n = 0; $finished = 0; $said = Get-Date
+  Say "   $($parts.Count) parts, $atOnce at the same time"
+  while ($wait.Count -or $active.Count) {
+    while ($wait.Count -and $active.Count -lt $atOnce) { $n++; $x = $wait.Dequeue(); Start-Part $x $n; $active += $x }
+    Start-Sleep -Milliseconds 500
+    foreach ($x in @($active | Where-Object { $_.process.HasExited })) {
+      $active = @($active | Where-Object { $_ -ne $x }); $finished++
+      if ($x.process.ExitCode -ne 0 -or (Test-Path -LiteralPath "$($x.note).failed")) {
+        foreach ($f in 'restic', 'tar') { Get-Content -LiteralPath "$($x.note).$f" -TotalCount 20 -ErrorAction SilentlyContinue | ForEach-Object { Add-Content -LiteralPath $log -Encoding UTF8 -Value "      $_" } }
+        Say "   ! $($x.target) did not come back completely; it is done again the slow way" 'Yellow'; $slow.Add($x)
+      }
+    }
+    if (((Get-Date) - $said).TotalSeconds -ge 60) { $said = Get-Date; Say "   $finished of $($parts.Count) parts are done; now: $((@($active | ForEach-Object { Split-Path -Leaf $_.target })) -join ', ')" }
+  }
+  foreach ($x in $slow) { Say "   $($x.target)"; $code = Restore-Plain $x.from $x.target; if ($code -ne 0) { $problems.Add("Some files in $($x.target) could not be restored (see $log)"); Say "      restic code $code" 'Yellow' } }
+  Say "   All $($parts.Count) parts are done"
+  return $slow.ToArray()
+  }
+  $slow = @(Restore-Files)
 
   Step 'Rights, databases, links and sign-ins'
   # The old PC's accounts mean nothing here: files take the rights of the folder they are in.
@@ -162,7 +214,9 @@ try {
   function Get-RealPlace([string]$p) { $q = Get-Place $p; $own = Join-Path $DriveFolder $q.Substring(0,1).ToUpper(); if (Test-Path -LiteralPath $own) { return Join-Path $own $q.Substring(3) }; return $q }
   # Restored with administrator rights, everything belongs to the administrators. Nimbus locks its folder to the owner of it,
   # and runs without those rights: so the folders must belong to this user.
-  foreach ($p in $info.paths) { $q = Get-RealPlace $p; if ($p -notlike "$env:ProgramFiles*" -and $p -notlike "${env:ProgramFiles(x86)}*" -and $p -notlike "$env:ProgramData*") { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & icacls.exe $q /setowner "*$($me.User.Value)" /C /Q 2>&1 | Out-Null; $ErrorActionPreference = $old }; Reset-Rights $q ($info.singleFiles -notcontains $p) }
+  foreach ($p in $info.paths) { $q = Get-RealPlace $p; if ($p -notlike "$env:ProgramFiles*" -and $p -notlike "${env:ProgramFiles(x86)}*" -and $p -notlike "$env:ProgramData*") { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & icacls.exe $q /setowner "*$($me.User.Value)" /C /Q 2>&1 | Out-Null; $ErrorActionPreference = $old }; Reset-Rights $q $false }
+  # Only what came the slow way brought rights of the old PC; everything else has those of its folder already.
+  foreach ($x in $slow) { Reset-Rights (Get-RealPlace $x.target) $true }
   $node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
   $env:NIMBUS_RESTORE = (@{ backup = $Backup; repo = $repo; restic = $restic } | ConvertTo-Json -Compress)
   $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $done = ($key | & $node --no-warnings (Join-Path $PSScriptRoot 'finish.mjs') 2>> "$log.errors.txt") -join "`n"; $ErrorActionPreference = $old
