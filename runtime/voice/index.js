@@ -9,11 +9,12 @@ import {randomUUID} from 'node:crypto';
 import {createScreens, createGuard} from './screens.js';
 import {createFinder} from './finder.js';
 import {createFiles} from './files.js';
+import {createMoves, NAME} from './moves.js'; // step 53: the memory card of the screen
 import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
 import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
-import {needsFull} from './words.js';
+import {needsFull, setMoves, MOODS} from './words.js'; // step 53: setMoves and the six feelings
 
 const ONLY_ANSWERS = 'I can only answer questions by voice right now.';
 const RECENT_MS = 30 * 60 * 1000; // the quick questions and answers are kept half an hour
@@ -25,16 +26,73 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, log = console}) {
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, movesMs = 20000, log = console}) {
   let gateway = null;
   let finder = null;
   let word = null; // step 45: the wake-word check of the large model, when it is set up
   let screens = null;
   let lastError = null;
-  const sessions = new Set(); // one entry per connection: {conn, session, closed, decoder, encoder}
+  const sessions = new Set(); // one entry per connection: {conn, session, closed, decoder, encoder, card}
   const recent = []; // {who, text, at} of the quick questions and answers
 
+  // Step 53: the memory card of the screen, seen from Nimbus. The list is read
+  // after the gateway started and then every movesMs; a change tells every open
+  // connection once. The card reports of the screens are kept with the connection.
+  const moves = createMoves({dir: path.join(dataDir, 'voice', 'moves')});
+  let lastList = []; // the list of the last reading, with the "when" texts
+  let lastSig = null; // names and hashes of that list, or null before the first reading
+  let movesTimer = null;
+  let scanning = false;
+
   const getScreens = () => screens || (screens = createScreens({db}));
+
+  // Step 53: words.js is told the names of all in the list and, of those, the
+  // ones on the card of an open connection. Runs after every reading, every card
+  // report and every end of a connection.
+  const applyMoves = () => {
+    const onCard = new Set();
+    for (const e of sessions) {
+      if (e.closed || !e.card) continue;
+      for (const n of e.card.moves) onCard.add(n);
+    }
+    setMoves(lastList.map(m => m.name),
+      lastList.filter(m => onCard.has(m.name)).map(m => ({name: m.name, when: m.when})));
+  };
+
+  // Step 53: one reading of the list. When names or hashes differ from the list
+  // before, every open connection hears {type: 'lumos', moves: 'changed'}, once
+  // per change. An error is ignored.
+  const scanMoves = async () => {
+    if (scanning) return;
+    scanning = true;
+    try {
+      const list = await moves.list();
+      lastList = list;
+      const sig = list.map(m => m.name + ':' + m.sha256).join('|');
+      if (lastSig !== null && sig !== lastSig) {
+        for (const e of [...sessions]) {
+          if (e.closed) continue;
+          try { e.conn.send?.({type: 'lumos', moves: 'changed'}); } catch { /* the connection is gone */ }
+        }
+      }
+      lastSig = sig;
+      applyMoves();
+    } catch { /* an error of the list is ignored */ }
+    finally { scanning = false; }
+  };
+
+  // Step 53: a card report of a screen, kept only when it makes sense: one of
+  // the four states, bytes from 0 on (else 0), at most 200 names of the file rule.
+  const parseCard = m => {
+    if (!m || typeof m !== 'object' || m.type !== 'lumos') return null;
+    const c = m.card;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+    if (c.state !== 'ok' && c.state !== 'none' && c.state !== 'unreadable' && c.state !== 'full') return null;
+    const bytes = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : 0;
+    const mv = (Array.isArray(c.moves) ? c.moves : [])
+      .filter(n => typeof n === 'string' && NAME.test(n)).slice(0, 200);
+    return {state: c.state, total: bytes(c.total), free: bytes(c.free), moves: mv};
+  };
 
   // Step 17b: the warm client is prepared without waiting; its errors, also of
   // the promise, are ignored.
@@ -151,16 +209,23 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // One connection: the codec is made while the screen may already send; the sound
   // that arrives before is kept. After close both are freed.
   function connect(conn) {
-    const entry = {conn, session: null, closed: false, decoder: null, encoder: null};
+    const entry = {conn, session: null, closed: false, decoder: null, encoder: null, card: null};
     sessions.add(entry);
     sendSettings(conn); // step 18b: once at the beginning of every connection
     const held = [];
     let attached = false;
-    conn.on('message', m => { if (!attached) held.push(['message', m]); });
+    // Step 53: the card listener is there from the beginning, also before the
+    // codec loads; a report that makes sense is kept with the connection.
+    conn.on('message', m => {
+      const card = parseCard(m);
+      if (card) { entry.card = card; applyMoves(); }
+      if (!attached) held.push(['message', m]);
+    });
     conn.on('sound', p => { if (!attached) held.push(['sound', p]); });
     conn.on('close', () => {
       entry.closed = true;
       sessions.delete(entry);
+      applyMoves(); // step 53: the card of this connection is no longer offered
       try { entry.decoder?.free(); } catch { /* already freed */ }
       try { entry.encoder?.free(); } catch { /* already freed */ }
     });
@@ -190,6 +255,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         cancel: t => clearTimeout(t),
         onListen: prepareWarm, // step 17b: the quick model is prepared while he listens
         wake: () => word?.open() ?? null, // step 45: the session uses it in step 46
+        // Step 53: the screen may show the six feelings and a movement that is
+        // on the card of this very connection.
+        shows: name => MOODS.includes(name) || entry.card?.moves.includes(name),
       });
       attached = true;
       for (const [ev, arg] of held.splice(0)) conn.emit(ev, arg);
@@ -215,11 +283,17 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         // Step 17b: the gateway loads here, so a missing package ends nothing.
         const {createGateway} = await import('./gateway.js');
         const gw = createGateway({screens: getScreens(), guard: createGuard(), tls, port: v.port, onConnect: connect,
-          files: createFiles({dir: path.join(dataDir, 'voice')})}); // step 33: the animations and the screen software
+          files: createFiles({dir: path.join(dataDir, 'voice')}), // step 33: the animations and the screen software
+          moves}); // step 51/53: the same list serves the download and the watching
         await gw.start();
         gateway = gw;
         lastError = null;
         prepareWarm(); // step 17b: start does not wait for the warm client
+        // Step 53: the list is read once after the gateway started and then every
+        // movesMs; the timer does not hold the process and ends in stop().
+        scanMoves();
+        movesTimer = setInterval(() => scanMoves(), movesMs);
+        movesTimer.unref?.();
         // Step 45: the large model checks the word "Lumos" when a program and a
         // model are set up. A failure here ends nothing; it stays in lastError.
         try {
@@ -248,6 +322,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     async stop() {
       for (const e of [...sessions]) { try { e.session?.stop(); } catch { /* the session is gone */ } }
       sessions.clear();
+      if (movesTimer) { clearInterval(movesTimer); movesTimer = null; } // step 53
+      lastList = []; // step 53: the next start reads the list anew
+      lastSig = null;
       const gw = gateway;
       gateway = null;
       const fd = finder;
@@ -268,6 +345,13 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         lastError,
         connected: [...sessions].filter(e => !e.closed).map(e => e.conn.screen.id),
         wordCheck: word ? word.ready?.() === true : false, // step 45
+        // Step 53: all names of the list, and the card of every open connection
+        // that reported one (moves there is the number of names).
+        moves: lastList.map(m => m.name),
+        cards: [...sessions].filter(e => !e.closed && e.card).map(e => ({
+          id: e.conn.screen?.id, state: e.card.state, total: e.card.total,
+          free: e.card.free, moves: e.card.moves.length,
+        })),
       };
     },
     // The screens are made when they are first needed, also while voice is off.

@@ -42,10 +42,29 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
           '<div class="voice-actions"><button class="btn small primary" data-allow="' + code + '">Allow</button>' +
           '<button class="btn small" data-refuse="' + code + '">Refuse</button></div></div>');
       }
+      // Step 53: the memory card of a connected screen, one line before its actions.
+      const sizeText = bytes => bytes >= 1e9
+        ? (bytes / 1e9).toFixed(1) + ' GB'
+        : Math.round(bytes / 1e6).toLocaleString('en-US') + ' MB';
+      const cardText = (card, moves) => {
+        if (card.state === 'none') return 'No memory card';
+        if (card.state === 'unreadable') return 'The memory card cannot be read. Format it as FAT32 on the PC.';
+        const n = card.moves || 0;
+        const pending = (moves || []).length - n; // only when the answer has more names
+        let text = 'Memory card: ' + n + (n === 1 ? ' animation' : ' animations');
+        if (pending > 0) text += ', ' + pending + ' still to load';
+        text += ', ' + sizeText(card.free) + ' of ' + sizeText(card.total) + ' free';
+        if (card.state === 'full') text += '. It is full.';
+        return text;
+      };
       for (const sc of s.screens || []) {
         const id = esc(sc.id), st = sc.settings || {};
         const seen = (s.connected || []).includes(sc.id) ? 'Connected'
           : sc.lastSeen ? 'Last seen ' + esc(time(sc.lastSeen)) : 'Never connected';
+        // An older Nimbus without cards and moves gives no line.
+        const card = (s.cards || []).find(c => String(c.id) === String(sc.id));
+        const cardLine = card && (s.connected || []).includes(sc.id)
+          ? '<p class="voice-seen">' + esc(cardText(card, s.moves)) + '</p>' : '';
         parts.push('<div class="voice-screen" data-screen="' + id + '">' +
           '<div class="voice-screen-head"><label class="voice-field"><span>Name</span>' +
           '<input data-name value="' + esc(sc.name ?? '') + '"></label>' +
@@ -54,6 +73,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
           '<label class="voice-field"><span>Brightness</span><input type="range" data-brightness min="5" max="100" value="' + Number(st.brightness ?? 0) + '"><output data-brightness-out>' + Number(st.brightness ?? 0) + '</output></label>' +
           '<label class="voice-field"><span>Falls asleep after minutes</span><input type="number" data-dim min="1" max="240" value="' + Number(st.dimMinutes ?? 1) + '"></label>' +
           '<label class="voice-toggle"><span>Keep listening after an answer</span><input type="checkbox" data-follow' + (st.followUp ? ' checked' : '') + '></label>' +
+          cardLine +
           '<div class="voice-actions"><button class="btn small danger" data-remove>Remove</button></div></div>');
       }
       if (!(s.screens || []).length && !(s.waiting || []).length)

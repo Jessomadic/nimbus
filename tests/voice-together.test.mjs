@@ -14,6 +14,7 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {createVoice} from '../runtime/voice/index.js';
 import {VOICE_DEFAULTS, validateVoice} from '../runtime/voice-config.js';
+import {movesNote} from '../runtime/voice/words.js'; // step 53
 import {defaults, validateConfig} from '../runtime/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,6 +68,7 @@ const make = async (o = {}) => {
     speech: {hear: async b => { log.push(b.length); return texts.shift() ?? ''; }, speak: async x => { said.push(x); if (o.mute?.(x)) throw new Error('no voice'); return tone; }, ready: async () => true},
     warm,
     wakeCheck: o.wakeCheck, // step 45: the test may give its own word check
+    movesMs: o.movesMs, // step 53: the test may read the list more often
     log: {error: (...a) => log.push(a.join(' ')), warn: (...a) => log.push(a.join(' ')), log: (...a) => log.push(a.join(' '))},
   });
   await o.before?.(dir, port); // step 17b: the test may take a port before the start
@@ -543,4 +545,71 @@ test('step 42: an error of the report stays inside', async t => {
   } finally {
     process.off('unhandledRejection', on);
   }
+});
+
+// Step 53: the memory card of the screen, seen from Nimbus. A movement file in
+// the shape of step 50: LUMOS1 + two zero bytes, one picture, the inner name.
+const film = (name, seed = 1) => {
+  const pic = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(300, seed), Buffer.from([0xff, 0xd9])]);
+  const head = Buffer.alloc(48 + 16);
+  head.write('LUMOS1', 0, 'latin1'); head.writeUInt16LE(466, 8); head.writeUInt16LE(1, 10);
+  head.writeUInt32LE(1, 12); head.write(name, 16, 19, 'latin1'); head.writeUInt16LE(15, 36); head.writeUInt32LE(1, 44);
+  head.writeUInt32LE(head.length, 48); head.writeUInt32LE(pic.length, 52);
+  return Buffer.concat([head, pic]);
+};
+const putMoves = (dir, all, notes) => {
+  const d = path.join(dir, 'voice', 'moves');
+  fs.mkdirSync(d, {recursive: true});
+  if (notes) fs.writeFileSync(path.join(d, 'moves.json'), JSON.stringify(notes));
+  for (const [n, seed] of Object.entries(all)) fs.writeFileSync(path.join(d, n + '.pack'), film(n, seed));
+};
+
+test('step 53: new movements tell the screen once; status shows list and cards', async t => {
+  const x = await make({movesMs: 150});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  assert.deepEqual([x.v.status().moves, x.v.status().cards], [[], []]);
+  const s = await enter(x);
+  const id = x.v.status().connected[0];
+  const told = () => s.ws.json.filter(m => m.type === 'lumos' && m.moves === 'changed').length;
+  await wait(400);
+  assert.equal(told(), 0, 'nothing changed yet');
+  putMoves(x.dir, {wave: 1, good_night: 2}, {wave: 'he says hello', good_night: 'he says good night'});
+  await s.until(() => told() === 1, 'the word that there are new movements');
+  await wait(500);
+  assert.equal(told(), 1, 'only once per change');
+  assert.deepEqual(x.v.status().moves, ['good_night', 'wave']);
+  fs.writeFileSync(path.join(x.dir, 'voice', 'moves', 'wave.pack'), film('wave', 7));
+  await s.until(() => told() === 2, 'the word that a movement has changed');
+  fs.rmSync(path.join(x.dir, 'voice', 'moves', 'wave.pack'));
+  await s.until(() => told() === 3, 'the word that a movement is gone');
+  s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7.5e9, moves: ['wave', 'strange', '../x', 5]}}));
+  await s.until(() => x.v.status().cards.length === 1, 'the card report');
+  assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2}]);
+  for (const card of [5, 'x', null, [], {}, {state: 'great'}, {state: ['ok']}]) s.ws.send(JSON.stringify({type: 'lumos', card}));
+  s.ws.send(JSON.stringify({type: 'lumos'}));
+  await wait(150);
+  assert.deepEqual(x.v.status().cards, [{id, state: 'ok', total: 8e9, free: 7.5e9, moves: 2}], 'strange reports do no harm');
+  s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'none', total: -5, free: 'x', moves: 'y'}}));
+  await s.until(() => x.v.status().cards[0]?.state === 'none', 'a card report without numbers');
+  assert.deepEqual(x.v.status().cards[0], {id, state: 'none', total: 0, free: 0, moves: 0});
+  s.ws.terminate();
+  await s.until(() => x.v.status().cards.length === 0, 'the card is gone with the screen');
+});
+
+test('step 53: Lumos is told only what is on the card, and the screen shows it', async t => {
+  const x = await make({movesMs: 150, texts: ['Lumos, how do you feel?'], turn: () => '[good_night] Sleep well.'});
+  t.after(async () => { await x.v.stop(); x.db.close(); fs.rmSync(x.dir, {recursive: true, force: true}); });
+  putMoves(x.dir, {good_night: 2, wave: 1}, {good_night: 'he says good night'});
+  const s = await enter(x);
+  await s.until(() => x.v.status().moves.length === 2, 'the movements');
+  assert.equal(movesNote(), '', 'nothing is on the card yet');
+  s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7.5e9, moves: ['good_night']}}));
+  await s.until(() => movesNote() !== '', 'the offer of the movement on the card');
+  assert.match(movesNote(), /: \[good_night\] \(he says good night\)\.$/);
+  await speakTo(s.ws);
+  await s.until(() => s.ws.json.some(m => m.type === 'llm' && m.emotion === 'good_night'), 'the movement on the screen');
+  assert.ok(x.asked[0][1].instructions.includes('[good_night] (he says good night)'), 'the quick model is told');
+  assert.ok(!x.said.join(' ').includes('night]'), 'the word is never spoken');
+  s.ws.close();
+  await s.until(() => movesNote() === '', 'a gone connection offers nothing');
 });
