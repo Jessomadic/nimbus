@@ -740,3 +740,14 @@ select option { background: var(--panel); color: var(--text); }
 .voice-toggle{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:13px;color:var(--muted);max-width:100%;}
 .voice-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
 .voice-empty{color:var(--muted);}
+.life-switch{display:flex;gap:12px;align-items:center;justify-content:space-between;}
+.life-switch small{display:block;margin-top:2px;}
+.life-now{margin:8px 0;}
+.life-drives{display:grid;gap:6px;margin:0 0 12px;}
+.life-drives>div{display:grid;grid-template-columns:90px 1fr;gap:10px;align-items:center;font-size:13px;}
+.life-bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;}
+.life-bar i{display:block;height:100%;border-radius:4px;background:var(--accent);}
+.voice-section h4{margin:14px 0 6px;}
+.life-day{margin:12px 0 4px;font-weight:600;font-size:13px;}
+.life-entry{margin:0 0 10px;line-height:1.45;overflow-wrap:anywhere;}
+.life-entry small{display:block;margin-top:2px;}
