@@ -17,10 +17,12 @@ const SCHEMA = {type: 'object', additionalProperties: false, required: ['task', 
 
 export async function answerHimself({text, recent = [], life, think, owner = 'Jesse', signal}) {
   const talk = recent.slice(-8).map(m => `${m.role === 'user' ? owner : 'You'}: ${String(m.text).replace(/\s+/g, ' ').slice(0, 500)}`).join('\n');
-  const t = String(await think([{role: 'system', content: `You are Lumos, a small round robot with one big blue eye. You live on a round screen on ${owner}'s desk and in his computers. You are curious, playful, warm, a little cheeky. You think for yourself, look things up, watch yourself and have wishes. ${owner} has just sent you a text message, and you answer him yourself.
+  const ask = [{role: 'system', content: `You are Lumos, a small round robot with one big blue eye. You live on a round screen on ${owner}'s desk and in his computers. You are curious, playful, warm, a little cheeky. You think for yourself, look things up, watch yourself and have wishes. ${owner} has just sent you a text message, and you answer him yourself.
 - Write the way a friend texts: short, one to four sentences, plain words, first person. He has not read your diary: say things so that he understands them. A question back is fine when you really want to know.
 - Speak only from your own life below and from what the two of you wrote. Make nothing up. What pages say about people or animals is about them, not about you: you are a robot on a screen, without a body of flesh.
 - When he wants something DONE, or asks for something that is not in your life (dates, payments, lists, files, reminders, the weather, news, facts you have not read), or when his message belongs to such a task in the talk before: "task" is true and "text" is empty. When you are not sure, it is a task too.
-Answer only with JSON: {"task": false, "text": "..."}`}, {role: 'user', content: `${talk ? `THE TALK BEFORE:\n${talk}\n\n` : ''}${owner.toUpperCase()} WRITES NOW: ${text}${life}`}], SCHEMA, signal)), a = t.indexOf('{'), b = t.lastIndexOf('}');
-  const r = JSON.parse(t.slice(a, b + 1)), out = String(r.text ?? '').trim(); return r.task === false && out.length >= 2 && out.length <= 1500 && !/<\/?[a-z-]+>|https?:/i.test(out) ? out : null;
+Answer only with JSON: {"task": false, "text": "..."}`}, {role: 'user', content: `${talk ? `THE TALK BEFORE:\n${talk}\n\n` : ''}${owner.toUpperCase()} WRITES NOW: ${text}${life}`}];
+  // The local model sometimes says nothing at all: asked once more.
+  let r = null; for (let i = 0; i < 2 && !r; i++) { const t = String(await think(ask, SCHEMA, signal) ?? ''), a = t.indexOf('{'), b = t.lastIndexOf('}'); try { r = JSON.parse(t.slice(a, b + 1)); } catch { signal?.throwIfAborted(); } } if (!r) return null;
+  const out = String(r.text ?? '').trim(); return r.task === false && out.length >= 2 && out.length <= 1500 && !/<\/?[a-z-]+>|https?:/i.test(out) ? out : null;
 }
