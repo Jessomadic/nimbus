@@ -53,7 +53,9 @@ export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
     closeClient(waiting?.client); waiting = null;
   }
 
-  return {prepare, take, stop, limits};
+  // What waits for the next question: 2 a client with the usage already asked for, 1 a client, 0 nothing.
+  const ready = () => (waiting && !waiting.client.closed ? (waiting.limits && now() - waiting.limits.at <= LIMITS_MS ? 2 : 1) : 0);
+  return {prepare, take, stop, limits, ready};
 }
 
 // The client given to codexTurn: initialize does nothing, the first account/read gives

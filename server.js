@@ -1022,10 +1022,12 @@ const speech=createSpeech({
 // Blender and other programs of the agents may borrow the graphics card of this PC from the model.
 createGraphicsCard({dir:path.join(DATA_DIR,'graphics-card'),config}).start();
 const knownCloud=createKnown(()=>cloudStatus());
+// One and the same for the preparing (voice) and the using (turns): until 2026-12-29 the prepared client was never handed on.
+const voiceWarm=createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})});
 const voice=createVoice({prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
-  warm:createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})}),
+  warm:voiceWarm,
   speech,
-  turns:createTurns({getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,
+  turns:createTurns({warm:voiceWarm,getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,
     cloudModel:async name=>resolveCloudModel(name,await knownCloud.get(),config()),
     claudeModel:name=>resolveClaudeModel(name,config())}),
 });

@@ -329,7 +329,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         cancel: t => clearTimeout(t),
         onListen: () => { prepareWarm(); try { speech?.wakeUp?.(); } catch { /* ignored */ } }, // step 17b: the quick model is prepared while he listens
         onPause: () => { try { warm?.limits?.(); } catch { /* ignored */ } },
-        onPace: p => { paces.push(p); while (paces.length > 20) paces.shift(); },
+        onPace: p => { paces.push({...p, ...(turns?.steps?.() ?? {})}); while (paces.length > 20) paces.shift(); },
         wake: () => word?.open() ?? null, // step 45: the session uses it in step 46
         // Step 53: the screen may show the six feelings and a movement that is
         // on the card of this very connection.

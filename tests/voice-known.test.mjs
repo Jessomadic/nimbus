@@ -21,3 +21,8 @@ test('the usage is read once in advance, only for the next question and only for
   await c.request('account/rateLimits/read'); assert.equal(made[0].asked.length, 2, 'the question uses it'); await c.request('account/rateLimits/read'); assert.equal(made[0].asked.length, 3, 'a second time it is read anew');
   await w.prepare(); w.limits(); await settle(); at = 9000; c = w.take(); const before = made[1].asked.length; await c.request('account/rateLimits/read'); assert.equal(made[1].asked.length, before + 1, 'older than five seconds: read anew');
 });
+
+test('server.js hands the client that is prepared to the one who uses it', async () => {
+  const fs = await import('node:fs'), text = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+  assert.equal(text.match(/createWarm\(\{/g).length, 1, 'only one'); assert.match(text, /createVoice\(\{[^]{0,300}?warm:voiceWarm,/); assert.match(text, /createTurns\(\{warm:voiceWarm,/);
+});

@@ -4,10 +4,13 @@
 // claude-opus, local). Each takes {instructions, messages, tools, callTool, signal, live}
 // and is a promise for the text. Paid use is never allowed here, whatever the settings say.
 export function createTurns({getConfig, cwd, codexTurn, claudeTurn, nodeChat, cloudModel, claudeModel, warm = null}) {
+  let steps = {};
   // The codex family: sol, terra, luna, astra. After the turn is over (also after
   // an error) the warm client is prepared again, without waiting for it.
   const codexFamily = name => async ({instructions, messages, tools, callTool, signal, live}) => {
+    const from = performance.now(), ready = warm?.ready?.() ?? null; steps = {ready}; // only numbers, for the pace of his answers
     const base = {
+      onEvent: (event, x) => { if (event === 'provider_activity' && x?.phase === 'model_inference' && !('begun' in steps)) steps.begun = Math.round(performance.now() - from); },
       model: await cloudModel(name), effort: 'low', instructions, messages, tools, callTool,
       cwd, signal, live, allowPaid: false,
     };
@@ -38,7 +41,7 @@ export function createTurns({getConfig, cwd, codexTurn, claudeTurn, nodeChat, cl
     }
     return res?.message?.content;
   };
-  return {
+  return Object.defineProperty({
     sol: codexFamily('sol'),
     terra: codexFamily('terra'),
     luna: codexFamily('luna'),
@@ -47,5 +50,5 @@ export function createTurns({getConfig, cwd, codexTurn, claudeTurn, nodeChat, cl
     'claude-sonnet': claudeFamily('claude-sonnet'),
     'claude-opus': claudeFamily('claude-opus'),
     local: localTurn,
-  };
+  }, 'steps', {value: () => steps}); // no model, so it does not stand among them
 }
