@@ -46,6 +46,7 @@ import {createGraphicsCard} from './runtime/graphics-card.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import {createVoice} from './runtime/voice/index.js';
 import {createLife} from './runtime/lumos-self/index.js';
+import {createMonitor} from './runtime/lumos-monitor/monitor.mjs';
 import {createSpeech} from './runtime/voice/speech.js';
 import {createWarm} from './runtime/voice/warm.js';
 import {createTurns} from './runtime/voice/turns.js';
@@ -1044,7 +1045,9 @@ setLumos(lumos);
 listen((type,data)=>voice.event(type,data));
 // History first, so a reply that was in progress can still be checked against it.
 // The voice starts after lumos.start() has ended, also when that failed.
-lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message)).then(()=>voice.start()).then(()=>life.start());
+lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message)).then(()=>voice.start()).then(()=>life.start()).then(startMonitor);
+// Lumos on the monitor of this PC (runtime/lumos-monitor): a window like a screen, only for this PC. Without it everything else goes on.
+async function startMonitor(){const v=config().voice;if(v.enabled!==true||!voice.status().listening)return;try{const m=await createMonitor({dataDir:DATA_DIR,door:v.port});voice.onStop(()=>m.stop());}catch(error){console.error('Lumos on the monitor:',error.message);}}
 // Voice routes (step 18): only the owner, with a text of their own; codes and
 // names of screens are never written to the log.
 const voiceOwner=(req,res)=>adminAuth(req)||(OWNER_MODE?req.user?.username===OWNER_USERNAME:!ACCOUNTS)||(json(res,403,{error:'Only the owner may use the voice controls'}),false);

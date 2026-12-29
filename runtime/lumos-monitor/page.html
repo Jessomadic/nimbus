@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Lumos</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; overflow: hidden; background: #101014; color: #c9c9d2; font: 14px "Segoe UI", system-ui, sans-serif; display: grid; grid-template-rows: 1fr auto; }
+  #stage { display: grid; place-items: center; min-height: 0; padding: 14px 14px 4px; container-type: size; }
+  #lumos { border: 0; padding: 0; background: #000; border-radius: 50%; width: min(100cqw, 100cqh); aspect-ratio: 1; cursor: pointer; overflow: hidden; box-shadow: 0 0 0 5px #1d1d23, 0 0 0 6px #33333c; }
+  #lumos:focus-visible { outline: 3px solid #7ab8ff; outline-offset: 9px; }
+  #lumos.on { box-shadow: 0 0 0 5px #1d1d23, 0 0 0 7px #45d6c4; }
+  canvas { display: block; width: 100%; height: 100%; transition: filter 1.2s; }
+  footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 14px 12px; min-height: 42px; }
+  #word { min-width: 0; }
+  #word b { color: #fff; font-size: 17px; letter-spacing: 2px; }
+  footer button { font: inherit; color: inherit; background: #1d1d23; border: 1px solid #33333c; border-radius: 7px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
+  footer button:hover { background: #282830; }
+  footer button:focus-visible { outline: 2px solid #7ab8ff; }
+  @media (max-height: 260px) { footer { display: none; } }
+</style>
+</head>
+<body>
+<div id="stage"><button id="lumos" type="button" aria-label="Talk to Lumos"><canvas id="picture" width="466" height="466"></canvas></button></div>
+<footer><span id="word" role="status">One moment …</span><button id="top" type="button" hidden>Keep on top</button></footer>
+<script type="module" src="/screen.js"></script>
+</body>
+</html>
