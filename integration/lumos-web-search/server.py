@@ -41,6 +41,8 @@ def search(query: str, limit: int) -> list[dict]:
             errors.append(f"{backend}: {exc}")
             continue
         hits = [{"title": r.get("title", ""), "url": r.get("href") or r.get("url", ""), "snippet": r.get("body", "")} for r in results]
+        # An engine that hides its results behind its own relative links ("/go/v1/...", live 2026-12-29) gives nothing that can be opened.
+        hits = [h for h in hits if str(h["url"]).lower().startswith(("https://", "http://"))]
         if hits:
             return hits
         errors.append(f"{backend}: no results")

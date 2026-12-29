@@ -43,6 +43,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // after the gateway started and then every movesMs; a change tells every open
   // connection once. The card reports of the screens are kept with the connection.
   const moves = createMoves({dir: path.join(dataDir, 'voice', 'moves')});
+  let latelyOf = null; // runtime/lumos-self: what he looked up by himself
   let lastList = []; // the list of the last reading, with the "when" texts
   let lastSig = null; // names and hashes of that list, or null before the first reading
   let movesTimer = null;
@@ -360,7 +361,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         scanMoves();
         movesTimer = setInterval(() => scanMoves(), movesMs);
         movesTimer.unref?.();
-        setCharacter(owner => character.note(owner));
+        setCharacter(owner => { let more = ''; try { more = latelyOf?.() ?? ''; } catch { /* nothing to tell */ } return character.note(owner) + more; });
         workSince = Math.floor(Date.now() / 1000);
         sky.start?.();
         tell();
@@ -462,7 +463,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     },
     // How he waits right now (null: no screen, or somebody speaks with him), and how many ways he has for how he feels.
     waiting: () => ({now: [...sessions].some(e => !e.closed && e.session?.state() === 'idle') ? waitsNow : null, ways: character.ways?.(ways()).length ?? 1}),
-    feel: {blocked: by => character.blocked?.(by), moved: by => character.moved?.(by)},
+    feel: {blocked: by => character.blocked?.(by), moved: by => character.moved?.(by), learned: by => character.learned?.(by)},
+    lately(fn) { latelyOf = fn; }, // what he did by himself besides his movements, for a conversation
     onStop(fn) { endings.push(fn); }, // what has to end together with the voice
     // His inner state for runtime/lumos-self: what drives him, what he did by himself and why, how long nobody has spoken with him.
     life: () => ({level: character.drives?.() ?? {}, acts: character.acts?.() ?? [], quiet: [...sessions].some(e => !e.closed && e.session && e.session.state() !== 'idle') ? 0 : character.quiet?.() ?? 0, sky: scene, feels: character.word()}),

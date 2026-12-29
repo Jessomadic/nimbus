@@ -64,6 +64,7 @@ export function createDrives({now = () => Date.now(), saved = null} = {}) {
     worked(good) { add('pride', good ? 0.07 : -0.12); add('frustration', good ? -0.06 : 0.08); },
     // Something he can not do, or that does not go on. Aimed at the thing, never at a person.
     blocked(by = 0.15) { add('frustration', clamp(by, 0, 0.5)); },
+    learned(by = 0.05) { add('curiosity', -clamp(by, 0, 1)); add('pride', clamp(by, 0, 1) / 8); }, // he found out what he wanted to know
     moved(by = 0.2) { add('frustration', -clamp(by, 0, 1)); add('pride', clamp(by, 0, 1) / 2); }, // he got further
     // Something new outside: another weather or light. key: only a change counts.
     news(key, by = 0.18) { if (typeof key !== 'string' || !key || key === s.seen) return; if (s.seen) add('curiosity', by); s.seen = key.slice(0, 20); },

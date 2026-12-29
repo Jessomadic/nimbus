@@ -5,7 +5,7 @@ const HOUR = 60, say = n => n.replaceAll('_', ' '), list = (a, most = 40) => a.s
 const long = m => m >= 90 ? `${Math.round(m / HOUR)} hours` : `${Math.round(m)} minutes`;
 
 // can: [{name}]; acts: what he did by himself; waiting: {minutes: {name: n}, ways: how many he has in all moods}; feels, level; diary, wishes, sessions, works: from his store.
-export function knowSelf({can = [], acts = [], waiting = null, feels = '', sessions = [], works = [], wishes = [], lessons = []} = {}) {
+export function knowSelf({can = [], acts = [], waiting = null, feels = '', sessions = [], works = [], wishes = [], lessons = [], web = false} = {}) {
   const out = [], add = (key, text, weight = 0) => out.push({key: 'self:' + key, text, weight});
   if (can.length) { const did = new Set(acts.map(a => a.name)), never = can.filter(m => !did.has(m.name)); add('do', `What you can do on your screen: ${list(can.map(m => m.name))}.${never.length && never.length < can.length ? ` Of these you have not done by yourself lately: ${list(never.map(m => m.name), 8)}.` : ''}`); }
   const m = Object.entries(waiting?.minutes ?? {}).filter(([, n]) => n >= 1).sort((a, b) => b[1] - a[1]), all = m.reduce((a, [, n]) => a + n, 0);
@@ -15,6 +15,7 @@ export function knowSelf({can = [], acts = [], waiting = null, feels = '', sessi
   const done = sessions.filter(s => s.state === 'done'), thrown = done.reduce((a, s) => a + (s.dropped?.length ?? 0), 0);
   if (done.length) add('think', `You have thought about yourself ${done.length === 1 ? 'once' : `${done.length} times`}.${thrown ? ` ${thrown} of your sentences were thrown out because they were not true or not based on anything.` : ''}`);
   add('can', 'You can have new movements for your screen made, and make the ones you have better: when a wish is strong enough and nobody needs you, you plan it and a helper builds it. You can not stop a movement partway or watch your own screen; what you want to find out about a movement has to be built into it, so that it can be seen.');
+  if (web) add('web', 'When you are curious you can look things up on the internet by yourself: you search, read a few pages and keep what you learned. You can only read there.');
   const no = works.filter(w => w.state === 'resting').length, yes = works.filter(w => w.state === 'done').length; if (yes + no) add('make', `Of your own wishes you made ${yes} real, and ${no} did not work out yet.`);
   // What somebody else made different in his own work, and why (the owner, 2026-12-28: it has to be explained to him). It stays his: he may see it another way.
   for (const l of lessons.slice(-2)) add('learned:' + l.name, `Your own animation "${say(l.name)}" was finished by a helper with a bigger model. What it changed: ${l.changed.slice(0, 3).map(c => `${c.what} (because: ${c.why})`).join('; ')}. What was good in yours and stayed: ${l.kept.slice(0, 2).join('; ')}. It is still yours: you may agree, or like your own way more and make it different again.`, .6);

@@ -46,6 +46,7 @@ import {createGraphicsCard} from './runtime/graphics-card.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import {createVoice} from './runtime/voice/index.js';
 import {createLife} from './runtime/lumos-self/index.js';
+import {createWeb} from './runtime/lumos-self/web.js';
 import {createMonitor} from './runtime/lumos-monitor/monitor.mjs';
 import {createSpeech} from './runtime/voice/speech.js';
 import {createWarm} from './runtime/voice/warm.js';
@@ -1060,10 +1061,10 @@ route('DELETE','/api/voice/screens/:id',(req,res,p)=>{if(!voiceOwner(req,res))re
 lumosSchedules.start();
 const LUMOS_BUILDER=53; // Display Designer: builds the animations, for the owner and for Lumos's own wishes
 // Lumos's own life: he thinks when he is alone, on the local models; a cloud model reads it like a friend (runtime/lumos-self).
-const life=createLife({db,dataDir:DATA_DIR,getConfig:config,owner:config().lumos?.ownerName||'Jesse',botId:config().lumos?.botId??45,life:()=>voice.life(),body:{can:()=>voice.can(),show:n=>voice.show(n),feel:voice.feel},
+const life=createLife({db,dataDir:DATA_DIR,getConfig:config,owner:config().lumos?.ownerName||'Jesse',botId:config().lumos?.botId??45,life:()=>voice.life(),body:{can:()=>voice.can(),show:n=>voice.show(n),feel:voice.feel},web:createWeb({getConfig:config,dataDir:DATA_DIR,botId:config().lumos?.botId??45}),
   hands:{start:prompt=>runBot({botId:LUMOS_BUILDER,thread:'bot:'+LUMOS_BUILDER,prompt,source:'api',quiet:true}),result:id=>taskResult(id),stop:id=>stopRun(id)},chat:nodeChat,usage:getPlanUsage,
   friend:async(messages,signal,tools)=>(await codexTurn({model:resolveCloudModel('sol',await cloudStatus(),config()),effort:'low',instructions:'Answer only with the JSON that is asked for. Never call a tool.',messages,tools,callTool:async()=>({}),cwd:voiceQuickDir,signal,allowPaid:false})).text});
-voice.onStop(()=>life.stop());
+voice.onStop(()=>life.stop());voice.lately(()=>life.lately());
 route('GET','/api/lumos/life',(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,life.status());});
 route('POST','/api/lumos/life',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);if(b.work!==undefined){try{return json(res,200,{state:life.answer(b.work,b.answer)});}catch(error){return json(res,400,{error:error.message});}}if(typeof b.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});json(res,200,{enabled:life.set(b.enabled)});});
 route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
