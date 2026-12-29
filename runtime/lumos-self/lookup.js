@@ -6,7 +6,7 @@
 import {keepsInside, asksNothingPrivate} from './outbound.js';
 
 const MIN = 60e3, DAY = 24 * 60 * MIN;
-export const PART = 12000, AGAIN_AFTER = 10 * MIN; // only when the search or the model did not work
+export const PART = 12000, AGAIN_AFTER = 10 * MIN, TRIES = 5; // only when the search or the model did not work: then he takes the same question up again later
 export const LOOKS = `CREATE TABLE IF NOT EXISTS self_lookups(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ended INTEGER, wish INTEGER, question TEXT NOT NULL, query TEXT NOT NULL DEFAULT '', because TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, found TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '');`;
 const text = {type: 'string'}, obj = properties => ({type: 'object', additionalProperties: false, required: Object.keys(properties), properties}), list = items => ({type: 'array', items}), yes = {type: 'boolean'};
 const ASK = obj({question: text, query: text, because: text, wish: {type: 'integer'}}), PICK = obj({pages: list({type: 'integer'})}), FOUND = obj({found: list(obj({text, quote: text})), read_on: yes, enough: yes});
@@ -25,7 +25,7 @@ export function createLookup({db, store, limits, think, search, read, heard = ()
   db.exec(LOOKS); const all = (s, ...a) => db.prepare(s).all(...a), row = r => ({...r, found: (() => { try { return JSON.parse(r.found); } catch { return []; } })()});
   db.prepare("UPDATE self_lookups SET state='paused', ended=? WHERE state='looking'").run(now()); // Nimbus ended in the middle of it: he goes on with it
   const recent = (limit = 20) => all('SELECT * FROM self_lookups ORDER BY id DESC LIMIT ?', limit).map(row), host = u => new URL(u).hostname.replace(/^www\./, '');
-  let running = null, wait = 0, enough = ''; // enough: what he knew when nothing interested him; he looks again when that has changed
+  let running = null, wait = 0, tries = {}, enough = ''; // enough: what he knew when nothing interested him; he looks again when that has changed
 
   const asked = (question, query) => all("SELECT question, query FROM self_lookups WHERE question!='' AND state!='paused'").some(b => plain(b.question) === plain(question) || plain(b.query) === plain(query));
   const known = outside => JSON.stringify([outside, all('SELECT max(id) d FROM self_diary')[0].d, all('SELECT max(id) l FROM self_lookups')[0].l, store.wishes({source: 'own'}).map(w => w.id)]);
@@ -55,7 +55,7 @@ export function createLookup({db, store, limits, think, search, read, heard = ()
         }
       }
       if (!found.length) return end('empty', opened ? 'the pages did not answer it' : 'no page could be read'); feel.learned?.(0.05); return end('done', '', found);
-    } catch (e) { end(signal.aborted ? 'paused' : 'failed', signal.aborted ? 'somebody needed him' : e.message); throw e; }
+    } catch (e) { if (!signal.aborted) tries[id] = (tries[id] ?? 0) + 1; end(signal.aborted || tries[id] < TRIES ? 'paused' : 'failed', signal.aborted ? 'somebody needed him' : e.message); throw e; }
   }
 
   return {

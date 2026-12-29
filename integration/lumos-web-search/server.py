@@ -6,8 +6,13 @@ No API keys, no state, no writes.
 """
 from __future__ import annotations
 
+import html
 import json
+import re
 import sys
+import time
+import urllib.parse
+import urllib.request
 
 PROTOCOL = "2025-06-18"
 TOOL = {
@@ -31,12 +36,45 @@ TOOL = {
 BACKENDS = ("auto", "brave", "mojeek", "yahoo", "duckduckgo", "startpage")
 
 
-def search(query: str, limit: int) -> list[dict]:
-    from ddgs import DDGS
+ASKING = {"why", "how", "what", "when", "where", "who", "which", "do", "does", "did", "is", "are", "was", "were", "can", "the", "a", "an", "of", "in", "on", "to", "and", "always", "really"}
+
+
+def encyclopedia(query: str, limit: int) -> list[dict]:
+    """The official search of Wikipedia. Made for programs, no key; it still answers when the engines refuse."""
+    # "why fresh snow muffles sound" found films that have "why" in them: only the subject counts there.
+    subject = " ".join(w for w in query.split() if w.lower().strip("?") not in ASKING)
+    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({"action": "query", "list": "search", "srsearch": subject or query, "srlimit": min(limit, 10), "format": "json", "utf8": 1})
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Nimbus/0.2"}), timeout=15) as reply:
+        found = json.load(reply).get("query", {}).get("search", [])
+    return [{"title": r["title"], "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(r["title"].replace(" ", "_"), safe="(),_"), "snippet": html.unescape(re.sub(r"<[^>]+>", "", r.get("snippet", "")))} for r in found]
+
+
+# On 2026-12-29 every engine failed at once and the next minute some worked again: a second round, then the encyclopedia.
+def search(query: str, limit: int, engine=None, pause: float = 4.0, last=encyclopedia) -> list[dict]:
     errors = []
+    for turn in range(2):
+        if turn:
+            time.sleep(pause)
+        hits = engines(query, limit, errors, engine)
+        if hits:
+            return hits
+    try:
+        hits = last(query, limit)
+        if hits:
+            return hits
+        errors.append("wikipedia: no results")
+    except Exception as exc:
+        errors.append(f"wikipedia: {exc}")
+    raise RuntimeError("No results from any engine (" + "; ".join(errors)[-600:] + ")")
+
+
+def engines(query: str, limit: int, errors: list[str], engine=None) -> list[dict]:
+    if engine is None:
+        from ddgs import DDGS
+        engine = lambda q, n, backend: DDGS().text(q, max_results=n, backend=backend)
     for backend in BACKENDS:
         try:
-            results = DDGS().text(query, max_results=limit, backend=backend) or []
+            results = engine(query, limit, backend) or []
         except Exception as exc:  # "No results found" is raised as an exception
             errors.append(f"{backend}: {exc}")
             continue
@@ -46,7 +84,7 @@ def search(query: str, limit: int) -> list[dict]:
         if hits:
             return hits
         errors.append(f"{backend}: no results")
-    raise RuntimeError("No results from any engine (" + "; ".join(errors)[:600] + ")")
+    return []
 
 
 def handle(msg: dict) -> dict | None:
