@@ -27,6 +27,7 @@ export function samplesOf(b) {
   return null;
 }
 
+export const MOODS_OF_WAITING = ['content', 'bored', 'cheerful', 'quiet', 'sleepy', 'thoughtful', 'annoyed'];
 export function createMoves({dir}) {
   // One entry per file: the size and mtimeMs it was checked with, plus the
   // promise for its answer. An unchanged file is never read again; a null
@@ -96,6 +97,7 @@ export function createMoves({dir}) {
   const aloneOf = (data, name) => Object.hasOwn(data, name) && Array.isArray(data[name]?.alone) ? data[name].alone.filter(a => MOMENTS.includes(a)) : [];
   const aloudOf = (data, name) => Object.hasOwn(data, name) && data[name]?.aloud === true ? {aloud: true} : {}; // by himself with its sound
   const drivesOf = (data, name) => Object.hasOwn(data, name) && data[name]?.drives && typeof data[name].drives === 'object' && !Array.isArray(data[name].drives) ? {drives: data[name].drives} : {}; // what it gives him (drives.js)
+  const waitsOf = (data, name) => { const w = Object.hasOwn(data, name) && Array.isArray(data[name]?.waits) ? data[name].waits.filter(m => MOODS_OF_WAITING.includes(m)) : []; return w.length ? {waits: w} : {}; }; // a way to wait in these moods (character.js)
   const whenOf = (data, name) => {
     const text = textOf(data, name);
     if (typeof text !== 'string') return '';
@@ -117,7 +119,7 @@ export function createMoves({dir}) {
         if (!usable(st)) continue;
         const r = await load(file, st);
         if (!r) continue;
-        out.push({name, file, size: r.size, sha256: r.sha256, ...partsOf(name), when: whenOf(data, partsOf(name).base), alone: aloneOf(data, partsOf(name).base), ...aloudOf(data, partsOf(name).base), ...drivesOf(data, partsOf(name).base)});
+        out.push({name, file, size: r.size, sha256: r.sha256, ...partsOf(name), when: whenOf(data, partsOf(name).base), alone: aloneOf(data, partsOf(name).base), ...aloudOf(data, partsOf(name).base), ...drivesOf(data, partsOf(name).base), ...waitsOf(data, partsOf(name).base)});
       }
       return out;
     } catch { return []; }

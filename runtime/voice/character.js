@@ -76,11 +76,23 @@ export function createCharacter({file = null, now = () => Date.now(), weather = 
   // How he waits on the screen in this mood: the movement that repeats.
   const WAITS = {sleepy: 'idle_sleepy', thoughtful: 'idle_thoughtful', 'in high spirits': 'idle_cheerful', 'a little bored': 'idle_bored', quiet: 'idle_quiet'};
 
+  // Several ways to wait for one mood (moves.json: "waits": the moods). He goes to another one when he has had enough of this one: always the one he
+  // has not done for the longest time, no dice. The first one is the one he always had.
+  const MOOD_OF = {sleepy: 'sleepy', thoughtful: 'thoughtful', 'in high spirits': 'cheerful', 'a little bored': 'bored', 'a little annoyed': 'annoyed', quiet: 'quiet', 'content and curious': 'content'};
+  const way = {mood: '', name: '', since: 0, last: {}}, ENOUGH = 4 * MIN;
+  function waysOf(more = []) { const w = word(), mood = MOOD_OF[w]; return {mood, ways: [WAITS[w] || 'idle', ...more.filter(m => m.waits?.includes(mood)).map(m => m.name)].filter((n, i, a) => a.indexOf(n) === i)}; }
+  function waits(more = []) {
+    const {mood, ways} = waysOf(more), t = now(), fits = ways.includes(way.name) && mood === way.mood;
+    if (fits && (ways.length === 1 || t - way.since < ENOUGH)) return way.name;
+    const next = ways.filter(n => n !== way.name || ways.length === 1).sort((a, b) => (way.last[a] ?? 0) - (way.last[b] ?? 0) || ways.indexOf(a) - ways.indexOf(b))[0];
+    if (way.name) way.last[way.name] = t; Object.assign(way, {mood, name: next, since: t}); way.last[next] = t; return next;
+  }
+
   // So that he can say truthfully what he did by himself lately, and why.
   const did = () => { const a = drives.acts().at(-1), m = a ? Math.round((now() - (a.until ?? a.at)) / MIN) : Infinity; return m < 180 ? ` By yourself, ${m < 2 ? 'just now' : m + ' minutes ago'}, you did "${a.name.replaceAll('_', ' ')}" on your screen because ${whyOf(a)}; mention it only when it fits or somebody asks.` : ''; };
 
   return {
-    waits: () => WAITS[word()] || 'idle',
+    waits, ways: more => waysOf(more).ways,
     // Somebody spoke with him: the text is only looked at, never kept.
     heard(text) {
       live(false); s.talked = now();

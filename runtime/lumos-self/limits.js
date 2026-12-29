@@ -8,7 +8,7 @@ const no = why => ({ok: false, why}), yes = (more = {}) => ({ok: true, ...more})
 const NAME = /^[a-z][a-z0-9_]{1,15}$/;
 // Out of his reach, wherever it lies.
 const SECRET = /(^|[\\/])(credentials|secrets?|admin\.token|recovery-key[^\\/]*|server-copy|\.env[^\\/]*|nimbus\.config\.json|\.git|\.ssh|\.codex|\.claude|node_modules|auth\.json|[^\\/]*\.(?:key|pem|token|dpapi|pfx))([\\/]|$)/i;
-const LOCKED = /^(runtime[\\/](lumos-self[\\/](limits|outbound|guard)\.js|permissions?|policy|approval|passkeys?|auth|secret|redact|backup|lumos(-[a-z]+)*\.js|openbubbles|voice[\\/](speech|screens|gateway|overhear)\.js|config\.js|claude\.js|codex\.js|delegation-rules\.js|waterfall\.js|provider)|server\.js$|Start-Nimbus|Stop-Nimbus|install|bin[\\/](backup|doctor|restore)|restore[\\/]|package(-lock)?\.json$)/i;
+const LOCKED = /^(runtime[\\/](lumos-self[\\/](limits|outbound|guard)\.js|permissions?|policy|approval|passkeys?|auth|secret|redact|backup|lumos(-[a-z]+)*\.js|openbubbles|lumos-monitor|voice[\\/](speech|screens|gateway|overhear)\.js|config\.js|claude\.js|codex\.js|delegation-rules\.js|waterfall\.js|provider)|server\.js$|Start-Nimbus|Stop-Nimbus|install|bin[\\/](backup|doctor|restore)|restore[\\/]|package(-lock)?\.json$)/i;
 
 // The real place of a path: links and ".." are followed as far as something exists, so nothing leads out of a folder.
 export function realPlace(file) {

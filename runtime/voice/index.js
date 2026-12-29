@@ -56,9 +56,11 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   let workSince = 0; // seconds; work that ended after this is new
   // The sky and how he waits: told to every screen at the beginning of its connection and when it changes.
   let scene = null; // what the screens show now, null: no sky
+  let waitsNow = 'idle';
+  const ways = () => bases().filter(m => m.waits?.length && [...sessions].some(e => !e.closed && canShow(e, m.name)));
   const tell = () => {
     let now = null, idle = 'idle';
-    try { now = sky.scene(); idle = character.waits?.() || 'idle'; } catch { /* he stays as he is */ }
+    try { now = sky.scene(); idle = character.waits?.(ways()) || 'idle'; waitsNow = idle; } catch { /* he stays as he is */ }
     if (now !== scene) { scene = now; applyMoves(); }
     for (const e of sessions) {
       const word = (scene ?? '') + ' ' + idle;
@@ -105,7 +107,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // The movements themselves: the files of all scenes of one count as one.
   function bases() {
     const out = new Map();
-    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? [], aloud: m.aloud === true, ...(m.drives ? {drives: m.drives} : {})}); }
+    for (const m of lastList) { const name = m.base ?? m.name; if (!out.has(name)) out.set(name, {name, when: m.when, alone: m.alone ?? [], aloud: m.aloud === true, ...(m.waits ? {waits: m.waits} : {}), ...(m.drives ? {drives: m.drives} : {})}); }
     return [...out.values()];
   }
 
@@ -452,6 +454,15 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       if (existed) closeConnections(id); // also when it is just being answered
       return existed;
     },
+    // His own movements for runtime/lumos-self: which there are, and one of them now, when a screen is there and nobody speaks with him. One with a loud sound only by day.
+    can: () => bases().filter(m => m.when && !m.name.startsWith('idle')).map(({name, when}) => ({name, when})),
+    show(name) {
+      const h = new Date().getHours() + new Date().getMinutes() / 60, m = bases().find(x => x.name === name); if (!m || (m.aloud && (h < 8 || h >= 21))) return false;
+      let seen = false; for (const e of sessions) { if (e.closed || e.session?.state() !== 'idle' || !canShow(e, name)) continue; e.shown = Date.now(); try { if (!(m.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); seen = true; } catch { /* the connection is gone */ } } return seen;
+    },
+    // How he waits right now (null: no screen, or somebody speaks with him), and how many ways he has for how he feels.
+    waiting: () => ({now: [...sessions].some(e => !e.closed && e.session?.state() === 'idle') ? waitsNow : null, ways: character.ways?.(ways()).length ?? 1}),
+    feel: {blocked: by => character.blocked?.(by), moved: by => character.moved?.(by)},
     onStop(fn) { endings.push(fn); }, // what has to end together with the voice
     // His inner state for runtime/lumos-self: what drives him, what he did by himself and why, how long nobody has spoken with him.
     life: () => ({level: character.drives?.() ?? {}, acts: character.acts?.() ?? [], quiet: [...sessions].some(e => !e.closed && e.session && e.session.state() !== 'idle') ? 0 : character.quiet?.() ?? 0, sky: scene, feels: character.word()}),

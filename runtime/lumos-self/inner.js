@@ -8,7 +8,7 @@ const SKY = {da: 'a clear day', sr: 'sunrise', ss: 'sunset', du: 'dusk', c: 'clo
 export const skyWords = s => !s ? null : SKY[s] ?? (/^n[0-7]$/.test(s) ? s === 'n4' ? 'a clear night with a full moon' : s === 'n0' ? 'a clear night without a moon' : 'a clear night with the moon' : SKY[s[0]] ? SKY[s[0]] + (s[1] === 'n' ? ' at night' : '') : null);
 
 // What happened since then: [{text, when, key, weight}]. The weight says how much there is to think about.
-export function gather({db, since, now = Date.now(), acts = [], sky = null, moves = [], botId = 45, owner = 'Jesse', wishes = []}) {
+export function gather({db, since, now = Date.now(), acts = [], sky = null, moves = [], self = [], botId = 45, owner = 'Jesse', wishes = []}) {
   const out = [], s = Math.floor(since / 1000), all = (sql, ...a) => { try { return db.prepare(sql).all(...a); } catch { return []; } };
   for (const a of acts.filter(a => (a.until ?? a.at) > since).slice(-10)) out.push({at: a.at, text: `You did "${a.name.replaceAll('_', ' ')}"${a.times > 1 ? ` ${a.times} times` : ''} by yourself on your screen, because ${a.why}.${a.noticed ? ` ${owner} talked with you right after it.` : ''}`, key: `act:${a.name}:${a.at}`, weight: 0.3});
   const talks = all('SELECT payload, received_at FROM lumos_inbox WHERE received_at>? ORDER BY received_at', s).map(r => { try { const d = JSON.parse(r.payload).data; return d?.isFromMe ? null : {at: r.received_at * 1000, text: String(d?.text ?? '').replace(/\s+/g, ' ').trim()}; } catch { return null; } }).filter(t => t && t.text.length >= 12 && !PRIVATE.test(t.text));
@@ -20,6 +20,8 @@ export function gather({db, since, now = Date.now(), acts = [], sky = null, move
   for (const w of wishes) for (const h of w.history.filter(h => h.at > since && h.note)) out.push({at: h.at, text: `About your wish "${w.title}": ${h.note}`, key: `wish:${w.id}:${h.at}`, weight: 0.8});
   out.sort((a, b) => a.at - b.at); const facts = out.map(f => ({...f, when: clock(f.at)}));
   const weather = skyWords(sky); facts.push({at: now, when: clock(now), text: `It is ${day(now)}.${weather ? ` Outside it is ${weather}; you know that from the weather report, you can not see it.` : ''}`, key: `day:${day(now)}`, weight: 0});
+  // What he knows about himself (self.js): so he does not wish for what he has, and can find what he would like to do better.
+  for (const f of self) facts.push({...f, at: now, when: ''});
   return facts;
 }
 
@@ -39,11 +41,11 @@ export function createInner({store, reflect, every, now = () => Date.now(), log 
     let e; try { if (!enabled()) { running?.stop.abort(new Error('switched off')); return null; } e = every(); } catch (error) { log.error?.('Lumos inner life:', error.message); return null; }
     if (running) { if (e.quiet < 2 * MIN || e.busy) running.stop.abort(new Error('the owner comes first')); return running.done; }
     if (now() < failed) return null;
-    const since = store.lastThought() || now() - first, facts = gather({db: e.db, since, now: now(), acts: e.acts, sky: e.sky, moves: e.moves, wishes: store.wishes({over: true, source: 'own'}), owner: e.owner, botId: e.botId});
+    const since = store.lastThought() || now() - first, facts = gather({db: e.db, since, now: now(), acts: e.acts, sky: e.sky, moves: e.moves, self: e.self, wishes: store.wishes({over: true, source: 'own'}), owner: e.owner, botId: e.botId});
     const reason = moved({facts, level: e.level, quiet: e.quiet, busy: e.busy, hour: new Date(now()).getHours()}); if (!reason) return null;
     const stop = new AbortController(); running = {stop, done: null};
     running.done = reflect({facts, reason, feels: e.feels, signal: stop.signal}).catch(error => { failed = now() + HOUR; log.error?.('Lumos could not think:', error.message); return {state: 'failed'}; }).finally(() => { running = null; });
     return running.done;
   }
-  return {look, thinking: () => !!running, stop() { clearInterval(timer); running?.stop.abort(new Error('Nimbus stops')); }, start(ms = MIN) { timer = setInterval(() => { look().catch(() => {}); }, ms); timer.unref?.(); return this; }};
+  return {look, thinking: () => !!running, failedUntil: () => failed, stop() { clearInterval(timer); running?.stop.abort(new Error('Nimbus stops')); }, start(ms = MIN) { timer = setInterval(() => { look().catch(() => {}); }, ms); timer.unref?.(); return this; }};
 }
