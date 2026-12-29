@@ -100,7 +100,7 @@ export function failureReport(run,calls,isRead=()=>false){
 }
 
 const isDirect=r=>r?.direct===true||/^iMessage;-;/.test(r?.chat);
-export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress,goesOn=()=>false,voiceReply=()=>false}){
+export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},ownLife=()=>'',planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress,goesOn=()=>false,voiceReply=()=>false}){
   db.exec(LUMOS_SCHEMA);
   if(!db.prepare('PRAGMA table_info(lumos_notes)').all().some(c=>c.name==='tries'))db.exec('ALTER TABLE lumos_notes ADD COLUMN tries INTEGER NOT NULL DEFAULT 0');
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
@@ -315,7 +315,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       stamp=before;
     }
     if(!valid())return receipt('held',null);
-    const prompt=(input||'[The owner sent attachments without text.]')+history;
+    const prompt=(input||'[The owner sent attachments without text.]')+lifeOf(input)+history;
     // The durable record (run + stamp + owner-scoped journal key + delivery row) is one
     // transaction. The delivery row stays 'group-pending' (never deliverable) until the
     // handoff is confirmed. A handoff that already exists, even if the burst journal never
@@ -566,7 +566,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
       }
       if(stamp&&result.current())history=formatContext(result.rows);
     }else if(oneChatOn())history=oneChatEvidenceText(oneChatEvidence);
-    const base=(text||'[The owner sent attachments without text.]')+context+sentSince(row)+recall,prompt=base+history;
+    const base=(text||'[The owner sent attachments without text.]')+context+sentSince(row)+recall+lifeOf(text),prompt=base+history;
     const withoutHistory=()=>{
       if(dbMode){q('DELETE FROM lumos_state WHERE key=?').run('verified-context:'+row.guid);log.warn('Lumos answered without its history: the context store was not usable.');}
       return startTopicRun(row,payload,text,files,topic,stamp?base:prompt);
@@ -578,6 +578,8 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     });
     if(!result)return withoutHistory();
   }
+  // His own life (runtime/lumos-self/oneself.js): the Lumos who answers is the one who thinks and explores. It never stops an answer.
+  function lifeOf(text){try{return String(ownLife(text)||'');}catch(error){log.error('Lumos life:',error.message);return '';}}
   function sentSince(row){
     const previous=q("SELECT MAX(received_at) t FROM lumos_inbox WHERE guid NOT IN (SELECT value FROM json_each(?)) AND received_at<=?").get(JSON.stringify(row.guids||[row.guid]),row.received_at)?.t||0;
     // Resume status replies are excluded as well: they quote an earlier request, and
@@ -608,7 +610,7 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     try{
       // Like the Hermes holographic provider: a few relevant remembered facts per turn.
       let facts=[];try{facts=t?await memory.prefetch(t):[];}catch{}
-      const prompt=t+voiceNote(ownerName(),t)+earlier+sentSince(row)+recallBlock(facts);
+      const prompt=t+voiceNote(ownerName(),t)+earlier+sentSince(row)+recallBlock(facts)+lifeOf(t);
       return {runId:startTopicRun(row,payload,t,[],{id:oneChatMapped(),label:''},prompt)};
     }catch(error){
       q("UPDATE lumos_inbox SET state='failed',error=? WHERE guid=?").run(String(error.message).slice(0,500),guid);
@@ -1234,5 +1236,5 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   }
   // Re-read config (after enable/disable) and pick up a changed route.
   async function reconfigure(){burst?.stop();try{route=loadRoute(cfg());ensureBinding();lastError=null;}catch(error){route=null;authority=null;lastError=error.message;}if(server)startBurst();tick();return status();}
-  return {start,stop,status,reconfigure,handleWebhook,tick,topics,store,deliver,processInbox:queueWork,reminder,fireReminders,handoff,recordSent,checkHandoffs,advanceReviews,speak,heard,voiceHeard,modelFor:runId=>q('SELECT tier,effort,reason FROM lumos_run_model WHERE run_id=?').get(runId)||null};
+  return {start,stop,status,reconfigure,handleWebhook,tick,topics,store,deliver,processInbox:queueWork,reminder,fireReminders,handoff,recordSent,tellOwner:async(id,text)=>ready()?sendNote('life-'+id,text):'off',checkHandoffs,advanceReviews,speak,heard,voiceHeard,modelFor:runId=>q('SELECT tier,effort,reason FROM lumos_run_model WHERE run_id=?').get(runId)||null};
 }

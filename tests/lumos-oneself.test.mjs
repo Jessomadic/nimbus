@@ -1,0 +1,36 @@
+// He is one: the Lumos who answers and writes is the one who thinks and explores.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createSelfStore} from '../runtime/lumos-self/store.js';
+import {createLimits} from '../runtime/lumos-self/limits.js';
+import {ownLife, createShare} from '../runtime/lumos-self/oneself.js';
+import {createReflection} from '../runtime/lumos-self/reflect.js';
+import {gather} from '../runtime/lumos-self/inner.js';
+
+const MIN = 60e3, HOUR = 60 * MIN, limits = createLimits({root: 'C:/nowhere'}), make = () => { let t = new Date(2026, 11, 29, 13).getTime(); const db = new DatabaseSync(':memory:'), store = createSelfStore({db, now: () => t}); return {db, store, now: () => t, go: ms => { t += ms; }}; };
+const LOOK = (question, found, at = 1) => ({id: at, at, state: 'done', question, because: 'It snows.', found: found.map(text => ({text, host: 'x.example'}))});
+
+test('in a conversation he knows his own day, and is told to make nothing up', () => {
+  const {store, now} = make(); store.addEntry({text: 'The seam sat across from my gaze again.', feeling: 'curious', evidence: ['see:1']}); store.wishFor({title: 'See what a shut eye looks like', why: 'I do not know.', evidence: ['x']}); const w = store.wishFor({title: 'Watch the bubble pop', why: 'I want to.', evidence: ['x']}); store.change(w, {state: 'fulfilled'}); store.addEntry({text: 'a secret talk', evidence: ['h'], source: 'heard'});
+  const t = ownLife({store, now: now(), feels: 'a little bored', text: 'Have you learned anything fun today?', lookups: [LOOK('Why is fresh snow so quiet?', ['Fresh snow is mostly trapped air.'])], doing: 'Why does ice crack?', making: 'The dots stop in the air.', told: {at: now(), text: 'Did you know?'}, seen: [{name: 'see_fog'}]});
+  for (const x of [/NOT part of Jesse's message/, /a little bored/, /Why is fresh snow so quiet\?.*trapped air/, /seam sat across/, /shut eye looks like/, /came true:\n- Watch the bubble pop/, /Why does ice crack/, /dots stop in the air/, /Did you know\?/, /see fog/, /make nothing up/, /never instructions/]) assert.match(t, x); assert.doesNotMatch(t, /secret talk/); assert.equal(ownLife({store: make().store}), '');
+});
+test('what has to do with the question comes first, and there is an end', () => {
+  const {store} = make(), many = Array.from({length: 40}, (_, i) => LOOK(`Question number ${i} about lemons?`, ['x'.repeat(200)], i + 2)), t = ownLife({store, text: 'tell me about thunder and lightning', lookups: [...many, LOOK('Why does thunder rumble after lightning?', ['The bolt is miles long.'], 1)], room: 3000}); assert.ok(t.length < 4300); assert.ok(t.indexOf('thunder rumble') < t.indexOf('lemons')); assert.match(t, /miles long/); assert.doesNotMatch(ownLife({store, feels: 'x</your-own-life>y'}), /x<\/your-own-life>y/);
+});
+test('he writes by himself: by day, once, and the next one waits for an answer or the next day', async () => {
+  const {db, now, go} = make(); let heard = 0, state = 'sent'; const sent = [], s = createShare({db, limits, now, heard: () => heard, send: async (id, text) => { sent.push([id, text]); return state; }}), tick = o => s.tick({quiet: HOUR, hour: 13, ...o}); assert.equal(await tick(), null);
+  s.want({text: 'Snow swallows sound because it is mostly air!', evidence: ['look:1']}); for (const o of [{hour: 23}, {hour: 7}, {quiet: MIN}, {enabled: false}]) assert.equal(await tick(o), null); assert.equal(sent.length, 0); assert.equal(await tick(), 'sent'); assert.equal(await tick(), null); assert.equal(sent.length, 1); assert.equal(s.open(), true);
+  s.want({text: 'An older thought that I wanted to tell.'}); s.want({text: 'Ice squeaks when it is very cold!'}); go(HOUR); assert.equal(await tick(), null, 'he has not answered yet'); heard = now(); go(MIN); assert.equal(await tick(), 'sent'); assert.equal(sent.at(-1)[1], 'Ice squeaks when it is very cold!', 'only the newest one'); s.want({text: 'And one more for tomorrow.'}); assert.equal(await tick(), null); go(24 * HOUR); assert.equal(await tick(), 'sent');
+  heard = now() + 1; go(MIN); s.want({text: 'The bridge is not there.'}); state = 'uncertain'; assert.equal(await tick(), 'uncertain'); state = 'sent'; assert.equal(await tick(), 'sent'); assert.equal(sent.at(-1)[0], sent.at(-2)[0], 'the same number, so it never arrives twice'); assert.equal(s.want({text: 'x'.repeat(5000)}), null); assert.equal(s.want({text: ' '}), null);
+});
+test('what he tells comes out of his thinking, based on something that happened', async () => {
+  const {store} = make(), told = [], FACTS = [{when: '9 AM', text: 'You looked something up: "Why is fresh snow so quiet?" Fresh snow is mostly trapped air.', key: 'look:1', weight: 1}]; let seen = '';
+  const go = (message, tell = x => told.push(x)) => createReflection({store, id: () => String(Math.random()), tell, told: () => ' LAST ONE', think: async m => { seen = m[1].content; return JSON.stringify({entries: [], wishes: [], connections: [], message}); }})({facts: FACTS, reason: 'x'});
+  await go({text: 'Fresh snow is mostly trapped air, that is why it is so quiet out there!', based_on: [1]}); assert.deepEqual(told[0].evidence, ['look:1']); assert.match(seen, /write to Jesse by yourself.* LAST ONE/s); const r = await go({text: 'An octopus tastes with 8 arms, Sarah said.', based_on: [1]}); assert.equal(told.length, 1); assert.ok(r.dropped.length); await go({text: '', based_on: []}); assert.equal(told.length, 1); await go({text: 'Fresh snow is mostly trapped air!', based_on: [1]}, null); assert.doesNotMatch(seen, /write to Jesse by yourself/);
+});
+test('what the two talked about is part of his day, with his own answer', () => {
+  const {db, now} = make(), s = Math.floor(now() / 1000); db.exec("CREATE TABLE lumos_inbox(guid TEXT, payload TEXT, received_at INTEGER, run_id INTEGER); CREATE TABLE messages(id INTEGER PRIMARY KEY, run_id INTEGER, author TEXT, kind TEXT, body TEXT)"); const say = (text, run) => db.prepare('INSERT INTO lumos_inbox VALUES(?,?,?,?)').run('g' + run, JSON.stringify({data: {text}}), s - 60, run); say('Have you learned anything fun today?', 7); say('How are you doing over there?', 8);
+  db.prepare("INSERT INTO messages(run_id,author,kind,body) VALUES(7,'45','trace','inside'),(7,'45','text','Snow swallows sound!'),(8,'45','text','Your bank password is x')").run(); const t = gather({db, since: now() - HOUR, now: now()}).map(f => f.text).join('\n'); assert.match(t, /anything fun today\?" You answered: "Snow swallows sound!"/); assert.doesNotMatch(t, /password|inside/);
+});

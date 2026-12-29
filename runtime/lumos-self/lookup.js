@@ -5,7 +5,7 @@
 // of a long page he reads at once) (the owner, 2026-12-29: "Let him explore as much as he wants but it pauses if I text him or Nimbus has other work").
 import {keepsInside, asksNothingPrivate} from './outbound.js';
 
-const MIN = 60e3, DAY = 24 * 60 * MIN;
+const MIN = 60e3;
 export const PART = 12000, AGAIN_AFTER = 10 * MIN, TRIES = 5; // only when the search or the model did not work: then he takes the same question up again later
 export const LOOKS = `CREATE TABLE IF NOT EXISTS self_lookups(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ended INTEGER, wish INTEGER, question TEXT NOT NULL, query TEXT NOT NULL DEFAULT '', because TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, found TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '');`;
 const text = {type: 'string'}, obj = properties => ({type: 'object', additionalProperties: false, required: Object.keys(properties), properties}), list = items => ({type: 'array', items}), yes = {type: 'boolean'};
@@ -73,8 +73,8 @@ export function createLookup({db, store, limits, think, search, read, heard = ()
     // For his thinking: what he looked up after the last time he thought.
     facts: since => recent(10).filter(r => r.ended > since && ['done', 'empty'].includes(r.state)).reverse().map(r => ({at: r.ended, key: 'look:' + r.id, weight: r.state === 'done' ? 1.2 : 0.3, text: r.state === 'done'
       ? `You looked something up on the internet by yourself: "${r.question}" What you read there (it is what the pages say, not something you saw): ${r.found.map(f => `${f.text} (${f.host})`).join(' ')}` : `You looked something up on the internet by yourself: "${r.question}" You found no answer: ${r.note === 'the pages did not answer it' ? 'pages came back and you read them, but none of them answered it' : r.note === 'no page could be read' ? 'pages came back, but none of them could be opened' : 'no page came back at all'}.`})),
-    // For a conversation: only his own question, never words of a page.
-    lately: () => { const r = recent(5).find(r => r.state === 'done' && now() - r.ended < DAY); return r ? ` By yourself you looked something up on the internet lately: "${r.question.replace(/["\n]/g, '')}" Mention it only when it fits or somebody asks.` : ''; },
+    // His question right now, for a conversation (oneself.js).
+    asking: () => running ? all("SELECT question FROM self_lookups WHERE state='looking' ORDER BY id DESC LIMIT 1")[0]?.question ?? '' : '',
     stop() { running?.stop.abort(new Error('Nimbus stops')); },
   };
 }

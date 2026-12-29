@@ -16,7 +16,7 @@ const guid=n=>`aaaaaaaa-bbbb-4ccc-8ddd-${String(n).padStart(12,'0')}`;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 async function listen(handler){const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));return {server,url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(r=>server.close(r))};}
-async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName,goesOn}={}){
+async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName,goesOn,ownLife}={}){
   const net={down:false,ledger:[]};
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lumos-'));
   const db=new DatabaseSync(':memory:');
@@ -43,7 +43,7 @@ CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,b
   if(review){db.prepare("INSERT INTO bots VALUES(8,'Lumos memory reviewer','[]',NULL,'claude-sonnet')").run();db.prepare("INSERT INTO bots VALUES(9,'Lumos memory validator','[]',NULL,'terra')").run();}
   const config={lumos:{...LUMOS_DEFAULTS,...(review?{reviewerBotId:8,validatorBotId:9}:{}),...(ownerName?{ownerName}:{}),enabled,botId:7,homeDir:dir,ingressPort:0,bridgeUrl:bridge.url,completeUrl:relay.url+'/complete',topicTimeoutSeconds:2}};
   const runs=[];let classify=async()=>JSON.stringify({target:'CURRENT'});
-  const lumos=createLumos({db,goesOn,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
+  const lumos=createLumos({...(ownLife?{ownLife}:{}),db,goesOn,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
     insertRun:a=>Number(db.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,origin_request_id) VALUES(?,?,?,'queued',?,?)").run(a.botId,a.thread,a.prompt,a.source,a.originRequestId).lastInsertRowid),
     enqueue:id=>runs.push(id),classify:(s,p)=>classify(s,p),planTiers:async()=>['terra','claude-sonnet','claude-opus'],...(memory?{memory}:{}),log:{error(){}},clock:{setInterval:()=>({unref(){}}),clearInterval(){}}});
   // Use a fixed port-0 listener: start() with port 0 binds an ephemeral port.
@@ -281,6 +281,12 @@ test('a reply to a scheduled message sees what Lumos sent (live 2026-11-26: a fo
   assert.match(run.prompt,/^Does that count the ones from last week\?\n\n<messages-you-sent>\nMessages you \(Lumos\) sent the owner outside this conversation[^]*NOT part of their message[^]*12 alerts this month  ignore\n<\/messages-you-sent>$/);
   assert.doesNotMatch(run.prompt,/Old check|Started a new conversation/);
   assert.equal((run.prompt.match(/<\/messages-you-sent>/g)||[]).length,1,'the fence cannot be closed early');
+});
+
+test('every message is answered by the Lumos who has a life of his own; without it, or with an error there, the answer still comes',async t=>{
+  const asked=[],f=await fixture(t,{ownLife:text=>{asked.push(text);if(text.includes('broken'))throw new Error('no life');return '\n\n<your-own-life>\n- Snow swallows sound.\n</your-own-life>';}});
+  f.post(f.webhook(1,'Have you learned anything fun?'));await settle(f);const run=f.db.prepare('SELECT * FROM runs').get();assert.match(run.prompt,/^Have you learned anything fun\?[^]*<your-own-life>\n- Snow swallows sound\.\n<\/your-own-life>/);assert.deepEqual(asked,['Have you learned anything fun?']);f.finishRun(run.id,'done','Snow!');await settle(f);
+  f.post(f.webhook(2,'Is something broken?'));await settle(f);assert.match(f.db.prepare('SELECT * FROM runs ORDER BY id DESC').get().prompt,/^Is something broken\?/);
 });
 
 test('each turn gets remembered facts, and the owner message is never saved verbatim as a fact',async t=>{
