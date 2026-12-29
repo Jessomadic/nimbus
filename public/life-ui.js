@@ -8,6 +8,7 @@ export function createLifeUI({api, esc, toast, every = 15000} = {}) {
     const out = [`<label class="life-switch"><span>Time to himself<small class="muted">When he is alone he thinks about his day, on your own computers. Off: he takes a break.</small></span><input type="checkbox" data-life-on ${s.enabled ? 'checked' : ''}></label>`,
       `<p class="life-now" role="status">${s.thinking ? 'He is thinking right now.' : `He feels <b>${esc(s.feels || 'normal')}</b>.`}</p>`,
       `<div class="life-drives">${Object.entries(DRIVES).map(([k, name]) => { const v = Math.round((s.level?.[k] ?? 0) * 100); return `<div><span>${name}</span><span class="life-bar" role="img" aria-label="${name} ${v} percent"><i style="width:${v}%"></i></span></div>`; }).join('')}</div>`];
+    out.push('<p><a class="btn" href="/mind.html">Look into his mind</a></p>');
     out.push('<h4>His diary</h4>'); let last = '';
     if (!s.diary?.length) out.push('<p class="muted">Nothing yet. He writes when he has been alone for a while and something has happened.</p>');
     for (const e of s.diary || []) { const d = day(e.at); if (d !== last) { out.push(`<p class="life-day">${esc(d)}</p>`); last = d; } out.push(`<p class="life-entry">${esc(e.text)}<small class="muted">${esc(time(e.at))}${e.feeling ? ', ' + esc(e.feeling) : ''}</small></p>`); }
