@@ -1029,7 +1029,7 @@ const voice=createVoice({db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,
 });
 const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
   insertRun:args=>insertQueuedRun(db,args,redact),enqueue:runId=>enqueueCommittedRun(runId),
-  memory:lumosMemoryHooks(),ownLife:text=>life.own(text),goesOn:id=>selfRecovery.goesOn(id),
+  memory:lumosMemoryHooks(),ownLife:text=>life.own(text),ownAnswer:(text,recent)=>life.answer(text,recent),goesOn:id=>selfRecovery.goesOn(id),
   planTiers:async()=>{const [openai,claude]=await Promise.all([cloudStatus(),claudeStatus()]);return [...(openai.subscription?openaiCatalogTiers(openai,config()):[]),...(claude.ok?claude.allowedTiers||[]:[])];},
   classify:async(system,prompt)=>{
     const c=config();

@@ -10,6 +10,7 @@ import {knowSelf, createWaited, freshLessons} from './self.js';
 import {createLookup} from './lookup.js';
 import {createEyes} from './eyes.js';
 import {ownLife, createShare} from './oneself.js';
+import {answerHimself, hisToAnswer, PATIENCE} from './answer.js';
 import {skyWords} from './inner.js';
 import {execFile} from 'node:child_process';
 
@@ -54,7 +55,9 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   // What he wants to tell the owner by himself; the sending is the one of his conversation (runtime/lumos.js).
   const share = tell && createShare({db, send: tell, limits, heard: spoken, now, log: m => log.error?.('Lumos wanted to write:', m)});
   const told = () => { const l = share?.last(); return l ? ` The last thing you wrote to him, ${new Date(l.ended).toLocaleString('en-US', {weekday: 'short', hour: 'numeric', minute: '2-digit'})}: "${l.text}"${share.open() ? ' He has not answered yet.' : ''}` : ''; };
-  const own = (text = '', room) => { if (!enabled()) return ''; const w = acting?.open(), l = life(); return ownLife({store, owner, text, feels: l.feels, now: now(), lookups: lookup?.recent(60) ?? [], doing: lookup?.asking() ?? '', making: w ? w.plan.idea : null, told: share?.last(), seen: (eyes?.recent(8) ?? []).filter(s => s.state === 'done'), ...(room ? {room} : {})}); };
+  // What his last message was based on, so that he can explain it.
+  const aboutTold = () => { const keys = (() => { try { return JSON.parse(share?.last()?.evidence ?? '[]'); } catch { return []; } })(); return [...lookup?.facts(0, 200) ?? [], ...eyes?.facts(0) ?? []].filter(f => keys.includes(f.key)).map(f => f.text).concat(store.wishes({over: true}).filter(w => keys.some(k => k.startsWith(`wish:${w.id}:`))).map(w => `Your wish: ${w.title}. ${w.why}`)); };
+  const own = (text = '', room) => { if (!enabled()) return ''; const w = acting?.open(), l = life(); return ownLife({store, owner, text, feels: l.feels, now: now(), lookups: lookup?.recent(60) ?? [], doing: lookup?.asking() ?? '', making: w ? w.plan.idea : null, told: share?.last(), about: aboutTold(), seen: (eyes?.recent(8) ?? []).filter(s => s.state === 'done'), ...(room ? {room} : {})}); };
   const reflect = createReflection({store, think, guide, tell: share && (m => share.want(m)), told, owner, now, log: m => log.info?.('Lumos thinks without his friend:', m)}), inner = createInner({store, reflect, every, now, log, enabled});
   // Making it real (act.js). The tool of the animations says itself whether everything is done; he takes only his own things away again.
   const tool = (...a) => new Promise(ok => execFile(process.execPath, ['--no-warnings', 'make.mjs', ...a], {cwd: animation, windowsHide: true, timeout: 120000}, (e, out, err) => ok(e ? '' : String(out || err))));
@@ -65,7 +68,10 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
     if (lookup?.busy() && !acting.open()) { explore(); return null; } // one thing after the other; his wishes get their turn after every question
     const did = await acting.look({level: e.level, feels: e.feels, quiet: e.quiet, busy: e.busy, hour: d.getHours() + d.getMinutes() / 60, enabled: enabled()}); if (did !== 'planning') explore(); return did; } catch (error) { log.error?.('Lumos and his wish:', error.message); return null; } finally { looking = false; } };
   return {
-    store, look: inner.look, act, start: (ms = 60e3) => { inner.start(ms); timer = setInterval(act, ms); timer.unref?.(); }, stop() { clearInterval(timer); inner.stop(); acting?.stop(); lookup?.stop(); }, enabled, own, lately: () => own('', 2200),
+    store, look: inner.look, act, start: (ms = 60e3) => { inner.start(ms); timer = setInterval(act, ms); timer.unref?.(); }, stop() { clearInterval(timer); inner.stop(); acting?.stop(); lookup?.stop(); }, enabled, own,
+    // His own words for a text message of the owner, or null: then the one with the tools answers.
+    async answer(text, recent = []) { if (!enabled() || !hisToAnswer(text, recent)) return null; const stop = AbortSignal.timeout(PATIENCE); try { return await answerHimself({text, recent, life: own(text, 9000), think, owner, signal: stop}); } catch (e) { log.info?.('Lumos lets the other one answer:', e.message); return null; } },
+    lately: () => own('', 2200),
     answer: (id, word) => { if (!acting) throw new Error('he only thinks and writes'); return acting.answer(id, word); },
     set(on) { db.prepare("INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(KEY, on ? 'on' : 'off'); if (!on) { inner.look().catch(() => {}); act(); } return enabled(); },
     // For the page and for the owner only: what he feels, wants and wrote. Never the overheard part.

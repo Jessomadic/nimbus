@@ -100,7 +100,7 @@ export function failureReport(run,calls,isRead=()=>false){
 }
 
 const isDirect=r=>r?.direct===true||/^iMessage;-;/.test(r?.chat);
-export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},ownLife=()=>'',planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress,goesOn=()=>false,voiceReply=()=>false}){
+export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,parseBot,dataDir,fetchImpl=globalThis.fetch,classify,memory={prefetch:async()=>[]},ownLife=()=>'',ownAnswer=null,planTiers=async()=>[],log=console,clock={setInterval,clearInterval},oneChatIndex=null,oneChatContextHost=null,burstIngress,goesOn=()=>false,voiceReply=()=>false}){
   db.exec(LUMOS_SCHEMA);
   if(!db.prepare('PRAGMA table_info(lumos_notes)').all().some(c=>c.name==='tries'))db.exec('ALTER TABLE lumos_notes ADD COLUMN tries INTEGER NOT NULL DEFAULT 0');
   const store=new OpenBubblesStore(db,()=>{throw new Error('Lumos creates runs itself');});
@@ -660,8 +660,27 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
     attachHostRun(runId,stamp?stampedAuthority(runId,row.guid,stamp):authority);
     // A spoken request never shows a typing sign in iMessage: the owner is at the screen.
     if(!String(row.guid).startsWith('voice:'))bridge(`/api/v1/chat/${encodeURIComponent(route.chat)}/typing`,{method:'POST',body:{}}).catch(()=>{});
-    enqueue(runId);
+    if(ownAnswer&&!files.length&&!String(row.guid).startsWith('voice:')&&text)answerSelf(runId,text);else enqueue(runId);
     return runId;
+  }
+  // The one who thinks for himself answers himself (runtime/lumos-self/answer.js). The run stays what it is, with its place in the conversation and its
+  // delivery; only its words come from him. Without them it goes the usual way, also when Nimbus is restarted meanwhile: the run is still in the queue.
+  const SELF='lumos-himself';
+  // The talk before: what the owner wrote stands in the runs, the answers in the messages. self: he had written that himself.
+  const talk=runId=>q("SELECT r.prompt,r.actual_model,(SELECT body FROM messages m WHERE m.run_id=r.id AND m.thread=r.thread AND m.author=CAST(r.bot_id AS TEXT) AND m.kind='text' ORDER BY m.id DESC LIMIT 1) AS body FROM runs r WHERE r.thread=(SELECT thread FROM runs WHERE id=?) AND r.source='lumos' AND r.id<? ORDER BY r.id DESC LIMIT 5").all(runId,runId).reverse()
+    .flatMap(r=>[{role:'user',text:String(r.prompt).split(/\n\n<[a-z-]+>/)[0].slice(0,700)},...(r.body?[{role:'assistant',text:splitMood(r.body).text.slice(0,700),self:r.actual_model===SELF}]:[])]);
+  function answerSelf(runId,text){
+    const before=talk(runId);
+    return Promise.resolve().then(()=>ownAnswer(text,before)).catch(error=>{log.error('Lumos own answer:',error.message);return null;}).then(words=>{
+      const said=typeof words==='string'?words.trim():'';
+      if(!said){if(q('SELECT status FROM runs WHERE id=?').get(runId)?.status==='queued')enqueue(runId);return false;}
+      const done=tx(()=>{
+        const run=q("SELECT thread,bot_id FROM runs WHERE id=? AND status='queued'").get(runId);if(!run)return false; // stopped by the owner meanwhile
+        q("INSERT INTO messages(thread,author,kind,body,run_id,files) VALUES(?,?,'text',?,?,'[]')").run(run.thread,String(run.bot_id),said,runId);
+        q("UPDATE runs SET status='done',actual_model=?,started_at=COALESCE(started_at,unixepoch()),ended_at=unixepoch(),last_error=NULL WHERE id=?").run(SELF,runId);return true;
+      });
+      if(done)deliver();return done;
+    }).catch(error=>{log.error('Lumos own answer:',error.message);if(q('SELECT status FROM runs WHERE id=?').get(runId)?.status==='queued')enqueue(runId);return false;});
   }
 
   // --- Resume requests -------------------------------------------------------

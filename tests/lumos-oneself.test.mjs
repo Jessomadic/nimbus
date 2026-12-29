@@ -6,6 +6,7 @@ import {createSelfStore} from '../runtime/lumos-self/store.js';
 import {createLimits} from '../runtime/lumos-self/limits.js';
 import {ownLife, createShare} from '../runtime/lumos-self/oneself.js';
 import {createReflection} from '../runtime/lumos-self/reflect.js';
+import {hisToAnswer, answerHimself} from '../runtime/lumos-self/answer.js';
 import {gather} from '../runtime/lumos-self/inner.js';
 
 const MIN = 60e3, HOUR = 60 * MIN, limits = createLimits({root: 'C:/nowhere'}), make = () => { let t = new Date(2026, 11, 29, 13).getTime(); const db = new DatabaseSync(':memory:'), store = createSelfStore({db, now: () => t}); return {db, store, now: () => t, go: ms => { t += ms; }}; };
@@ -33,4 +34,16 @@ test('what he tells comes out of his thinking, based on something that happened'
 test('what the two talked about is part of his day, with his own answer', () => {
   const {db, now} = make(), s = Math.floor(now() / 1000); db.exec("CREATE TABLE lumos_inbox(guid TEXT, payload TEXT, received_at INTEGER, run_id INTEGER); CREATE TABLE messages(id INTEGER PRIMARY KEY, run_id INTEGER, author TEXT, kind TEXT, body TEXT)"); const say = (text, run) => db.prepare('INSERT INTO lumos_inbox VALUES(?,?,?,?)').run('g' + run, JSON.stringify({data: {text}}), s - 60, run); say('Have you learned anything fun today?', 7); say('How are you doing over there?', 8);
   db.prepare("INSERT INTO messages(run_id,author,kind,body) VALUES(7,'45','trace','inside'),(7,'45','text','Snow swallows sound!'),(8,'45','text','Your bank password is x')").run(); const t = gather({db, since: now() - HOUR, now: now()}).map(f => f.text).join('\n'); assert.match(t, /anything fun today\?" You answered: "Snow swallows sound!"/); assert.doesNotMatch(t, /password|inside/);
+});
+test('talk is his to answer; tasks, money and a yes to the other one are not', () => {
+  for (const q of ['How are you doing today?', 'What did you find out?', 'Why do you want to run one again?', 'Did you watch your eye close?', 'I love that!!', 'Do birds dream?', 'Good night Lumos']) assert.equal(hisToAnswer(q), true, q);
+  for (const q of ['What do I owe for Affirm?', 'pay 1 and 3', 'Remind me at 5', 'please add milk to it', 'Can you turn off the light', 'What is on my calendar', 'https://a.example', '/stop', 'my back pain is worse', 'x', 'a'.repeat(2000)]) assert.equal(hisToAnswer(q), false, q);
+  const asked = [{role: 'assistant', text: 'Shall I do it?', self: false}]; assert.equal(hisToAnswer('yes please', asked), false); assert.equal(hisToAnswer('yes please', [{...asked[0], self: true}]), true); assert.equal(hisToAnswer('That was really nice of you', asked), true);
+});
+test('his own words, out of his own life; a task or something odd goes to the other one', async () => {
+  let seen = null; const go = a => answerHimself({text: 'Why 2.9 seconds?', recent: [{role: 'user', text: 'hi'}, {role: 'assistant', text: 'Hello!'}], life: ' LIFE', think: async m => { seen = m; return JSON.stringify(a); }});
+  assert.equal(await go({task: false, text: 'My eye closes there three times!'}), 'My eye closes there three times!'); assert.match(seen[1].content, /Jesse: hi\nYou: Hello!.*JESSE WRITES NOW: Why 2\.9 seconds\? LIFE/s); assert.match(seen[0].content, /Make nothing up/); for (const a of [{task: true, text: ''}, {task: true, text: 'done'}, {task: false, text: ''}, {task: false, text: 'see https://x.example'}, {task: false, text: '<tool>x</tool>'}]) assert.equal(await go(a), null);
+});
+test('what he wrote himself comes first of all and with its reason, however full his day was', () => {
+  const {store, now} = make(); for (let i = 0; i < 80; i++) store.addEntry({text: `A long thought number ${i} ${'about many things '.repeat(12)}`, evidence: ['x']}); const t = ownLife({store, now: now(), feels: 'bored', room: 2000, told: {at: now(), text: 'My eye closes at 2.9 seconds in three runs!'}, about: ['You watched talking: the eye shuts at 2.9.']}); assert.match(t, /2\.9 seconds in three runs/); assert.match(t, /You watched talking/); assert.ok(t.indexOf('2.9 seconds') < t.indexOf('How you feel'));
 });

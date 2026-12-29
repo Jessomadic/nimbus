@@ -16,15 +16,15 @@ const guid=n=>`aaaaaaaa-bbbb-4ccc-8ddd-${String(n).padStart(12,'0')}`;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 async function listen(handler){const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));return {server,url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(r=>server.close(r))};}
-async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName,goesOn,ownLife}={}){
+async function fixture(t,{enabled=true,bridgeFails=false,memory,review=false,ownerName,goesOn,ownLife,ownAnswer}={}){
   const net={down:false,ledger:[]};
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-lumos-'));
   const db=new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,name TEXT,tools TEXT,template TEXT,model TEXT);
 CREATE TABLE rooms(id INTEGER PRIMARY KEY,name TEXT,lead_bot_id INTEGER,bots_can_talk INTEGER);
 CREATE TABLE room_members(room_id INTEGER,bot_id INTEGER);
-CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT,ended_at INTEGER,checkpoint TEXT);
-CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,body TEXT,run_id INTEGER);`);
+CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,thread TEXT,prompt TEXT,status TEXT,source TEXT,parent_run INTEGER,last_error TEXT,origin_request_id TEXT,actual_model TEXT,started_at INTEGER,ended_at INTEGER,checkpoint TEXT);
+CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,body TEXT,run_id INTEGER,files TEXT);`);
   db.prepare("INSERT INTO bots VALUES(7,'Lumos',?,NULL,'auto')").run(JSON.stringify(['openbubbles_operation']));
   const sent=[],completed=[],reads=[],attachments=[];let n=0;
   const bridge=await listen((req,res)=>{
@@ -43,7 +43,7 @@ CREATE TABLE messages(id INTEGER PRIMARY KEY,thread TEXT,author TEXT,kind TEXT,b
   if(review){db.prepare("INSERT INTO bots VALUES(8,'Lumos memory reviewer','[]',NULL,'claude-sonnet')").run();db.prepare("INSERT INTO bots VALUES(9,'Lumos memory validator','[]',NULL,'terra')").run();}
   const config={lumos:{...LUMOS_DEFAULTS,...(review?{reviewerBotId:8,validatorBotId:9}:{}),...(ownerName?{ownerName}:{}),enabled,botId:7,homeDir:dir,ingressPort:0,bridgeUrl:bridge.url,completeUrl:relay.url+'/complete',topicTimeoutSeconds:2}};
   const runs=[];let classify=async()=>JSON.stringify({target:'CURRENT'});
-  const lumos=createLumos({...(ownLife?{ownLife}:{}),db,goesOn,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
+  const lumos=createLumos({...(ownLife?{ownLife}:{}),...(ownAnswer?{ownAnswer}:{}),db,goesOn,getConfig:()=>config,loadRoute:()=>({chat:CHAT,owner:OWNER,bot:BOT,token:TOKEN}),dataDir:dir,parseBot:b=>b,stopRun:id=>db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(id),
     insertRun:a=>Number(db.prepare("INSERT INTO runs(bot_id,thread,prompt,status,source,origin_request_id) VALUES(?,?,?,'queued',?,?)").run(a.botId,a.thread,a.prompt,a.source,a.originRequestId).lastInsertRowid),
     enqueue:id=>runs.push(id),classify:(s,p)=>classify(s,p),planTiers:async()=>['terra','claude-sonnet','claude-opus'],...(memory?{memory}:{}),log:{error(){}},clock:{setInterval:()=>({unref(){}}),clearInterval(){}}});
   // Use a fixed port-0 listener: start() with port 0 binds an ephemeral port.
@@ -287,6 +287,14 @@ test('every message is answered by the Lumos who has a life of his own; without 
   const asked=[],f=await fixture(t,{ownLife:text=>{asked.push(text);if(text.includes('broken'))throw new Error('no life');return '\n\n<your-own-life>\n- Snow swallows sound.\n</your-own-life>';}});
   f.post(f.webhook(1,'Have you learned anything fun?'));await settle(f);const run=f.db.prepare('SELECT * FROM runs').get();assert.match(run.prompt,/^Have you learned anything fun\?[^]*<your-own-life>\n- Snow swallows sound\.\n<\/your-own-life>/);assert.deepEqual(asked,['Have you learned anything fun?']);f.finishRun(run.id,'done','Snow!');await settle(f);
   f.post(f.webhook(2,'Is something broken?'));await settle(f);assert.match(f.db.prepare('SELECT * FROM runs ORDER BY id DESC').get().prompt,/^Is something broken\?/);
+});
+
+test('the one who thinks for himself answers himself; a task, an error and a stop go the usual way',async t=>{
+  let say=async()=>'Snow swallows sound!';const seen=[],f=await fixture(t,{ownAnswer:(text,recent)=>{seen.push([text,recent]);return say();}}),last=()=>f.db.prepare('SELECT * FROM runs ORDER BY id DESC').get(),answer=id=>f.db.prepare("SELECT body FROM messages WHERE run_id=? AND kind='text'").all(id).map(m=>m.body);
+  f.post(f.webhook(1,'What did you learn?'));await settle(f);let run=last();assert.equal(run.status,'done');assert.equal(run.actual_model,'lumos-himself');assert.deepEqual(answer(run.id),['Snow swallows sound!']);await settle(f);assert.equal(f.db.prepare('SELECT state FROM lumos_delivery WHERE run_id=?').get(run.id).state,'replied','it was sent like every answer');
+  say=async()=>null;f.post(f.webhook(2,'What do I owe?'));await settle(f);run=last();assert.equal(run.status,'queued','the one with the tools answers');assert.deepEqual(seen[1][1],[{role:'user',text:'What did you learn?'},{role:'assistant',text:'Snow swallows sound!',self:true}]);f.finishRun(run.id,'done','Nothing.');await settle(f);
+  say=async()=>{throw new Error('no model');};f.post(f.webhook(3,'And you?'));await settle(f);run=last();assert.equal(run.status,'queued');assert.equal(seen[2][1].at(-1).self,false);f.finishRun(run.id,'done','Fine.');await settle(f);
+  let release;say=()=>new Promise(r=>{release=r;});f.post(f.webhook(4,'Tell me more'));await settle(f);run=last();f.db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(run.id);release('too late');await settle(f);assert.deepEqual(answer(run.id),[],'stopped is stopped');
 });
 
 test('each turn gets remembered facts, and the owner message is never saved verbatim as a fact',async t=>{
