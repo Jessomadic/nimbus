@@ -149,3 +149,10 @@ test('an already-aborted signal rejects without asking any model', async () => {
   await assert.rejects(x.ask('hm?', c.signal), /gone/);
   assert.equal(x.asked.length, 0);
 });
+
+test('his own life goes with a quick answer, and is asked for with the words of the owner', async () => {
+  let words = '', said = '';
+  const ask = life => new Promise((resolve, reject) => createQuick({order: () => ['sol'], turns: {sol: async a => { said = a.instructions; return 'It squeaks.'; }}, context: t => { words = t; return {owner: 'Jesse', now: 'Tuesday', recent: [], life}; }})('What did you learn about snow today?').then(resolve, reject));
+  assert.equal(await ask('\n\n<your-own-life>\nWhy snow squeaks\n</your-own-life>'), 'It squeaks.'); assert.equal(words, 'What did you learn about snow today?'); assert.match(said, /Why snow squeaks/);
+  await ask(undefined); assert.doesNotMatch(said, /undefined/);
+});

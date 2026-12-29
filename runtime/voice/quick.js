@@ -38,12 +38,12 @@ export function createQuick({order, turns, context, firstMs = 8000, stallMs = 80
 
       const handOver = () => finish(resolve, '<<full>>');
 
-      const ctx = context();
+      const ctx = context(text);
       // Step 52: the movements of the card are asked anew for every question;
       // replace gets a function so a 'when' with $& or $' comes out unchanged.
       const instructions = TEMPLATE.replaceAll('OWNER', ctx.owner).replaceAll('NOW', ctx.now)
         .replace('It is not read aloud. Most answers need none.',
-          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.') + characterNote(ctx.owner);
+          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.') + characterNote(ctx.owner) + (ctx.life ?? '');
       const messages = buildMessages(ctx, text);
       const runNext = () => {
         if (done) return;

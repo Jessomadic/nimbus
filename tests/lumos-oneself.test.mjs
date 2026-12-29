@@ -58,3 +58,11 @@ test('put together: the server asks him, he answers out of his own life; what is
     assert.equal(await life.reply('What do I owe for Affirm?'), null); assert.equal(asked.length, 1); life.set(false); assert.equal(await life.reply('How are you?'), null, 'when he takes a break the other one answers'); assert.throws(() => life.answer(1, 'yes'), /no such work/, 'your word about his works is something else'); life.stop();
   } finally { fs.rmSync(dir, {recursive: true, force: true}); }
 });
+
+test('asked for something about snow he is given snow, not a cloud that shares only small words or one line with it', () => {
+  const l = (id, question, text) => ({id, at: Date.UTC(2026, 11, 29, 12, id), state: 'done', question, because: '', found: [{text}]}), store = {diary: () => [], earlier: () => [], wishes: () => []};
+  const lookups = [l(1, 'Why does snow squeak when it is very cold?', 'The grains break.'), l(2, 'What makes a snowflake have six sides?', 'The water molecules.'), l(9, 'How much does a cloud weigh, and what about that number?', 'Sometimes it drops as rain or snow. ' + 'That is something about facts you learn today. '.repeat(40))];
+  const said = ownLife({store, lookups, text: 'Can you give me a fun fact about snow that you learned today?', room: 6000}), at = x => said.indexOf(x);
+  assert.ok(at('squeak') > 0 && at('six sides') > 0 && at('squeak') < at('cloud weigh') && at('six sides') < at('cloud weigh'), said);
+  const tight = ownLife({store, lookups: [...lookups, l(10, 'x'.repeat(220), 'y'.repeat(900))], text: 'snow', room: 500}); assert.match(tight, /squeak/, 'one that is too long does not take the place of the others');
+});

@@ -1020,7 +1020,7 @@ const speech=createSpeech({
 });
 // Blender and other programs of the agents may borrow the graphics card of this PC from the model.
 createGraphicsCard({dir:path.join(DATA_DIR,'graphics-card'),config}).start();
-const voice=createVoice({db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,
+const voice=createVoice({db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
   warm:createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})}),
   speech,
   turns:createTurns({getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,

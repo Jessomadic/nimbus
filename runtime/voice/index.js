@@ -29,7 +29,7 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, movesMs = 20000, lifeMs = 60000,
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', movesMs = 20000, lifeMs = 60000,
   sky = createSky({place: () => getConfig().voice?.place ?? null}),
   character = createCharacter({file: path.join(dataDir, 'voice', 'character.json'), weather: () => momentOf(sky.scene())}), log = console}) {
   let gateway = null;
@@ -184,9 +184,13 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     while (recent.length > RECENT_MAX) recent.shift();
   };
 
-  const context = () => {
+  // His own life belongs to the quick answers too (2026-12-29: asked aloud what he had learned about snow, he said "nothing",
+  // although he had read five things about it that day). Without it he still answers.
+  const lifeOf = text => { try { return String(ownLife(text) || ''); } catch (err) { log.error?.('voice: his own life:', (err && err.message) || err); return ''; } };
+  const context = text => {
     const cut = Date.now() - RECENT_MS;
     return {
+      life: lifeOf(text),
       owner: ownerName(),
       now: new Date().toLocaleString('en-US', {weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit'}),
       recent: recent.filter(r => r.at > cut).slice(-RECENT_MAX),
