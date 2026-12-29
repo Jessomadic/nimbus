@@ -7,6 +7,7 @@ import {randomBytes} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {pipeline} from 'node:stream/promises';
 import {WebSocketServer} from 'ws';
+import {inOrder} from './moves.js';
 
 const MAX_BODY = 16 * 1024; // the OTA report is at most 16 KB
 const MAX_FILES = 4; // at most this many files are sent at the same time (step 33)
@@ -35,7 +36,7 @@ export function isHome(address) {
   return low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
 }
 
-export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, moves = null, sendMs = 30000} = {}) {
+export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, moves = null, scene = () => null, sendMs = 30000} = {}) {
   const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
   const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
   const sockets = new Set();
@@ -152,7 +153,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       const list = await moves.list().catch(() => null);
       if (!list) return json(res, 404, {error: 'not found'});
       // Only the three fields of step 51, never the path of this PC.
-      return json(res, 200, {moves: list.map(({name, size, sha256}) => ({name, size, sha256}))});
+      return json(res, 200, {moves: inOrder(list, scene()).map(({name, size, sha256}) => ({name, size, sha256}))});
     }
     const name = raw.slice('/moves/'.length, -'.pack'.length);
     const info = await moves.one(name).catch(() => null);

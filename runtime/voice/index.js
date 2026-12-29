@@ -14,7 +14,8 @@ import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
 import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
-import {createSky, momentOf, partsOf} from './sky.js'; // the real sky over the house
+import {createSky, momentOf, partsOf} from './sky.js';
+import {forSmallSpeaker} from './small-speaker.js'; // the real sky over the house
 import {createCharacter} from './character.js'; // his mood, and what he does by himself
 import {needsFull, setMoves, setCharacter, MOODS} from './words.js'; // step 53: setMoves and the six feelings
 
@@ -309,7 +310,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       entry.session = createSession({
         connection: conn,
         hear: b => { if (!speech) throw new Error('no speech service'); return speech.hear(b); },
-        speak: x => { if (!speech) throw new Error('no speech service'); return speech.speak(x); },
+        // A real screen has a small speaker (its number is the one of its network chip); the window on the monitor has the speakers of the PC.
+        speak: async x => { if (!speech) throw new Error('no speech service'); const sound = await speech.speak(x); return /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(conn.screen?.deviceId ?? '') ? forSmallSpeaker(sound) : sound; },
         answer: answerFor,
         codec: {
           // A packet that cannot be decoded counts as 960 zeros.
@@ -351,7 +353,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         const {createGateway} = await import('./gateway.js');
         const gw = createGateway({screens: getScreens(), guard: createGuard(), tls, port: v.port, onConnect: connect,
           files: createFiles({dir: path.join(dataDir, 'voice')}), // step 33: the animations and the screen software
-          moves}); // step 51/53: the same list serves the download and the watching
+          scene: () => scene, moves}); // step 51/53: the same list serves the download and the watching
         await gw.start();
         gateway = gw;
         lastError = null;
