@@ -16,11 +16,14 @@ const DUMMY = [{type: 'function', function: {name: 'nothing', description: 'Not 
 
 // life(): {level, acts, quiet, sky, feels}. chat: nodeChat. friend(messages, signal): a cloud model, or null. usage(): getPlanUsage.
 // web: {search, read} (server.js), or null: then he does not look anything up. body: {can, show, feel} of the voice. hands: {start(prompt), result(run), stop(run)} of the runner; without them he only thinks and writes.
-export function createLife({db, life, body = {}, hands = null, web = null, animation = null, chat, friend = null, usage = async () => null, getConfig, dataDir, owner = 'Jesse', botId = 45, now = () => Date.now(), log = console}) {
+export function createLife({db, life, body = {}, hands = null, web = null, animation = null, chat, friend = null, usage = async () => null, getConfig, dataDir, rest = null, owner = 'Jesse', botId = 45, now = () => Date.now(), log = console}) {
   animation ??= path.join(dataDir, 'projects', 'lumos-display', 'animation'); const store = createSelfStore({db, now}); db.exec('CREATE TABLE IF NOT EXISTS lumos_state(key TEXT PRIMARY KEY, value TEXT)');
   const enabled = () => db.prepare('SELECT value FROM lumos_state WHERE key=?').get(KEY)?.value !== 'off';
   // The thinking is local, always: no other source, also when the local models are off.
-  const think = async (messages, schema, signal) => { const c = getConfig(); if (c.local?.enabled === false) throw new Error('the local models are off'); return (await chat(messages, {c, tools: [], signal, session: 'lumos-self', live: null})).message.content; };
+  const think = async (messages, schema, signal) => { const c = getConfig(); if (c.local?.enabled === false) throw new Error('the local models are off'); 
+    // The builder of his animation may keep the model for twenty minutes; a thought of his waited half an hour for it (2026-12-29). So he goes in
+    // between two steps of the builder, and after every answer the builder has its turn again (rest). Other work never waits for him: it ends his thinking.
+    try { return (await chat(messages, {c, tools: [], signal, session: 'lumos-self', live: null, priority: true})).message.content; } finally { rest?.('lumos-self'); } };
   const guide = friend && (async (messages, signal) => {
     let u = null; try { u = await usage(); } catch { /* not known */ } const full = (u?.windows || []).some(w => Number(w.used) > 100 - KEEP_FOR_OWNER); if (!u?.ok || full) throw new Error(full ? 'the rest of the limit is for the owner' : 'the limit is not known');
     return friend(messages, signal, DUMMY);
