@@ -932,3 +932,16 @@ test('a noise without words does not end the listening, but it does not go on fo
   await x.say(); assert.equal(x.asked[0].t, 'what time is it'); await x.c.go(3000); assert.equal(x.s.state(), 'listening');
   await x.say(); await x.say(); assert.equal(x.s.state(), 'listening', 'counted anew after a request'); await x.say(); assert.equal(x.s.state(), 'idle', 'the third one ends it');
 });
+
+test('said while he listens on, his name is known by its sound, also when there is no text for it', async () => {
+  const go = async (text, value) => {
+    const f = fake(), x = setup({texts: ['Lumos, what time is it', text, 'and in Tokyo'], wake: f.wake});
+    x.msg(wake); await louds(x); f.all[0].say(true); await settle(); await x.say(); await x.c.go(3000);
+    assert.equal(x.s.state(), 'listening'); const n = x.spoken.length;
+    await x.say(); assert.equal(f.all.length, 2, 'the sound is asked'); assert.ok(f.all[1].fed > 0 && f.all[1].fed <= 43 * 960 && f.all[1].ended === 1);
+    f.all[1].say(value); await settle(); await x.c.go(2000); return {x, said: x.spoken.slice(n)};
+  };
+  for (const text of ['', 'Hmm.', 'The boss']) { const {x, said} = await go(text, true); assert.deepEqual(said, ['Yes?'], text); assert.equal(x.s.state(), 'listening'); x.s.stop(); }
+  const no = await go('', false); assert.deepEqual(no.said, []); assert.equal(no.x.s.state(), 'listening', 'a noise: he listens on'); no.x.s.stop();
+  const answer = await go('The mot.', false); assert.equal(answer.x.asked.at(-1).t, 'The mot.', 'the sound says it was not his name'); answer.x.s.stop();
+});

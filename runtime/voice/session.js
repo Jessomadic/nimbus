@@ -437,6 +437,18 @@ export function createSession({connection, hear, speak, answer, codec,
     });
   }
 
+  // Was his name in the last 2.6 seconds that were heard? true, false, or null when nobody can say.
+  async function saidName() {
+    if (!wake) return null;
+    let k = null;
+    try { k = wake(); } catch { k = null; }
+    if (!k?.result) return null;
+    const last = pieces.slice(-43), all = new Int16Array(last.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of last) { all.set(p, at); at += p.length; }
+    try { k.feed(all); k.end(); return await k.result; } catch { return null; }
+  }
+
   // He has finished talking: the kept pieces are heard and understood.
   // `noTail` (the listen stop) gets no patient tail.
   async function evaluate(noTail) {
@@ -479,7 +491,10 @@ export function createSession({connection, hear, speak, answer, codec,
     // never asked, not even a part of it; too long, in shorter pieces.
     if (cutOff && withWord) { sayNotice(TOOLONG, mine, () => setState('idle')); return; }
     // His name never switches him off (the owner, 2026-12-29): said while he listens on after an answer, it is a call like the first one.
-    const called = !withWord && ((woken.woken && !rest) || /^(?:b?l[a-z]{1,3}\s?m[aou][a-z]{0,4}|the mo(?:nt|t|s)?)[^a-z]*$/i.test(text.trim()));
+    // A single short word often gives no text at all, or a strange one, so the recognition made for his name is asked as well.
+    const named = !withWord && !woken.woken && text.trim().split(/\s+/).filter(Boolean).length <= 2 ? await saidName() : null;
+    if (mine !== turn) return;
+    const called = !withWord && ((woken.woken && !rest) || named === true || named === null && /^(?:b?l[a-z]{1,3}\s?m[aou][a-z]{0,4}|the mo(?:nt|t|s)?)[^a-z]*$/i.test(text.trim()));
     // Something was loud, but there are no words in it: he goes on listening, twice at most, so that a noise does not hold him for ever.
     if (!withWord && !called && !rest && deaf < 2) { deaf++; endTail(); startListening(false); return; }
     if (called || withWord && !rest) { // only his name: Yes?, then listen without the word
