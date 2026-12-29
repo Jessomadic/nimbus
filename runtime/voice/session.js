@@ -235,7 +235,10 @@ export function createSession({connection, hear, speak, answer, codec,
     const w = findWake(text);
     if (w.woken) return w;
     const words = text.trim().split(/\s+/).filter(Boolean);
-    return {woken: true, rest: words.length > 1 ? text : ''};
+    // Two words that sound like his name are his name too, not a request (2026-12-29: "Lumos?" was written down as "Le Mont", and he
+    // asked what was meant by it; another time as "Blue Mouse").
+    const only = words.length === 2 && /^(b?l[a-z]{1,3}\s?m[aou][a-z]{0,4})[^a-z]*$/i.test(words.join(' '));
+    return {woken: true, rest: words.length > 1 && !only ? text : ''};
   }
 
   // A sound packet: kept and fed while listening, thrown away in other states.

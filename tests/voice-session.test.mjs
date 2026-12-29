@@ -820,6 +820,9 @@ test('step 46: with a sure check the text decides as well; one word is only his 
   const n = await go(true, 'Lubos.');
   assert.equal(n.asked.length, 0);
   assert.ok(n.spoken.includes('Yes?'), 'one unknown word is only his name');
+  // Two words that sound like his name (heard on the real screen, 2026-12-29).
+  for (const text of ['Le Mont.', 'Blue Mouse', 'Lou Moss?']) { const m = await go(true, text); assert.equal(m.asked.length, 0, text); assert.ok(m.spoken.includes('Yes?'), text); }
+  for (const text of ['Lights off.', 'Play music.', 'Blue Mouse, can you hear me?']) assert.equal((await go(true, text)).asked[0]?.t, text);
   assert.equal((await go(null, 'The most how are you?')).asked.length, 0);
   assert.equal((await go(null, 'Lumos, how are you?')).asked[0]?.t, 'how are you?');
 });
