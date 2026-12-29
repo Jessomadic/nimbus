@@ -24,14 +24,15 @@ export function createSelfStore({db, now = () => Date.now()}) {
     wishFor({title, why, evidence, strength = 0.4, source = 'own'}) {
       if (!Array.isArray(evidence) || !evidence.length) throw new Error('a wish needs a reason that really exists');
       const same = api.wishes({over: true}).find(w => w.source === source && alike(w.title, title) >= 0.6);
-      if (same && ['alive', 'doing', 'resting'].includes(same.state)) { api.change(same.id, {by: 0.15, note: String(why).slice(0, 300), evidence}); return same.id; }
+      if (same && ['alive', 'doing', 'resting'].includes(same.state)) { api.change(same.id, {by: 0.15, note: String(why).slice(0, 300), evidence, thought: true}); return same.id; }
       return Number(db.prepare('INSERT INTO self_wishes(title,why,state,strength,born,touched,evidence,source) VALUES(?,?,?,?,?,?,?,?)').run(String(title).slice(0, 160), String(why).slice(0, 600), 'alive', clamp(strength), now(), now(), JSON.stringify(evidence), source).lastInsertRowid);
     },
     wishes: ({over = false, source = null} = {}) => db.prepare('SELECT * FROM self_wishes ORDER BY id').all().map(wish).map(faded).filter(w => (over || !['fulfilled', 'let_go'].includes(w.state)) && (!source || w.source === source)).sort((a, b) => b.strength - a.strength),
-    change(id, {by = 0, state = null, note = '', evidence = []} = {}) {
+    // thought: only his own thinking about it, nothing that happened.
+    change(id, {by = 0, state = null, note = '', evidence = [], thought = false} = {}) {
       const w = wish(db.prepare('SELECT * FROM self_wishes WHERE id=?').get(Number(id))); if (!w) throw new Error('there is no such wish');
       if (state && !STATES.includes(state)) throw new Error('state: ' + STATES.join(', ')); if (['fulfilled', 'let_go'].includes(w.state)) throw new Error('this wish is over');
-      const history = [...w.history, {at: now(), by, state: state ?? w.state, note: String(note).slice(0, 300)}].slice(-40), known = [...new Set([...w.evidence, ...evidence])].slice(-20);
+      const history = [...w.history, {at: now(), by, state: state ?? w.state, note: String(note).slice(0, 300), ...(thought ? {thought: true} : {})}].slice(-40), known = [...new Set([...w.evidence, ...evidence])].slice(-20);
       db.prepare('UPDATE self_wishes SET strength=?, state=?, touched=?, history=?, evidence=? WHERE id=?').run(clamp(faded(w).strength + by), state ?? w.state, now(), JSON.stringify(history), JSON.stringify(known), w.id);
       return faded(wish(db.prepare('SELECT * FROM self_wishes WHERE id=?').get(w.id)));
     },

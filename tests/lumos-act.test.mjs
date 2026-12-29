@@ -26,8 +26,13 @@ test('he tries out what he already has, and the wish is fulfilled', async t => {
   const w = world(t, [{wish: 2, way: 'show', movement: 'alarm_clock', idea: '', must_show: [], when: '', because: 'I want to know what it does'}]); assert.equal(await w.act.look(ALONE), 'done'); assert.deepEqual(w.shown, ['alarm_clock']); assert.equal(wish(w, 2).state, 'fulfilled'); assert.match(wish(w, 2).history.at(-1).note, /what it does/); assert.match(w.asked[0][1].content, /snow: it snows/, 'he knows what he can do');
   const dark = world(t, [{wish: 2, way: 'show', movement: 'alarm_clock', idea: '', must_show: [], when: '', because: 'x'}], {screen: false}); await dark.act.look(ALONE); assert.equal(wish(dark, 2).state, 'alive', 'without a screen nothing has happened');
 });
-test('not when somebody needs him, at night, tired, or without a push', async t => {
-  const w = world(t, []); for (const x of [{busy: true}, {quiet: 5 * MIN}, {hour: 23}, {hour: 6}, {enabled: false}, {level: {...LEVEL, play: .1, curiosity: .1}}, {level: {...LEVEL, rest: .9}}]) assert.equal(await w.act.look({...ALONE, ...x}), null); assert.equal(w.asked.length, 0);
+test('not when somebody needs him, tired by day, or without a push', async t => {
+  const w = world(t, []); for (const x of [{busy: true}, {quiet: 5 * MIN}, {hour: 23, busy: true}, {hour: 3, quiet: 5 * MIN}, {enabled: false}, {level: {...LEVEL, play: .1, curiosity: .1}}, {level: {...LEVEL, rest: .9}}]) assert.equal(await w.act.look({...ALONE, ...x}), null); assert.equal(w.asked.length, 0);
+});
+test('at night he begins something new too, also when he is tired, but his screen stays quiet', async t => {
+  for (const hour of [23, 3, 7.9]) { const w = world(t, [MAKE]); assert.equal(await w.act.look({...ALONE, hour, level: {...LEVEL, rest: .95}}), 'doing', `at ${hour}`); assert.equal(w.started.length, 1); assert.match(w.asked[0][1].content, /It is night\. Your screen stays quiet/); }
+  const SHOW = {wish: 2, way: 'show', movement: 'alarm_clock', idea: '', must_show: [], when: '', because: 'x'}, w = world(t, [SHOW, SHOW]); assert.equal(await w.act.look({...ALONE, hour: 2}), 'nothing'); assert.deepEqual(w.shown, []); assert.match(w.asked[1].at(-1).content, /it is night/); assert.equal(wish(w, 2).state, 'alive');
+  const day = world(t, [MAKE]); await day.act.look(ALONE); assert.doesNotMatch(day.asked[0][1].content, /It is night/);
 });
 test('he makes something of his own: built, tested, shown, fulfilled; it is his and can be taken away again', async t => {
   const w = world(t, [MAKE]); assert.equal(await w.act.look(ALONE), 'doing'); assert.match(w.started[0], /pile up at the bottom/); assert.match(w.started[0], /Send no messages/); assert.equal(wish(w).state, 'doing'); assert.equal(await w.act.look(ALONE), 'doing'); assert.equal(w.started.length, 1);

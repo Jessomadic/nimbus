@@ -42,6 +42,8 @@ export function wrong({text, on, facts, owner = 'Jesse', extra = '', known = ''}
   if (BODY.test(text)) return 'he can not have done that'; if (HOLLOW.test(text)) return 'an empty phrase';
   return null;
 }
+// While a wish is being made he may think about it, but he decides about it with the result, not in the middle of the work.
+const MAKING = ' [THIS IS BEING MADE RIGHT NOW: a helper builds it for you. That takes hours, and it is no sign that it does not work. You get to know by yourself when it is finished; decide about it then.]';
 // known: his own earlier diary and wishes; a name he knows from there is not invented.
 export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
   const good = {entries: [], wishes: []}, dropped = [];
@@ -50,6 +52,7 @@ export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
     const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id) ?? wishes.find(x => alike(x.title, w?.title ?? '') >= 0.6); // the title is enough
     let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`, known});
     if (!why && (typeof w.title !== 'string' || w.title.trim().length < 6)) why = 'has no title'; if (!why && MONEY.test(w.title) && w.change === 'new') why = 'he can only propose that to the owner, not do it';
+    if (!why && old?.state === 'doing' && ['weaker', 'let_go'].includes(w.change)) why = 'it is being made right now; he can decide about it when it is finished';
     if (why) dropped.push({text: `wish: ${String(w?.title ?? '').slice(0, 120)}`, why}); else good.wishes.push({title: w.title.trim(), why: w.why.trim(), based_on: [...new Set(w.based_on)], change: w.change, ...(old ? {id: old.id} : {})});
   }
   return {...good, dropped};
@@ -62,7 +65,7 @@ export function createReflection({store, think, guide = null, owner = 'Jesse', n
     if (!facts?.length) return {state: 'nothing', entries: [], wishes: []};
     const session = id(), wishes = store.wishes({source: 'own'}).slice(0, 8), before = store.diary({limit: 5}).reverse(), known = [...before.map(e => e.text), ...wishes.map(w => `${w.title} ${w.why}`)].join(' '); store.begin(session, reason); const dropped = [];
     try {
-      const own = wishes.length ? wishes.map(w => `#${w.id} (${Math.round(w.strength * 100)} percent) ${w.title}: ${w.why}`).join('\n') : 'none yet';
+      const own = wishes.length ? wishes.map(w => `#${w.id} (${Math.round(w.strength * 100)} percent) ${w.title}: ${w.why}${w.state === 'doing' ? MAKING : ''}`).join('\n') : 'none yet';
       const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts)}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR LAST DIARY ENTRIES (do not repeat them):\n${before.map(e => '- ' + e.text).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write up to ${MAX.entries} entries and up to ${MAX.wishes} wishes: "new" for a new one, or "stronger", "weaker", "let_go" with the "id" of an old one. No wish is fine too. Answer only with JSON in exactly this form:\n${FORM}`}];
       let draft = sift(parse(await think(base, SCHEMA, signal)), facts, {owner, wishes, known}); dropped.push(...draft.dropped); let advice = null;
       if (guide && (draft.entries.length || draft.wishes.length)) {
@@ -78,7 +81,7 @@ export function createReflection({store, think, guide = null, owner = 'Jesse', n
       }
       signal?.throwIfAborted(); const key = n => facts[n - 1].key ?? facts[n - 1].text.slice(0, 120), out = {entries: [], wishes: []};
       for (const e of draft.entries) out.entries.push(store.addEntry({text: e.text, feeling: e.feeling, evidence: e.based_on.map(key), session}));
-      for (const w of draft.wishes) { const evidence = w.based_on.map(key); if (w.change === 'new') out.wishes.push(store.wishFor({title: w.title, why: w.why, evidence})); else out.wishes.push(store.change(w.id, {by: w.change === 'stronger' ? 0.2 : w.change === 'weaker' ? -0.2 : 0, state: w.change === 'let_go' ? 'let_go' : null, note: w.why, evidence}).id); }
+      for (const w of draft.wishes) { const evidence = w.based_on.map(key); if (w.change === 'new') out.wishes.push(store.wishFor({title: w.title, why: w.why, evidence})); else out.wishes.push(store.change(w.id, {by: w.change === 'stronger' ? 0.2 : w.change === 'weaker' ? -0.2 : 0, state: w.change === 'let_go' ? 'let_go' : null, note: w.why, evidence, thought: true}).id); }
       store.end(session, {guide: advice, dropped}); return {state: 'done', session, guide: advice, dropped, ...out};
     } catch (e) { store.end(session, {state: signal?.aborted ? 'interrupted' : 'failed', dropped, error: String(e.message).slice(0, 300)}); if (signal?.aborted) return {state: 'interrupted', session}; throw e; }
   };

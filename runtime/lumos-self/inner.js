@@ -17,7 +17,9 @@ export function gather({db, since, now = Date.now(), acts = [], sky = null, move
   if (done) out.push({at: now - 2, text: `You finished ${done} ${done === 1 ? 'task' : 'tasks'} for ${owner}.`, key: `work:${s}`, weight: 0.4}); if (failed) out.push({at: now - 2, text: `${failed} of your tasks did not work out.`, key: `failed:${s}`, weight: 0.8});
   for (const r of all("SELECT id, title, created_at FROM tool_development_requests WHERE created_at>? ORDER BY id LIMIT 5", s)) if (!PRIVATE.test(r.title ?? '')) out.push({at: r.created_at * 1000, text: `Something could not be done, because Nimbus has no tool for it: "${String(r.title).slice(0, 120)}". You do not know whether it exists by now.`, key: `missing:${r.id}`, weight: 0.8});
   for (const m of moves.filter(m => m.at > since).slice(0, 5)) out.push({at: m.at, text: `You got a new movement for your screen: "${m.name.replaceAll('_', ' ')}"${m.about ? ` (${m.about.slice(0, 160)})` : ''}.`, key: `new:${m.name}`, weight: 1.2});
-  for (const w of wishes) for (const h of w.history.filter(h => h.at > since && h.note)) out.push({at: h.at, text: `About your wish "${w.title}": ${h.note}`, key: `wish:${w.id}:${h.at}`, weight: 0.8});
+  // What he only thought about a wish is no news: it weighed as much as an event, and every round of thinking was the reason for the next one,
+  // nine within one morning, until he had talked himself out of the wish he was working on (2026-12-29).
+  for (const w of wishes) for (const h of w.history.filter(h => h.at > since && h.note)) out.push({at: h.at, text: `${h.thought ? 'You thought about' : 'About'} your wish "${w.title}": ${h.note}`, key: `wish:${w.id}:${h.at}`, weight: h.thought ? 0 : 0.8});
   out.sort((a, b) => a.at - b.at); const facts = out.map(f => ({...f, when: clock(f.at)}));
   const weather = skyWords(sky); facts.push({at: now, when: clock(now), text: `It is ${day(now)}.${weather ? ` Outside it is ${weather}; you know that from the weather report, you can not see it.` : ''}`, key: `day:${day(now)}`, weight: 0});
   // What he knows about himself (self.js): so he does not wish for what he has, and can find what he would like to do better.
