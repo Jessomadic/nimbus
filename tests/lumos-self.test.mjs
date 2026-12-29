@@ -78,14 +78,16 @@ test('put together: thinks locally, asks his friend only while the owner has eno
     quiet = 9e6; local = false; assert.equal((await life.look()).state, 'failed'); assert.equal(friends, 1, 'never the cloud instead'); life.stop();
   } finally { fs.rmSync(dir, {recursive: true, force: true}); }
 });
-test('his own thoughts are no news: he thinks once about what happened, not in a circle', async () => {
-  const {createInner} = await import('../runtime/lumos-self/inner.js'), {db, store, now, go} = make(), H = 3600e3, level = {play: .5, curiosity: 1, company: 1, rest: 0, pride: .5, frustration: 0};
+test('his own thoughts count, but never in a circle: they settle for an hour, two rounds at most, then something has to happen', async () => {
+  const {createInner, AGAIN} = await import('../runtime/lumos-self/inner.js'), {db, store, now, go} = make(), H = 3600e3, level = {play: .5, curiosity: 1, company: 1, rest: 0, pride: .5, frustration: 0};
   for (const title of ['Watch the falling dots in the air', 'Learn what the hiccup does', 'Tell apart knowing and adding']) store.wishFor({title, why: 'I want to know it.', evidence: ['x']});
   let rounds = 0; const reflect = createReflection({store, now, id: () => 's' + ++rounds, think: async m => { go(70e3); const n = m[1].content.match(/^\[?(\d+)/m)?.[1] ?? 1; return JSON.stringify({entries: [], wishes: store.wishes().slice(0, 3).map(w => W(w.title, 'I still want to know it.', [Number(n)], 'stronger', w.id))}); }});
   const born = now(), inner = createInner({store, reflect, now, log: {error: (...a) => { throw new Error(a.join(' ')); }}, every: () => ({db, acts: [], sky: 'da', moves: [{name: 'dots', at: born + 1000}, {name: 'kite', at: born + 1000}], level, quiet: 5 * H, feels: ''})}); go(60e3);
   assert.equal((await inner.look()).state, 'done'); assert.ok(store.wishes()[0].history.at(-1).thought, 'he did think about his wishes');
-  for (let i = 0; i < 30; i++) { go(60e3); assert.equal(await inner.look(), null, 'nothing has happened since'); } assert.equal(rounds, 1);
-  store.change(store.wishes()[0].id, {state: 'fulfilled', note: 'You made it yourself.'}); store.change(store.wishes()[0].id, {state: 'doing', note: 'You began.'}); go(60e3); assert.equal((await inner.look()).state, 'done', 'what really happened to a wish is news'); assert.equal(rounds, 2); inner.stop();
+  for (let i = 0; i < 50; i++) { go(60e3); assert.equal(await inner.look(), null, 'a thought has to settle first'); } assert.equal(rounds, 1);
+  const at = [], begin = now(); for (let i = 0; i < 3 * 24 * 60; i++) { go(60e3); if (await inner.look()) at.push(Math.round((now() - begin) / 60e3)); } // three days in which nothing happens
+  assert.equal(at.length, 2, 'he comes back to it, but not for ever: ' + at); assert.ok(at[1] - at[0] >= 60); assert.ok(store.sessions(2).every(s => s.reason === AGAIN));
+  store.change(store.wishes()[0].id, {state: 'fulfilled', note: 'You made it yourself.'}); store.change(store.wishes()[0].id, {state: 'doing', note: 'You began.'}); go(60e3); assert.equal((await inner.look()).state, 'done', 'what really happened to a wish is news'); assert.equal(rounds, 4); assert.notEqual(store.sessions(1)[0].reason, AGAIN); go(61 * 60e3); assert.equal((await inner.look()).state, 'done', 'and then his thoughts count again'); assert.equal(store.sessions(1)[0].reason, AGAIN); inner.stop();
 });
 test('a wish that is being made right now is not given up in the middle; he knows that it is being made', async () => {
   const {store} = make(), id = store.wishFor({title: 'Watch the falling dots in the air', why: 'I never saw them.', evidence: ['x']}); store.change(id, {state: 'doing', note: 'You began.'}); let seen = [], n = 0;
