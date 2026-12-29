@@ -47,3 +47,13 @@ test('his own words, out of his own life; a task or something odd goes to the ot
 test('what he wrote himself comes first of all and with its reason, however full his day was', () => {
   const {store, now} = make(); for (let i = 0; i < 80; i++) store.addEntry({text: `A long thought number ${i} ${'about many things '.repeat(12)}`, evidence: ['x']}); const t = ownLife({store, now: now(), feels: 'bored', room: 2000, told: {at: now(), text: 'My eye closes at 2.9 seconds in three runs!'}, about: ['You watched talking: the eye shuts at 2.9.']}); assert.match(t, /2\.9 seconds in three runs/); assert.match(t, /You watched talking/); assert.ok(t.indexOf('2.9 seconds') < t.indexOf('How you feel'));
 });
+test('put together: the server asks him, he answers out of his own life; what is a task he leaves alone', async () => {
+  const {createLife} = await import('../runtime/lumos-self/index.js'), {default: fs} = await import('node:fs'), dir = fs.mkdtempSync((process.env.TEMP || '/tmp') + '/one-'), asked = [];
+  assert.match(fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8'), /ownAnswer:\(text,recent\)=>life\.reply\(text,recent\)/);
+  try {
+    fs.mkdirSync(dir + '/data/voice/moves', {recursive: true}); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE lumos_inbox(payload TEXT, received_at INTEGER); CREATE TABLE runs(id INTEGER, bot_id INTEGER, parent_run INTEGER, source TEXT, status TEXT, ended_at INTEGER)');
+    const life = createLife({db, dataDir: dir + '/data', log: {}, getConfig: () => ({}), hands: {start: () => 1, result: () => null, stop() {}}, tell: async () => 'sent', life: () => ({level: {}, acts: [], quiet: 0, sky: 'da', feels: 'curious'}), chat: async (m, o) => { asked.push([m, o]); return {message: {content: '{"task": false, "text": "I am curious today!"}'}}; }});
+    life.store.addEntry({text: 'The seam sat across from my gaze.', evidence: ['see:1']}); assert.equal(await life.reply('How are you?', [{role: 'user', text: 'hello'}]), 'I am curious today!'); assert.match(asked[0][0][1].content, /JESSE WRITES NOW: How are you\?.*seam sat across/s); assert.equal(asked[0][1].priority, true);
+    assert.equal(await life.reply('What do I owe for Affirm?'), null); assert.equal(asked.length, 1); life.set(false); assert.equal(await life.reply('How are you?'), null, 'when he takes a break the other one answers'); assert.throws(() => life.answer(1, 'yes'), /no such work/, 'your word about his works is something else'); life.stop();
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+});

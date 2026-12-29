@@ -70,7 +70,7 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   return {
     store, look: inner.look, act, start: (ms = 60e3) => { inner.start(ms); timer = setInterval(act, ms); timer.unref?.(); }, stop() { clearInterval(timer); inner.stop(); acting?.stop(); lookup?.stop(); }, enabled, own,
     // His own words for a text message of the owner, or null: then the one with the tools answers.
-    async answer(text, recent = []) { if (!enabled() || !hisToAnswer(text, recent)) return null; const stop = AbortSignal.timeout(PATIENCE); try { return await answerHimself({text, recent, life: own(text, 9000), think, owner, signal: stop}); } catch (e) { log.info?.('Lumos lets the other one answer:', e.message); return null; } },
+    async reply(text, recent = []) { if (!enabled() || !hisToAnswer(text, recent)) return null; const stop = AbortSignal.timeout(PATIENCE); try { return await answerHimself({text, recent, life: own(text, 9000), think, owner, signal: stop}); } catch (e) { log.info?.('Lumos lets the other one answer:', e.message); return null; } },
     lately: () => own('', 2200),
     answer: (id, word) => { if (!acting) throw new Error('he only thinks and writes'); return acting.answer(id, word); },
     set(on) { db.prepare("INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(KEY, on ? 'on' : 'off'); if (!on) { inner.look().catch(() => {}); act(); } return enabled(); },
