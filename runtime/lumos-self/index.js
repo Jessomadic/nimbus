@@ -28,10 +28,13 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
     let u = null; try { u = await usage(); } catch { /* not known */ } const full = (u?.windows || []).some(w => Number(w.used) > 100 - KEEP_FOR_OWNER); if (!u?.ok || full) throw new Error(full ? 'the rest of the limit is for the owner' : 'the limit is not known');
     return friend(messages, signal, DUMMY);
   });
+  // What one sees in a movement, from its description. He can not watch his screen: with only the names he did not know what he was doing
+  // (his diary, 2026-12-29: "Two names, and nothing else with them").
+  const shows = name => { if (!/^[a-z0-9_]{1,16}$/.test(name)) return ''; for (const d of ['card', 'moves']) try { return String(JSON.parse(fs.readFileSync(path.join(animation, d, name + '.json'), 'utf8')).about ?? '').replace(/\s+/g, ' ').trim().slice(0, 240); } catch { /* not there */ } return ''; };
   // The movements on the card, with the time when they came: a new one is something to think about.
   const moves = () => { try { const dir = path.join(dataDir, 'voice', 'moves'), all = JSON.parse(fs.readFileSync(path.join(dir, 'moves.json'), 'utf8')), first = JSON.parse(db.prepare("SELECT value FROM lumos_state WHERE key='inner_moves'").get()?.value || 'null');
     const known = first || Object.fromEntries(Object.keys(all).map(n => [n, 0])); let changed = !first; for (const n of Object.keys(all)) if (!(n in known)) { known[n] = now(); changed = true; }
-    if (changed) db.prepare("INSERT INTO lumos_state(key,value) VALUES('inner_moves',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(known)); return Object.entries(known).filter(([, at]) => at).map(([name, at]) => ({name, at})); } catch { return []; } };
+    if (changed) db.prepare("INSERT INTO lumos_state(key,value) VALUES('inner_moves',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(known)); return Object.entries(known).filter(([, at]) => at).map(([name, at]) => ({name, at, about: shows(name)})); } catch { return []; } };
   // Work of somebody else. What he does for his own wishes, with everybody who helps him there, does not count.
   const ANY = "SELECT 1 FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','queued')";
   const busy = () => { const own = acting?.runs() ?? []; if (!own.length) return !!db.prepare(ANY + ' LIMIT 1').get(); return !!db.prepare(`WITH RECURSIVE his(id) AS (SELECT id FROM runs WHERE id=? UNION SELECT r.id FROM runs r JOIN his ON r.parent_run=his.id) ${ANY} AND id NOT IN (SELECT id FROM his) LIMIT 1`).get(own[0]); };
@@ -42,9 +45,9 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   // His messages are only compared, so that nothing of them goes out in a search.
   const heard = () => { try { return db.prepare('SELECT payload FROM lumos_inbox ORDER BY received_at DESC LIMIT 400').all().map(r => { try { return String(JSON.parse(r.payload).data?.text ?? ''); } catch { return ''; } }).filter(Boolean); } catch { return []; } };
   const lookup = web && createLookup({db, store, limits, think, search: web.search, read: web.read, heard, secret: web.secret, owner, feel: body.feel, now, log: m => log.info?.('Lumos looks something up:', m)});
-  const self = l => { try { return knowSelf({web: !!lookup, lessons: lessons(), can: body.can?.() ?? [], acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
+  const self = l => { try { return knowSelf({web: !!lookup, lessons: lessons(), can: (body.can?.() ?? []).map(m => ({...m, about: shows(m.name)})), acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
   const spoken = () => (db.prepare('SELECT max(received_at) m FROM lumos_inbox').get()?.m ?? 0) * 1000;
-  const every = () => { const l = life(); return {db, owner, botId, acts: l.acts, sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => lookup?.facts(since) ?? [], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
+  const every = () => { const l = life(); return {db, owner, botId, acts: l.acts.map(a => ({...a, about: shows(a.name)})), sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => lookup?.facts(since) ?? [], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
   const reflect = createReflection({store, think, guide, owner, now, log: m => log.info?.('Lumos thinks without his friend:', m)}), inner = createInner({store, reflect, every, now, log, enabled});
   // Making it real (act.js). The tool of the animations says itself whether everything is done; he takes only his own things away again.
   const tool = (...a) => new Promise(ok => execFile(process.execPath, ['--no-warnings', 'make.mjs', ...a], {cwd: animation, windowsHide: true, timeout: 120000}, (e, out, err) => ok(e ? '' : String(out || err))));

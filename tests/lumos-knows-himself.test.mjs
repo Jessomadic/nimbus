@@ -29,3 +29,8 @@ test('he is told what somebody else changed in his own work, once, and that he m
   const l = freshLessons([work, {...work, name: 'other', state: 'resting'}], 800, read), t = of(knowSelf({lessons: l}), 'learned:dots_pile_up'); assert.equal(l.length, 1); assert.match(t.text, /"dots pile up".*last dot lands.*because: it looked forgotten.*how the dots fall.*like your own way more/); assert.doesNotMatch(t.text, /OLD/, 'only what belongs to this work'); assert.ok(t.weight > 0 && t.weight < 1);
   assert.deepEqual(freshLessons([work], 950, read), [], 'he has thought about it already'); assert.deepEqual(freshLessons([work], 800, () => { throw new Error('no file'); }), []);
 });
+test('he knows what his movements show, not only their names', () => {
+  const s = knowSelf({can: [{name: 'ball', about: 'He bounces a red ball on his head.'}, {name: 'hiccup'}], acts: []}).find(x => x.key === 'self:do').text; assert.match(s, /ball \(He bounces a red ball on his head\.\); hiccup\./); assert.match(s, /can not watch your screen/);
+  const db = new DatabaseSync(':memory:'), now = Date.UTC(2026, 11, 29, 20), f = gather({db, since: 0, now, acts: [{name: 'ball', at: now - 9e5, why: 'you were bored', about: 'He bounces a red ball on his head.'}], moves: [{name: 'idle_dust', at: now - 9e5, about: 'He watches a grain of dust float by.'}]}).map(x => x.text).join('\n');
+  assert.match(f, /you were bored\. What it shows: He bounces a red ball/); assert.match(f, /"idle dust" \(He watches a grain of dust float by\.\)/);
+});
