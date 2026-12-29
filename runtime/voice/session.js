@@ -52,6 +52,7 @@ export function createSession({connection, hear, speak, answer, codec,
   let moodTaken = false; // step 44: a feeling has already come for this question
   let check = null; // step 46: the open second check of the word
   let sure = false; // step 46: the check said it is surely his name
+  let deaf = 0; // so many times in a row something was loud without a word in it
   let pendEnd = null; // step 46: the endpoint taken out while the result is open
   let pendNoTail = false; // step 46: the waiting evaluate gets no tail (listen stop)
   let hidden = false; // step 46: listening inside, but the screen never saw it
@@ -477,7 +478,12 @@ export function createSession({connection, hear, speak, answer, codec,
     // Step 38: cut off with his name: the sound was heard, but the request is
     // never asked, not even a part of it; too long, in shorter pieces.
     if (cutOff && withWord) { sayNotice(TOOLONG, mine, () => setState('idle')); return; }
-    if (withWord && !rest) { // only his name: Yes?, then listen without the word
+    // His name never switches him off (the owner, 2026-12-29): said while he listens on after an answer, it is a call like the first one.
+    const called = !withWord && ((woken.woken && !rest) || /^(?:b?l[a-z]{1,3}\s?m[aou][a-z]{0,4}|the mo(?:nt|t|s)?)[^a-z]*$/i.test(text.trim()));
+    // Something was loud, but there are no words in it: he goes on listening, twice at most, so that a noise does not hold him for ever.
+    if (!withWord && !called && !rest && deaf < 2) { deaf++; endTail(); startListening(false); return; }
+    if (called || withWord && !rest) { // only his name: Yes?, then listen without the word
+      deaf = 0;
       endTail(); // step 39: the tail does not wait for a new listening
       controller = new AbortController();
       player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
@@ -491,7 +497,8 @@ export function createSession({connection, hear, speak, answer, codec,
       });
       return;
     }
-    if (!rest) { endTail(); setState('idle'); return; }
+    if (!rest) { deaf = 0; endTail(); setState('idle'); return; }
+    deaf = 0;
     if (quit(rest) !== null) { endTail(); setState('idle'); return; } // stop or thanks
     // Step 39: an order (or more words after the hearing) waits for the tail;
     // a question goes on at once, as today.
@@ -532,6 +539,7 @@ export function createSession({connection, hear, speak, answer, codec,
     }
     if (m.state === 'detect') {
       interrupt('interrupted'); // step 46 rule 7: a new detect ends the old check
+      deaf = 0;
       startListening(true);
     } else if (m.state === 'start') {
       if (state === 'listening' && !check) return; // already listening (step 46: a tap during the check goes on)

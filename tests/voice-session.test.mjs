@@ -909,3 +909,26 @@ test('he rings by himself: the sound and the movement together, then he rests an
   assert.equal(x.s.ring('alarm'), true); await x.c.go(300); x.msg(wake); assert.equal(x.s.state(), 'listening'); await x.say(); await x.c.go(3000); assert.ok(x.asked.length === 1, 'the question is asked as always');
   assert.equal(x.s.ring('alarm'), false, 'never while he listens or talks'); x.s.stop(); assert.equal(x.s.ring('alarm'), false);
 });
+
+test('his name never switches him off: while he listens on after an answer it is a call (2026-12-29)', async () => {
+  for (const name of ['Lumos.', 'Lumos?', 'Le Mont.', 'The mot.']) {
+    const x = setup({texts: ['Lumos, what time is it', name, 'and in Tokyo']});
+    x.msg(wake); await x.say(); await x.c.go(3000);
+    assert.equal(x.s.state(), 'listening', 'he listens on after the answer');
+    const before = x.spoken.length;
+    await x.say(); await x.c.go(2000);
+    assert.deepEqual(x.spoken.slice(before), ['Yes?'], name); assert.equal(x.s.state(), 'listening', name);
+    await x.say(); assert.equal(x.asked.at(-1).t, 'and in Tokyo', name); x.s.stop();
+  }
+  // An answer that only looks a little like it stays an answer, and thanks still ends it.
+  const y = setup({texts: ['Lumos, ask me something', 'The moon.', 'thank you']});
+  y.msg(wake); await y.say(); await y.c.go(3000); await y.say(); assert.equal(y.asked.at(-1).t, 'The moon.'); await y.c.go(3000); await y.say(); assert.equal(y.s.state(), 'idle');
+});
+
+test('a noise without words does not end the listening, but it does not go on for ever', async () => {
+  const x = setup({texts: ['Lumos.', '', '', 'what time is it', '', '', '']});
+  x.msg(wake); await x.say(); await x.c.go(2000); assert.deepEqual(x.spoken, ['Yes?']);
+  await x.say(); assert.equal(x.s.state(), 'listening', 'one noise'); await x.say(); assert.equal(x.s.state(), 'listening', 'two');
+  await x.say(); assert.equal(x.asked[0].t, 'what time is it'); await x.c.go(3000); assert.equal(x.s.state(), 'listening');
+  await x.say(); await x.say(); assert.equal(x.s.state(), 'listening', 'counted anew after a request'); await x.say(); assert.equal(x.s.state(), 'idle', 'the third one ends it');
+});
