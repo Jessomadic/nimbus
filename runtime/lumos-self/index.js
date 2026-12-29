@@ -6,7 +6,7 @@ import {createReflection} from './reflect.js';
 import {createInner} from './inner.js';
 import {createActing, createWorkshop} from './act.js';
 import {createLimits} from './limits.js';
-import {knowSelf, createWaited} from './self.js';
+import {knowSelf, createWaited, freshLessons} from './self.js';
 import {execFile} from 'node:child_process';
 
 const KEY = 'inner_life', KEEP_FOR_OWNER = 10; // percent of the ChatGPT limit that stays for the owner
@@ -32,7 +32,8 @@ export function createLife({db, life, body = {}, hands = null, animation = null,
   const busy = () => { const own = acting?.runs() ?? []; if (!own.length) return !!db.prepare(ANY + ' LIMIT 1').get(); return !!db.prepare(`WITH RECURSIVE his(id) AS (SELECT id FROM runs WHERE id=? UNION SELECT r.id FROM runs r JOIN his ON r.parent_run=his.id) ${ANY} AND id NOT IN (SELECT id FROM his) LIMIT 1`).get(own[0]); };
   const keep = (key, value) => db.prepare('INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value));
   const waited = createWaited({read: () => { try { return JSON.parse(db.prepare("SELECT value FROM lumos_state WHERE key='waited'").get()?.value ?? 'null'); } catch { return null; } }, write: x => keep('waited', x), now});
-  const self = l => { try { return knowSelf({can: body.can?.() ?? [], acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
+  const lessons = () => freshLessons(acting?.works(50) ?? [], store.lastThought() ?? 0, name => JSON.parse(fs.readFileSync(path.join(animation, 'out', '_touch', name, 'lessons.json'), 'utf8')));
+  const self = l => { try { return knowSelf({lessons: lessons(), can: body.can?.() ?? [], acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
   const spoken = () => (db.prepare('SELECT max(received_at) m FROM lumos_inbox').get()?.m ?? 0) * 1000;
   const every = () => { const l = life(); return {db, owner, botId, acts: l.acts, sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
   const reflect = createReflection({store, think, guide, owner, now, log: m => log.info?.('Lumos thinks without his friend:', m)}), inner = createInner({store, reflect, every, now, log, enabled});

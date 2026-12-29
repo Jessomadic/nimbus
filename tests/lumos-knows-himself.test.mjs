@@ -24,3 +24,8 @@ test('he goes to another way of waiting when he has had enough of one, and has e
   assert.equal(createCharacter({now: () => t}).waits(), mood === 'bored' ? 'idle_bored' : 'idle', 'without others as ever'); const seen = []; for (let i = 0; i < 24; i++) { const w = c.waits(more); if (seen.at(-1) !== w) seen.push(w); if (i < 3) assert.equal(seen.length, 1, 'not every minute'); t += 60e3; if (c.word() !== 'content and curious' && mood === 'content') break; }
   assert.ok(seen.length >= 3, String(seen)); assert.equal(new Set(seen.slice(0, 3)).size, 3); assert.ok(!seen.includes('idle_other')); assert.equal(c.ways(more).length, 3);
 });
+test('he is told what somebody else changed in his own work, once, and that he may see it another way', async () => {
+  const {freshLessons} = await import('../runtime/lumos-self/self.js'), work = {name: 'dots_pile_up', state: 'done', at: 100, ended: 900}, lesson = {at: 500, changed: [{what: 'the last dot lands on the hill now', why: 'it looked forgotten', seen: '70'}], kept: ['how the dots fall'], rules: ['x']}, read = () => [{...lesson, at: 50, changed: [{what: 'OLD', why: 'OLD'}]}, lesson];
+  const l = freshLessons([work, {...work, name: 'other', state: 'resting'}], 800, read), t = of(knowSelf({lessons: l}), 'learned:dots_pile_up'); assert.equal(l.length, 1); assert.match(t.text, /"dots pile up".*last dot lands.*because: it looked forgotten.*how the dots fall.*like your own way more/); assert.doesNotMatch(t.text, /OLD/, 'only what belongs to this work'); assert.ok(t.weight > 0 && t.weight < 1);
+  assert.deepEqual(freshLessons([work], 950, read), [], 'he has thought about it already'); assert.deepEqual(freshLessons([work], 800, () => { throw new Error('no file'); }), []);
+});
