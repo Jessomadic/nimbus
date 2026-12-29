@@ -465,7 +465,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     waiting: () => ({now: [...sessions].some(e => !e.closed && e.session?.state() === 'idle') ? waitsNow : null, ways: character.ways?.(ways()).length ?? 1}),
     // What a screen shows right now, so that he can watch himself (runtime/lumos-self/eyes.js): {name, ran}, or null without a screen or while somebody speaks with him.
     showing: () => { const on = [...sessions].filter(e => !e.closed && e.session?.state() === 'idle'); return on.length ? {name: ran && Date.now() - ran.at < 8000 ? ran.name : on.every(e => Math.min(Date.now() - (e.shown ?? 0), character.quiet?.() ?? 0) >= (e.minutes ?? 5) * 60000) ? 'asleep' : waitsNow, ran} : null; },
-    feel: {blocked: by => character.blocked?.(by), moved: by => character.moved?.(by), learned: by => character.learned?.(by)},
+    feel: {blocked: by => character.blocked?.(by), moved: by => character.moved?.(by), learned: by => character.learned?.(by), felt: by => character.felt?.(by)},
     lately(fn) { latelyOf = fn; }, // what he did by himself besides his movements, for a conversation
     onStop(fn) { endings.push(fn); }, // what has to end together with the voice
     // His inner state for runtime/lumos-self: what drives him, what he did by himself and why, how long nobody has spoken with him.

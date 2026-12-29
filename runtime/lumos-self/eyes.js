@@ -20,7 +20,7 @@ export function pick(move, part = 'all') {
 }
 
 // movesDir: what is on the memory card, one file for each scene of the sky. scene(): the sky of his screen now. think: local, sees pictures.
-export function createEyes({db, movesDir, think, limits, scene = () => null, now = () => Date.now()}) {
+export function createEyes({db, movesDir, think, limits, light = () => '', scene = () => null, now = () => Date.now()}) {
   db.exec(SEEN); const all = (s, ...a) => db.prepare(s).all(...a), files = () => { try { return fs.readdirSync(movesDir).filter(f => f.endsWith('.pack')).map(f => f.slice(0, -5)); } catch { return []; } };
   const row = r => ({...r, saw: (() => { try { return JSON.parse(r.saw); } catch { return []; } })()}), names = () => [...new Set(files().map(f => partsOf(f)?.base ?? f))].sort();
   function fileOf(name) { const mine = files().filter(f => (partsOf(f)?.base ?? f) === name), now_ = `${name}_${scene()}`; return mine.includes(now_) ? now_ : mine.includes(name + '_da') ? name + '_da' : mine.sort()[0] ?? null; }
@@ -40,6 +40,6 @@ export function createEyes({db, movesDir, think, limits, scene = () => null, now
         const saw = (JSON.parse(t.slice(a, b + 1)).saw ?? []).map(line).filter(x => x.length >= 8).map(x => x.slice(0, 400)); return end(saw.length ? 'done' : 'empty', saw);
       } catch (e) { end(signal?.aborted ? 'stopped' : 'failed'); throw e; }
     },
-    facts: since => all("SELECT * FROM self_seen WHERE ended>? AND state='done' ORDER BY id", since).map(row).map(r => ({at: r.ended, key: 'see:' + r.id, weight: 1.2, text: `${r.live ? `You watched your own screen while this was running at ${new Date(r.live).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'})}` : 'You looked at pictures of your own screen'}: "${say(r.name)}", ${PARTS[r.part]} (${r.span})${r.because ? `, because ${r.because}` : ''}. What you saw: ${r.saw.join(' ')}`})),
+    facts: since => all("SELECT * FROM self_seen WHERE ended>? AND state='done' ORDER BY id", since).map(row).map(r => ({at: r.ended, key: 'see:' + r.id, weight: 1.2, text: `${r.live ? `You watched your own screen while this was running at ${new Date(r.live).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'})}` : 'You looked at pictures of your own screen'}: "${say(r.name)}", ${PARTS[r.part]} (${r.span})${r.because ? `, because ${r.because}` : ''}. What you saw: ${r.saw.join(' ')}${light(r.name) ? ' ' + light(r.name) : ''}`})),
   };
 }

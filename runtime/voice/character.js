@@ -127,5 +127,7 @@ export function createCharacter({file = null, now = () => Date.now(), weather = 
     drives: () => { live(); return drives.level(); },
     acts: () => drives.acts().map(a => ({...a, why: whyOf(a)})), // what he did by himself, and why
     blocked: by => { drives.blocked(by); save(); }, moved: by => { drives.moved(by); save(); }, learned: by => { drives.learned(by); save(); },
+    // What he felt in a movement (runtime/lumos-self/light.js): small steps of his mood and drives.
+    felt: ({cheer: by = 0, ...rest}) => { if (by) change(clamp(by, -0.1, 0.1)); drives.felt(rest); save(); },
   };
 }

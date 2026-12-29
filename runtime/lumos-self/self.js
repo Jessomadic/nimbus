@@ -1,6 +1,7 @@
 // What Lumos knows about himself (the owner, 2026-12-28: "He basically should be able to recognize anything he's able to do, say, hear, feel or
 // think and be able to improve upon it if he desires"). Only what is true and counted, in plain sentences for his thinking. Nothing here says
 // that something is bad: that is for him to find. weight: how much there is to think about.
+import {LEGEND} from './light.js';
 const HOUR = 60, say = n => n.replaceAll('_', ' '), list = (a, most = 40) => a.slice(0, most).map(say).join(', ') + (a.length > most ? ` and ${a.length - most} more` : '');
 const long = m => m >= 90 ? `${Math.round(m / HOUR)} hours` : `${Math.round(m)} minutes`;
 
@@ -11,7 +12,7 @@ export function knowSelf({can = [], acts = [], waiting = null, feels = '', sessi
   const m = Object.entries(waiting?.minutes ?? {}).filter(([, n]) => n >= 1).sort((a, b) => b[1] - a[1]), all = m.reduce((a, [, n]) => a + n, 0);
   if (all >= 30) { const [name, n] = m[0], share = Math.round(n / all * 100); add('wait', `Today you waited on your screen for ${long(all)}. ${share} percent of it you waited in the same way ("${say(name)}"), a short movement that begins again every few seconds. For how you feel now you have ${waiting.ways === 1 ? 'only this one way' : `${waiting.ways} ways`} to wait.`, waiting.ways === 1 && n >= 2 * HOUR ? .9 : 0); }
   add('say', 'You can speak with your own voice, but only as an answer: when somebody says your name or taps on you.'); add('hear', 'You hear only what is said to you after your name or a tap, and nothing else. ' + (eyes ? 'You do not see the room: you have no camera. Your own screen you can watch.' : 'You do not see anything: no camera.'));
-  add('feel', `You feel play, curiosity, company, rest, pride and frustration; they grow and fall with what happens. Right now you are ${feels || 'your normal self'}. Your light shows it: blue calm, gold happy, red annoyed, turquoise curious, violet thinking, purple proud, pink shy, white startled.`);
+  add('feel', `You feel play, curiosity, company, rest, pride and frustration; they grow and fall with what happens. Right now you are ${feels || 'your normal self'}. Your light shows what you feel: ${LEGEND}. While you wait it shows your mood; in a movement it shows what you feel at that moment of it, and that moves your mood a little.`);
   const done = sessions.filter(s => s.state === 'done'), thrown = done.reduce((a, s) => a + (s.dropped?.length ?? 0), 0);
   const last = done.reduce((a, s) => !a || s.at > a.at ? s : a, null)?.dropped;
   if (done.length) add('think', `You have thought about yourself ${done.length === 1 ? 'once' : `${done.length} times`}.${thrown ? ` ${thrown}${thrown === 1 ? ' of your sentences was' : ' of your sentences were'} thrown out.${last?.length ? ` The last time: ${last.map(d => `"${String(d.text).slice(0, 160)}" (${d.why})`).join('; ')}.` : ''}` : ''}`);
