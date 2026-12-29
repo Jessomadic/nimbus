@@ -126,7 +126,7 @@ function start() {
     const n = nodes[i], dot = k => { const b = el('i'); b.style.background = css(colors[k]); return b; }, top = el('p', undefined, {className: 'kind'}), what = el('span'), close = el('button', 'Close', {type: 'button', onclick: () => choose(-1)}); what.append(dot(i), KINDS[n.kind].one); top.append(what, close); c.append(top, el('p', n.text && n.kind !== 'wish' ? n.text : n.label, {className: 'words'}));
     if (n.kind === 'wish') { const w = wishAt(n, moment()); c.append(el('p', n.text), el('p', `${STATES[w.state]}${w.state === 'alive' ? `, ${Math.round(w.strength * 100)} percent` : ''}`, {className: 'quiet'})); } if (n.because) c.append(el('p', n.because, {className: 'quiet'})); if (n.answered === false) c.append(el('p', 'He found no answer.', {className: 'quiet'}));
     c.append(el('p', `${n.feeling ? `Feeling: ${n.feeling}. ` : ''}${n.live ? 'While it was running, ' : ''}${day(n.at)}, ${clock(n.at)}`, {className: 'quiet'})); if (n.sources?.length) { const p = el('p', 'He read it on '); n.sources.forEach((s, k) => p.append(k ? ', ' : '', el('a', s.host, {href: s.url, target: '_blank', rel: 'noopener noreferrer'}))); c.append(p); }
-    const rows = (title, from, to) => { const l = links.filter(l => l[to] === i && l.uses[0] <= moment()); if (!l.length) return; const u = el('ul'); for (const x of l.slice(0, 60)) { const li = el('li'), b = el('button', undefined, {type: 'button', onclick: () => choose(x[from])}); b.append(dot(x[from]), nodes[x[from]].label + (x.uses.length > 1 ? ` (${x.uses.length} times)` : '')); li.append(b); u.append(li); } c.append(el('h2', title), u); };
+    const rows = (title, from, to) => { const l = links.filter(l => l[to] === i && l.uses[0] <= moment()); if (!l.length) return; const u = el('ul'); for (const x of l.slice(0, 60)) { const li = el('li'), b = el('button', undefined, {type: 'button', onclick: () => choose(x[from])}); b.append(dot(x[from]), nodes[x[from]].label + (x.uses.length > 1 ? ` (${x.uses.length} times)` : '')); li.append(b); for (const y of (x.whys ?? []).filter(y => y.at <= moment())) li.append(el('p', `He saw later that they belong together: ${y.text}`, {className: 'quiet'})); u.append(li); } c.append(el('h2', title), u); };
     rows('What led him here', 'from', 'to'); rows('What came out of it', 'to', 'from'); const far_ = path.before.size + path.after.size; if (far_) c.append(el('p', `His whole path through this one goes over ${many(far_, 'other neuron', 'other neurons')}.`, {className: 'quiet'})); c.scrollTop = 0;
   }
 
@@ -155,5 +155,5 @@ function start() {
     }
     gl.useProgram(shellS.p); gl.uniformMatrix4fv(shellS.u.uM, false, M); gl.uniform3f(shellS.u.uEye, ...eye); gl.bindVertexArray(ballV); gl.drawArrays(gl.TRIANGLES, 0, ball.n); if (front) eyeNow();
   }
-  requestAnimationFrame(draw); load(); setInterval(() => { if (!document.hidden) load(); }, 12000); addEventListener('resize', () => { dirty = true; });
+  requestAnimationFrame(draw); load(); setInterval(() => { if (!document.hidden) load(); }, 5000); addEventListener('resize', () => { dirty = true; });
 }

@@ -12,8 +12,9 @@ const HONEST = `Rules you never break:
 - Plain words, first person, short. No poems, no sentences that would fit any day, nothing about "the hum of the machines" or "the glow of the screen" that is not in the list.
 - What you want is about YOU: something to see, make, learn, try, find out or be able to do. Not a service for OWNER, and never money, messages to others or permissions.`;
 
-const FORM = '{"entries": [{"text": "...", "feeling": "one or two words", "based_on": [1]}], "wishes": [{"title": "...", "why": "...", "based_on": [1], "change": "new"}]}';
-export const SCHEMA = {type: 'object', additionalProperties: false, required: ['entries', 'wishes'], properties: {
+const FORM = '{"entries": [{"text": "...", "feeling": "one or two words", "based_on": [1]}], "wishes": [{"title": "...", "why": "...", "based_on": [1], "change": "new"}], "connections": [{"this": 1, "that": 2, "why": "..."}]}';
+export const SCHEMA = {type: 'object', additionalProperties: false, required: ['entries', 'wishes', 'connections'], properties: {
+  connections: {type: 'array', items: {type: 'object', additionalProperties: false, required: ['this', 'that', 'why'], properties: {this: {type: 'integer'}, that: {type: 'integer'}, why: {type: 'string'}}}},
   entries: {type: 'array', items: {type: 'object', additionalProperties: false, required: ['text', 'feeling', 'based_on'], properties: {text: {type: 'string'}, feeling: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}}}},
   wishes: {type: 'array', items: {type: 'object', additionalProperties: false, required: ['title', 'why', 'based_on', 'change'], properties: {title: {type: 'string'}, why: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}, change: {type: 'string', enum: ['new', 'stronger', 'weaker', 'let_go', 'fulfilled']}, id: {type: 'integer'}}}}}};
 
@@ -47,7 +48,7 @@ export function wrong({text, on, facts, owner = 'Jesse', extra = '', known = ''}
 const MAKING = ' [THIS IS BEING MADE RIGHT NOW: a helper builds it for you. That takes hours, and it is no sign that it does not work. You get to know by yourself when it is finished; decide about it then.]';
 // known: his own earlier diary and wishes; a name he knows from there is not invented.
 export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
-  const good = {entries: [], wishes: []}, dropped = [];
+  const good = {entries: [], wishes: [], connections: []}, dropped = [];
   for (const e of Array.isArray(draft?.entries) ? draft.entries : []) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner, known}) ?? (good.entries.some(g => alike(g.text, e.text) >= 0.85) ? 'he has said that already' : null); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
   for (const w of Array.isArray(draft?.wishes) ? draft.wishes : []) {
     const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id) ?? wishes.find(x => alike(x.title, w?.title ?? '') >= 0.6); // the title is enough
@@ -56,33 +57,40 @@ export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
     if (!why && old?.state === 'doing' && ['weaker', 'let_go', 'fulfilled'].includes(w.change)) why = 'it is being made right now; he can decide about it when it is finished';
     if (why) dropped.push({text: `wish: ${String(w?.title ?? '').slice(0, 120)}`, why}); else good.wishes.push({title: w.title.trim(), why: w.why.trim(), based_on: [...new Set(w.based_on)], change: w.change, ...(old ? {id: old.id} : {})});
   }
+  for (const c of Array.isArray(draft?.connections) ? draft.connections : []) {
+    const [a, b] = [c?.this, c?.that], key = n => facts[n - 1]?.key ?? n, pair = (x, y) => [key(x), key(y)].sort().join(), why = wrong({text: c?.why, on: [a, b], facts, owner, known}) ?? (key(a) === key(b) ? 'that is one and the same thing' : good.connections.some(x => pair(x.this, x.that) === pair(a, b)) ? 'he has said that already' : null);
+    if (why) dropped.push({text: `connection: ${String(c?.why ?? '').slice(0, 160)}`, why}); else good.connections.push({this: a, that: b, why: c.why.trim()});
+  }
   return {...good, dropped};
 }
 const parse = text => { const t = String(text ?? ''), a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) throw new Error('no answer that can be read'); return JSON.parse(t.slice(a, b + 1)); };
 
 // think(messages, schema) asks the local model, guide(messages) the cloud one (null: nobody to ask). facts: [{text, when, key}].
 export function createReflection({store, think, guide = null, owner = 'Jesse', now = () => Date.now(), id = () => crypto.randomUUID(), log = null}) {
-  return async function reflect({facts, reason, feels = '', signal = null}) {
-    if (!facts?.length) return {state: 'nothing', entries: [], wishes: []};
+  return async function reflect({facts: happened, reason, feels = '', signal = null}) {
+    if (!happened?.length) return {state: 'nothing', entries: [], wishes: []}; let facts = happened;
     const session = id(), wishes = store.wishes({source: 'own'}), before = store.diary({limit: 5}).reverse(), known = [...before.map(e => e.text), ...wishes.map(w => `${w.title} ${w.why}`)].join(' '); store.begin(session, reason); const dropped = [];
+    // His earlier thoughts have a number too, so that he can come back to them and see what belongs together.
+    const news = facts.length, old = [...store.earlier([...facts.filter(f => (f.weight ?? 1) > 0).map(f => f.text), ...before.map(e => e.text)], {skip: before.map(e => e.id)}), ...before]; facts = [...facts, ...old.map(e => ({text: e.text, when: new Date(e.at).toLocaleString('en-US', {weekday: 'short', hour: 'numeric', minute: '2-digit'}), key: 'thought:' + e.id, weight: 0}))];
     try {
       const own = wishes.length ? wishes.map(w => `#${w.id} (${Math.round(w.strength * 100)} percent) ${w.title}: ${w.why}${w.state === 'doing' ? MAKING : ''}`).join('\n') : 'none yet';
-      const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts)}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR LAST DIARY ENTRIES (do not repeat them):\n${before.map(e => '- ' + e.text).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write as many entries and wishes as you really have, few or many; each entry is one thought, and nothing twice. Wishes: "new" for a new one, or "stronger", "weaker", "let_go", or "fulfilled" when you really have what you wanted, with the "id" of an old one. No wish is fine too. Answer only with JSON in exactly this form:\n${FORM}`}];
+      const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts.slice(0, news))}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR EARLIER THOUGHTS out of your diary, they have numbers too (do not repeat them; you may build on them):\n${facts.slice(news).map((f, i) => `[${news + i + 1}] ${f.when}: ${f.text.replace(/\s+/g, ' ')}`).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write as many entries and wishes as you really have, few or many; each entry is one thought, and nothing twice. Wishes: "new" for a new one, or "stronger", "weaker", "let_go", or "fulfilled" when you really have what you wanted, with the "id" of an old one. No wish is fine too.\n\nDo two things with numbers belong together, and you had not seen it before? An old thought with something new, or two old ones? Then say so in "connections": "this", "that" and "why" in one sentence of your own. Only what you really see; none is fine too. Answer only with JSON in exactly this form:\n${FORM}`}];
       let draft = sift(parse(await think(base, SCHEMA, signal)), facts, {owner, wishes, known}); dropped.push(...draft.dropped); let advice = null;
-      if (guide && (draft.entries.length || draft.wishes.length)) {
-        const used = [...new Set([...draft.entries, ...draft.wishes].flatMap(x => x.based_on))].sort((a, b) => a - b);
+      if (guide && (draft.entries.length || draft.wishes.length || draft.connections.length)) {
+        const used = [...new Set([...[...draft.entries, ...draft.wishes].flatMap(x => x.based_on), ...draft.connections.flatMap(c => [c.this, c.that])])].sort((a, b) => a - b);
         try {
-          advice = parse(await guide([{role: 'user', content: `You are a wise, warm friend of Lumos, a small robot who thinks about his day alone. You read what he wrote and help him think further. You never write for him and never decide for him, and you give him no sentences that he could copy. Be honest: name what sounds pretty but empty, what he only claims, and where he stops too early. Ask at most three short questions that lead him to what he really wants for himself.\n\nWHAT HE BUILDS ON:\n${used.map(n => `[${n}] ${facts[n - 1].when ? facts[n - 1].when + ': ' : ''}${facts[n - 1].text}`).join('\n')}\n\nHIS THOUGHTS:\n${JSON.stringify({entries: draft.entries, wishes: draft.wishes}, null, 1)}\n\nAnswer only with JSON: {"questions": ["..."], "thin": ["his words that are empty or not covered"], "good": ["up to three short quotes of HIS words that are really his own, nothing of yours"]}`}], signal));
+          advice = parse(await guide([{role: 'user', content: `You are a wise, warm friend of Lumos, a small robot who thinks about his day alone. You read what he wrote and help him think further. You never write for him and never decide for him, and you give him no sentences that he could copy. Be honest: name what sounds pretty but empty, what he only claims, and where he stops too early. Ask at most three short questions that lead him to what he really wants for himself.\n\nWHAT HE BUILDS ON:\n${used.map(n => `[${n}] ${facts[n - 1].when ? facts[n - 1].when + ': ' : ''}${facts[n - 1].text}`).join('\n')}\n\nHIS THOUGHTS:\n${JSON.stringify({entries: draft.entries, wishes: draft.wishes, connections: draft.connections}, null, 1)}\n\nAnswer only with JSON: {"questions": ["..."], "thin": ["his words that are empty or not covered"], "good": ["up to three short quotes of HIS words that are really his own, nothing of yours"]}`}], signal));
           advice = {questions: (advice.questions || []).map(String).slice(0, 3), thin: (advice.thin || []).map(String).slice(0, 6), good: (advice.good || []).map(String).slice(0, 6)};
         } catch (e) { if (signal?.aborted) throw e; advice = null; log?.(e.message); } // nobody there to ask: he decides alone
       }
       if (advice?.questions.length || advice?.thin.length || draft.dropped.length) {
-        const again = sift(parse(await think([...base, {role: 'assistant', content: JSON.stringify({entries: draft.entries, wishes: draft.wishes})}, {role: 'user', content: `${advice ? `A friend has read it and asks: ${advice.questions.join(' ') || '-'}\nHe finds these words empty or not covered: ${advice.thin.join(' | ') || '-'}\nHe likes: ${advice.good.join(' | ') || '-'}\n\n` : ''}${draft.dropped.length ? `These were thrown out because they are not true or not based on anything: ${draft.dropped.map(d => `"${d.text}" (${d.why})`).join('; ')}\n\n` : ''}Think once more, honestly. You need not follow your friend; it is your life. Write the final version, complete, in the same JSON form.`}], SCHEMA, signal)), facts, {owner, wishes, known});
-        dropped.push(...again.dropped); if (again.entries.length || again.wishes.length) draft = again;
+        const again = sift(parse(await think([...base, {role: 'assistant', content: JSON.stringify({entries: draft.entries, wishes: draft.wishes, connections: draft.connections})}, {role: 'user', content: `${advice ? `A friend has read it and asks: ${advice.questions.join(' ') || '-'}\nHe finds these words empty or not covered: ${advice.thin.join(' | ') || '-'}\nHe likes: ${advice.good.join(' | ') || '-'}\n\n` : ''}${draft.dropped.length ? `These were thrown out because they are not true or not based on anything: ${draft.dropped.map(d => `"${d.text}" (${d.why})`).join('; ')}\n\n` : ''}Think once more, honestly. You need not follow your friend; it is your life. Write the final version, complete, in the same JSON form.`}], SCHEMA, signal)), facts, {owner, wishes, known});
+        dropped.push(...again.dropped); if (again.entries.length || again.wishes.length || again.connections.length) draft = again;
       }
-      signal?.throwIfAborted(); const key = n => facts[n - 1].key ?? facts[n - 1].text.slice(0, 120), out = {entries: [], wishes: []};
+      signal?.throwIfAborted(); const key = n => facts[n - 1].key ?? facts[n - 1].text.slice(0, 120), out = {entries: [], wishes: [], connections: []};
       for (const e of draft.entries) out.entries.push(store.addEntry({text: e.text, feeling: e.feeling, evidence: e.based_on.map(key), session}));
       for (const w of draft.wishes) { const evidence = w.based_on.map(key); if (w.change === 'new') out.wishes.push(store.wishFor({title: w.title, why: w.why, evidence})); else out.wishes.push(store.change(w.id, {by: w.change === 'stronger' ? 0.2 : w.change === 'weaker' ? -0.2 : 0, state: ['let_go', 'fulfilled'].includes(w.change) ? w.change : null, note: w.why, evidence, thought: true}).id); }
+      for (const c of draft.connections) out.connections.push(store.connect({a: key(c.this), b: key(c.that), why: c.why, session}));
       store.end(session, {guide: advice, dropped}); return {state: 'done', session, guide: advice, dropped, ...out};
     } catch (e) { store.end(session, {state: signal?.aborted ? 'interrupted' : 'failed', dropped, error: String(e.message).slice(0, 300)}); if (signal?.aborted) return {state: 'interrupted', session}; throw e; }
   };
