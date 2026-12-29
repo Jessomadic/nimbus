@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {COLOR, LEGEND, lightWords, moodOf, feelsOf} from '../runtime/lumos-self/light.js';
+import {COLOR, LEGEND, lightWords, insideWords, moodOf, feelsOf} from '../runtime/lumos-self/light.js';
 import {knowSelf} from '../runtime/lumos-self/self.js';
 import {createLife} from '../runtime/lumos-self/index.js';
 import {createCharacter} from '../runtime/voice/character.js';
@@ -12,6 +12,10 @@ const CLOUD = {name: 'see_clouds', about: 'A cloud drifts by, it rains, then the
 test('he knows what his colors mean, every one of them', () => {
   assert.match(lightWords(CLOUD), /first calm \(blue\), from 0\.4 s on curious \(turquoise\), from 2 s on sad \(deep blue\), from 3\.6 s on happy \(gold\), at the end calm \(blue\)/); assert.match(lightWords({name: 'idle_lean', loop: true, feels: [[0, 'sad', .35]]}), /deep blue and dim.*bored/); assert.equal(lightWords({}), ''); assert.deepEqual(feelsOf({feels: ['x', [1, 'nonsense'], ['a', 'calm']]}), []);
   const s = knowSelf({feels: 'a little bored'}).find(f => f.key === 'self:feel').text; for (const w of ['bored', 'sad', 'gold happy', 'red annoyed', 'turquoise', 'violet', 'purple', 'pink', 'white']) assert.ok(s.includes(w), w); for (const c of Object.values(COLOR)) assert.ok(LEGEND.includes(c), c);
+  assert.match(knowSelf({}).find(f => f.key === 'self:body').text, /thin line is your eye nearly or quite shut.*seams.*runs once/);
+});
+test('while he watches himself he knows from the inside what he feels', () => {
+  assert.equal(insideWords(CLOUD), 'You feel calm at first, then curious from 0.4 s on, then sad from 2.0 s on, then happy from 3.6 s on, then calm from 4.2 s on.'); assert.equal(insideWords(CLOUD, [2.5, 3]), 'You feel sad the whole time.'); assert.equal(insideWords({loop: true, feels: [[0, 'sad', .3]]}), 'You feel a little bored the whole time.'); assert.equal(insideWords({}), '');
 });
 test('a movement moves his mood a little, never much', () => {
   assert.ok(moodOf(CLOUD).cheer > 0); assert.ok(moodOf({feels: [[0, 'sad', 1]]}).cheer < 0); assert.ok(moodOf({feels: [[0, 'annoyed'], [1, 'proud']]}).frustration > 0); for (const v of Object.values(moodOf({feels: Array.from({length: 40}, (_, i) => [i, 'happy', 9])}))) assert.ok(Math.abs(v) <= .08);

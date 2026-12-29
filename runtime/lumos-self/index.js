@@ -9,7 +9,7 @@ import {createLimits} from './limits.js';
 import {knowSelf, createWaited, freshLessons} from './self.js';
 import {createLookup} from './lookup.js';
 import {createEyes} from './eyes.js';
-import {lightWords, moodOf} from './light.js';
+import {lightWords, insideWords, moodOf} from './light.js';
 import {skyWords} from './inner.js';
 import {execFile} from 'node:child_process';
 
@@ -49,7 +49,7 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   const limits = createLimits({root: path.dirname(dataDir), dataDir});
   // His messages are only compared, so that nothing of them goes out in a search.
   const heard = () => { try { return db.prepare('SELECT payload FROM lumos_inbox ORDER BY received_at DESC LIMIT 400').all().map(r => { try { return String(JSON.parse(r.payload).data?.text ?? ''); } catch { return ''; } }).filter(Boolean); } catch { return []; } };
-  const eyes = web && createEyes({light, db, movesDir: path.join(dataDir, 'voice', 'moves'), think, limits, scene: () => life().sky, now});
+  const eyes = web && createEyes({light, inside: (name, span) => insideWords(written(name), span), db, movesDir: path.join(dataDir, 'voice', 'moves'), think, limits, scene: () => life().sky, now});
   const lookup = web && createLookup({eyes, db, store, limits, think, search: web.search, read: web.read, heard, secret: web.secret, owner, feel: body.feel, now, log: m => log.info?.('Lumos looks something up:', m)});
   const self = l => { try { return knowSelf({web: !!lookup, eyes: !!eyes, lessons: lessons(), can: (body.can?.() ?? []).map(m => ({...m, about: shows(m.name)})), acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
   const spoken = () => (db.prepare('SELECT max(received_at) m FROM lumos_inbox').get()?.m ?? 0) * 1000;
