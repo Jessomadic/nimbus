@@ -35,6 +35,8 @@ export function createWorkshop({folder, keep, card = null}) {
       for (const f of before) { if (mine.has(f)) continue; const now = path.join(folder, f), old = path.join(from, f); if (!fs.existsSync(now) || sum(now) !== sum(old)) { fs.copyFileSync(old, now); wrong.push(f); } }
       return wrong;
     },
+    // A new try gets new corrections. Without this the tool refused every one of them, and the try could only fail (2026-12-29).
+    fresh(name) { if (NAME.test(name ?? '')) fs.rmSync(path.join(folder, 'out', '_touch', name, 'touched.json'), {force: true}); },
     done(id) { fs.rmSync(path.join(keep, String(id)), {recursive: true, force: true}); },
     // What he began and did not finish is put aside, not thrown away: a wish may be taken up again.
     aside(id, name) { const to = path.join(keep, 'resting', `${id}-${name}`); for (const x of ['.json', '.py']) { const f = path.join(folder, 'card', name + x); if (fs.existsSync(f)) { fs.mkdirSync(to, {recursive: true}); fs.renameSync(f, path.join(to, name + x)); } } },
@@ -80,7 +82,7 @@ ${p.way === 'wait' ? `This is a way of WAITING for the mood "${p.mood}": set "lo
     return {...p, idea: line(p.idea, 700), when: line(p.when, 200), because: line(p.because, 300), why};
   }
 
-  function begin(work, w) { workshop.save(work.id); if (work.way === 'improve' && !work.tries) workshop.keepOld(work.id, work.name); const run = start(brief(w, work.plan)); set(work.id, {state: 'doing', run, tries: work.tries + 1}); }
+  function begin(work, w) { workshop.save(work.id); if (work.way === 'improve' && !work.tries) workshop.keepOld(work.id, work.name); if (work.tries && work.state === 'doing') workshop.fresh(work.name); const run = start(brief(w, work.plan)); set(work.id, {state: 'doing', run, tries: work.tries + 1}); }
   function finish(work, w) {
     const strange = workshop.check(work.id, work.name); if (strange.length) { rest(work, `something else was changed on the way and is as before again (${strange.slice(0, 3).join(', ')})`); return 'resting'; }
     workshop.done(work.id); set(work.id, {state: 'done', ended: now()}); say(work.wish, 'fulfilled', work.way === 'improve' ? `You made "${work.name.replaceAll('_', ' ')}" better: ${line(work.plan.idea, 200)}` : `You made it yourself: "${work.name.replaceAll('_', ' ')}" is on your screen now. ${line(work.plan.idea, 160)}`); feel.moved?.(0.4); show(work.name); return 'done';

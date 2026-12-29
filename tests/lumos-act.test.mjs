@@ -72,3 +72,10 @@ test('a new way of waiting: calm, for a mood, with its own kind of name', async 
   const p = {...MAKE, way: 'wait', movement: 'idle_dust', mood: 'bored', idea: 'I sit still and follow a speck of dust with my eye.', when: ''}, w = world(t, [p]); assert.equal(await w.act.look(ALONE), 'doing'); assert.match(w.started[0], /CALM/); assert.match(w.started[0], /"waits": \["bored"\]/);
   for (const bad of [{...p, movement: 'dust'}, {...p, mood: ''}, {...MAKE, movement: 'idle_x'}]) { const y = world(t, [bad, bad]); assert.equal(await y.act.look(ALONE), 'nothing'); }
 });
+
+test('a new try after a refusal gets new corrections, a pause does not', async t => {
+  const w = world(t, [MAKE]); assert.equal(await w.act.look(ALONE), 'doing');
+  const note = path.join(w.folder, 'out', '_touch', 'dots', 'touched.json'), used = () => { fs.mkdirSync(path.dirname(note), {recursive: true}); fs.writeFileSync(note, '{"times":3}'); }; used();
+  assert.equal(await w.act.look({...ALONE, quiet: MIN}), 'paused'); assert.equal(await w.act.look(ALONE), 'doing'); assert.ok(fs.existsSync(note), 'he only waited: the corrections count on');
+  w.status = 'done'; assert.equal(await w.act.look(ALONE), 'doing'); assert.ok(!fs.existsSync(note), 'the tool let him down three times: the next try begins with new ones');
+});
