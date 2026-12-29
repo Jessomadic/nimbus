@@ -48,7 +48,7 @@ export function createVoiceUI({api, esc, toast, every = 3000} = {}) {
         : Math.round(bytes / 1e6).toLocaleString('en-US') + ' MB';
       const cardText = (card, moves) => {
         if (card.state === 'none') return 'No memory card';
-        if (card.state === 'unreadable') return 'The memory card cannot be read. Format it as FAT32 on the PC.';
+        if (card.state === 'unreadable') return 'The memory card cannot be read. It has to be formatted as exFAT or FAT32.';
         const n = card.moves || 0;
         const pending = (moves || []).length - (card.files ?? n); // only when the answer has more names
         let text = 'Memory card: ' + n + (n === 1 ? ' animation' : ' animations');
