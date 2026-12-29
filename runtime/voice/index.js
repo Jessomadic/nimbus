@@ -457,7 +457,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     // His own movements for runtime/lumos-self: which there are, and one of them now, when a screen is there and nobody speaks with him. One with a loud sound only by day.
     can: () => bases().filter(m => m.when && !m.name.startsWith('idle')).map(({name, when}) => ({name, when})),
     show(name) {
-      const h = new Date().getHours() + new Date().getMinutes() / 60, m = bases().find(x => x.name === name); if (!m || (m.aloud && (h < 8 || h >= 21))) return false;
+      const h = new Date().getHours() + new Date().getMinutes() / 60, m = bases().find(x => x.name === name); if (!m || h < 8 || h >= 22.5 || (m.aloud && h >= 21)) return false; // at night his screen stays quiet
       let seen = false; for (const e of sessions) { if (e.closed || e.session?.state() !== 'idle' || !canShow(e, name)) continue; e.shown = Date.now(); try { if (!(m.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); seen = true; } catch { /* the connection is gone */ } } return seen;
     },
     // How he waits right now (null: no screen, or somebody speaks with him), and how many ways he has for how he feels.
