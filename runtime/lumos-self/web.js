@@ -25,6 +25,6 @@ export function createWeb({getConfig, dataDir, botId = 45, lookup = h => dns.loo
       const c = getConfig(), definition = c.mcpServers?.[SEARCH]; if (!definition || definition.enabled === false) throw new Error('there is no search'); const all = connect();
       try { const client = await all.connect(botId, SEARCH, definition, {signal, mcpScopeGroups: c.mcpScopeGroups ?? {}}), r = await client.callTool({name: 'web_search', arguments: {query, limit: 8}}, undefined, {signal, timeout: 60000}); if (r.isError) return []; return (r.structuredContent?.results ?? []).map(({title, url, snippet}) => ({title, url, snippet})); } finally { await all.close(); }
     },
-    async read(url, signal) { const r = await execute('research_fetch', {url, maxBytes: 1048576, maxChars: 30000, timeoutMs: 20000}, {dataDir, signal, fetchImpl: guarded, ...(robots ? {robots} : {})}); return r.ok && r.supportedText ? r.content.text : ''; },
+    async read(url, signal) { const r = await execute('research_fetch', {url, maxBytes: 1048576, maxChars: 80000, timeoutMs: 20000}, {dataDir, signal, fetchImpl: guarded, ...(robots ? {robots} : {})}); return r.ok && r.supportedText ? r.content.text : ''; },
   };
 }

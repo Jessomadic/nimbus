@@ -19,7 +19,7 @@ function world(answers, o = {}) {
   w.look = createLookup({db, store, limits: createLimits({root: 'C:/nowhere'}), now: () => at, heard: () => o.heard ?? [], secret: () => o.secret ?? [], feel: {learned: () => w.learned++},
     think: async (m, schema, signal) => { w.asked.push(m); const a = answers.shift(); if (typeof a === 'function') return a(signal); return JSON.stringify(a); }, search: async q => { w.searched.push(q); return o.hits ?? HITS; }, read: async u => { w.read.push(u); if (o.page instanceof Error) throw o.page; return o.page ?? PAGE; }}); return w;
 }
-const FULL = () => [WANT, {private: false, why: ''}, {pages: [1]}, {found: [GOOD]}];
+const FULL = () => [WANT, {private: false, why: ''}, {pages: [1]}, {found: [GOOD], read_on: false, enough: true}];
 
 test('one question of his own: searched, read, kept with its source, and it is something that happened', async () => {
   const w = world(FULL()), r = await w.look.look(ALONE); assert.equal(r.state, 'done'); assert.deepEqual(w.searched, [WANT.query]); assert.deepEqual(w.read, [HITS[0].url], 'never the house, never without https'); assert.doesNotMatch(w.asked[2][0].content, /192\.168|old\.example/); assert.equal(w.learned, 1);
@@ -42,12 +42,12 @@ test('a page can not give him orders, and only what stands there comes through',
   const lost = world([WANT, {private: false, why: ''}, {pages: [1]}], {page: new Error('gone')}); assert.equal((await lost.look.look(ALONE)).state, 'empty'); assert.equal(lost.look.recent()[0].note, 'no page could be read');
 });
 test('as much as he wants: no limit of time or number, but the owner and other work come first', async () => {
-  const w = world(Array.from({length: 60}, (_, i) => [{...WANT, question: `Why is planet number ${i} round?`, query: `why planet x${i} round`}, {private: false, why: ''}, {pages: [1]}, {found: [GOOD]}]).flat());
+  const w = world(Array.from({length: 60}, (_, i) => [{...WANT, question: `Why is planet number ${i} round?`, query: `why planet x${i} round`}, {private: false, why: ''}, {pages: [1]}, {found: [GOOD], read_on: false, enough: true}]).flat());
   for (const x of [{busy: true}, {quiet: MIN}, {enabled: false}, {level: {curiosity: .1}}]) assert.equal(await w.look.look({...ALONE, ...x}), null); assert.equal(w.asked.length, 0);
   for (let i = 0; i < 60; i++) { assert.equal((await w.look.look({...ALONE, quiet: 3 * MIN})).state, 'done', 'question ' + i); w.go(MIN); } assert.equal(w.look.recent(99).length, 60);
 });
 test('when he is needed he pauses, and goes on with the same question afterwards', async () => {
-  const held = signal => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))), w = world([WANT, {private: false, why: ''}, held, {private: false, why: ''}, {pages: [1]}, {found: [GOOD]}]);
+  const held = signal => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))), w = world([WANT, {private: false, why: ''}, held, {private: false, why: ''}, {pages: [1]}, {found: [GOOD], read_on: false, enough: true}]);
   for (const needed of [{quiet: 1000}]) { const p = w.look.look(ALONE); await new Promise(r => setTimeout(r, 10)); assert.ok(w.look.busy()); w.look.look({...ALONE, ...needed}); assert.equal((await p).state, 'paused'); } assert.equal(w.look.busy(), false); assert.equal(w.look.recent()[0].state, 'paused'); assert.deepEqual(w.look.facts(0), []);
   assert.equal(w.look.look({...ALONE, busy: true}), null); const r = await w.look.look(ALONE); assert.equal(r.state, 'done'); assert.equal(r.question, WANT.question); assert.equal(w.look.recent().length, 1, 'the same one'); assert.equal(w.asked.length, 6);
   const db = new DatabaseSync(':memory:'), store = createSelfStore({db}); createLookup({db, store}); db.prepare("INSERT INTO self_lookups(at,question,query,state) VALUES(1,'q','q','looking')").run(); assert.equal(createLookup({db, store}).recent()[0].state, 'paused', 'also after a restart');
@@ -56,6 +56,13 @@ test('when nothing interests him he does not ask himself again until something i
   const NONE = {question: '', query: '', because: '', wish: 0}, w = world([NONE, ...FULL(), WANT, NONE]); assert.equal((await w.look.look(ALONE)).state, 'nothing'); for (let i = 0; i < 500; i++) { w.go(MIN); assert.equal(w.look.look(ALONE), null); } assert.equal(w.asked.length, 1);
   w.store.addEntry({text: 'It began to snow.', evidence: ['x']}); assert.equal((await w.look.look(ALONE)).state, 'done'); assert.equal((await w.look.look(ALONE)).state, 'nothing', 'he knows that already'); assert.equal(w.look.look(ALONE), null); assert.equal((await w.look.look({...ALONE, outside: 'a clear night'})).state, 'nothing');
   const off = world([() => { throw new Error('the model is off'); }, ...FULL()]); assert.equal((await off.look.look(ALONE)).state, 'failed'); assert.equal(off.look.look(ALONE), null); off.go(11 * MIN); assert.equal((await off.look.look(ALONE)).state, 'done');
+});
+test('he decides himself which pages he reads, whether he reads on, how much he keeps and when he knows enough', async () => {
+  const many = Array.from({length: 9}, (_, i) => `Fact ${'abcdefghi'[i]} says that crystal kind ${'abcdefghi'[i]} grows slowly in cold air.`), long = many.join(' ') + ' filler words here'.repeat(700) + ' At the very end the page explains why the lattice is hexagonal.', hits = 'abcdefg'.split('').map(h => ({title: h, url: `https://${h}.example.org/`, snippet: ''})), all = many.map(m => ({text: m, quote: m.slice(0, -1)}));
+  const last = {text: 'The lattice is hexagonal, as the end of the page explains.', quote: 'page explains why the lattice is hexagonal'};
+  const w = world([WANT, {private: false, why: ''}, {pages: [1, 2, 3, 4, 5]}, {found: all, read_on: true, enough: false}, {found: [last], read_on: false, enough: false}, ...[1, 2].map(() => ({found: [], read_on: false, enough: false})), {found: [], read_on: true, enough: true}, {found: [], read_on: false, enough: true}], {hits, page: long}), r = await w.look.look(ALONE);
+  assert.equal(r.found.length, 10, 'everything he wanted to keep'); assert.deepEqual(w.read.map(u => new URL(u).hostname[0]), ['a', 'b', 'c', 'd'], 'the fifth was not needed any more'); assert.match(w.asked[4][1].content, /going on, this is the end/); assert.match(w.asked[4][1].content, /YOU HAVE ALREADY/); assert.match(w.look.facts(0)[0].text, /hexagonal, as the end/);
+  for (const m of w.asked.flat()) assert.doesNotMatch(m.content, /\b(up to|at most|1 to) \d+ (things|pages)/);
 });
 test('the way out: every address is tested, also where a page sends him on to', async () => {
   for (const ip of ['127.0.0.1', '192.168.1.5', '10.0.0.2', '172.20.1.1', '169.254.1.1', '::1', 'fd00::1', 'fe80::1', '::ffff:192.168.1.5', 'nonsense']) assert.equal(inHouse(ip), true, ip); for (const ip of ['93.184.216.34', '2606:2800:220:1::1']) assert.equal(inHouse(ip), false, ip);
