@@ -38,6 +38,9 @@ test('a report is no proof: not finished means on with it, three times, then the
   const w = world(t, [MAKE]); await w.act.look(ALONE); fs.writeFileSync(path.join(w.folder, 'card/dots.json'), '{}'); w.status = 'done';
   assert.equal(await w.act.look(ALONE), 'doing'); assert.equal(await w.act.look(ALONE), 'doing'); assert.equal(w.started.length, 3); assert.equal(await w.act.look(ALONE), 'resting'); assert.equal(wish(w).state, 'resting'); assert.ok(!fs.existsSync(path.join(w.folder, 'card/dots.json'))); assert.deepEqual(w.felt, ['blocked']); assert.equal(w.act.open(), undefined);
 });
+test('a run that was stopped in the middle of a step is over too: he goes on instead of waiting for ever', async t => {
+  const w = world(t, [MAKE]); await w.act.look(ALONE); w.status = 'interrupted'; assert.equal(await w.act.look(ALONE), 'doing'); assert.equal(w.started.length, 1, 'Nimbus takes that one up again itself'); w.status = 'needs_review'; assert.equal(await w.act.look(ALONE), 'doing'); assert.equal(w.started.length, 2);
+});
 test('what is not his is put back, and such a work does not count', async t => {
   const w = world(t, [MAKE]); await w.act.look(ALONE); fs.writeFileSync(path.join(w.folder, 'card/ball.json'), 'spoiled'); fs.rmSync(path.join(w.folder, 'make.mjs')); w.status = 'done'; w.ok = true;
   assert.equal(await w.act.look(ALONE), 'resting'); assert.equal(fs.readFileSync(path.join(w.folder, 'card/ball.json'), 'utf8'), '{"a":1}'); assert.equal(fs.readFileSync(path.join(w.folder, 'make.mjs'), 'utf8'), 'tool'); assert.deepEqual(w.shown, []); assert.equal(wish(w).state, 'resting');

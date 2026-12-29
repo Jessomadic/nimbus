@@ -8,6 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 const MOODS = ['content', 'bored', 'cheerful', 'quiet', 'sleepy', 'thoughtful', 'annoyed'], BUILDS = ['make', 'wait', 'improve'];
+const OVER = ['done', 'error', 'stopped', 'needs_review']; // nobody works on it any more; needs_review: stopped in the middle of a step. An interrupted one is taken up again by Nimbus itself
 const MIN = 60e3, HOUR = 60 * MIN;
 export const ACTS = `CREATE TABLE IF NOT EXISTS self_works(id INTEGER PRIMARY KEY, wish INTEGER NOT NULL, way TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', plan TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, touched INTEGER NOT NULL, ended INTEGER, run INTEGER, tries INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');`;
 const NAME = /^[a-z][a-z0-9_]{2,15}$/, TRIES = 3; // so often the work is begun again without a new result, then the wish rests
@@ -92,11 +93,11 @@ ${p.way === 'wait' ? `This is a way of WAITING for the mood "${p.mood}": set "lo
     if (busyWith) { if (!enabled || busy || quiet < 2 * MIN) busyWith.abort(new Error('the owner comes first')); return 'planning'; }
     const work = open(), away = !enabled || busy || quiet < 2 * MIN;
     if (work) {
-      const w = wishOf(work.wish), r = work.run ? result(work.run) : null, running = r && !['done', 'error', 'stopped'].includes(r.status);
+      const w = wishOf(work.wish), r = work.run ? result(work.run) : null, running = r && !OVER.includes(r.status);
       if (over(w) || !enabled && !running) { if (running) stop(work.run); if (over(w)) rest(work, 'you did not want it any more'); return 'over'; }
       if (running) { if (!away) return 'doing'; stop(work.run); set(work.id, {state: 'paused', tries: Math.max(0, work.tries - 1), note: 'waits, because somebody needed him'}); return 'paused'; }
       if (away || quiet < 10 * MIN) return 'paused';
-      if (work.state === 'doing' && r?.status !== 'stopped' && await finished(work.name)) return finish(work, w);
+      if (work.state === 'doing' && !['stopped', 'needs_review'].includes(r?.status) && await finished(work.name)) return finish(work, w);
       // An error, or an end before everything was done: on with it, but not for ever without a result.
       if (work.tries >= TRIES) { rest(work, line(r?.last_error || 'the pictures never passed all tests', 160)); return 'resting'; }
       const strange = work.state === 'doing' ? workshop.check(work.id, work.name) : []; if (strange.length) log?.('put back: ' + strange.join(', ')); begin(work, w); return 'doing';
