@@ -60,10 +60,10 @@ export function createLookup({db, store, limits, think, search, read, heard = ()
 
   return {
     recent, busy: () => !!running,
-    // Once a minute. As long and as often as he likes; a word from the owner or other work of Nimbus stops it at once.
-    look({level, feels = 'normal', outside = '', quiet, busy = false, enabled = true}) {
+    // Once a minute. Whether something interests him he says himself, no measure of his curiosity decides it. As long and as often as he likes; a word from the owner or other work of Nimbus stops it at once.
+    look({feels = 'normal', outside = '', quiet, busy = false, enabled = true}) {
       const away = !enabled || busy || quiet < 2 * MIN; if (running) { if (away) running.stop.abort(new Error('the owner comes first')); return null; }
-      if (away || (level?.curiosity ?? 0) < 0.3 || now() < wait || enough && enough === known(outside)) return null; enough = '';
+      if (away || now() < wait || enough && enough === known(outside)) return null; enough = '';
       const stop = new AbortController(); running = {stop};
       return running.done = go({feels, outside, signal: stop.signal}).catch(e => { if (!stop.signal.aborted) { wait = now() + AGAIN_AFTER; log?.('could not look it up: ' + e.message); } return {state: stop.signal.aborted ? 'paused' : 'failed'}; }).finally(() => { running = null; });
     },

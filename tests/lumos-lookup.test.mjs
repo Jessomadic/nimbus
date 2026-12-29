@@ -43,7 +43,7 @@ test('a page can not give him orders, and only what stands there comes through',
 });
 test('as much as he wants: no limit of time or number, but the owner and other work come first', async () => {
   const w = world(Array.from({length: 60}, (_, i) => [{...WANT, question: `Why is planet number ${i} round?`, query: `why planet x${i} round`}, {private: false, why: ''}, {pages: [1]}, {found: [GOOD], read_on: false, enough: true}]).flat());
-  for (const x of [{busy: true}, {quiet: MIN}, {enabled: false}, {level: {curiosity: .1}}]) assert.equal(await w.look.look({...ALONE, ...x}), null); assert.equal(w.asked.length, 0);
+  for (const x of [{busy: true}, {quiet: MIN}, {enabled: false}]) assert.equal(await w.look.look({...ALONE, ...x}), null); assert.equal(w.asked.length, 0);
   for (let i = 0; i < 60; i++) { assert.equal((await w.look.look({...ALONE, quiet: 3 * MIN})).state, 'done', 'question ' + i); w.go(MIN); } assert.equal(w.look.recent(99).length, 60);
 });
 test('when he is needed he pauses, and goes on with the same question afterwards', async () => {
@@ -78,7 +78,7 @@ test('put together: he looks it up, thinks about it, knows that he can, and the 
   try {
     const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE lumos_inbox(payload TEXT, received_at INTEGER); CREATE TABLE runs(id INTEGER, bot_id INTEGER, parent_run INTEGER, source TEXT, status TEXT, ended_at INTEGER)');
     const answers = [...FULL(), {entries: [], wishes: []}], asked = []; let at = Date.UTC(2026, 11, 29, 20), learned = 0;
-    const life = createLife({db, dataDir: dir + '/data', now: () => at, log: {}, getConfig: () => ({}), life: () => ({level: {play: .1, curiosity: .9, company: .9, rest: .1, pride: .1, frustration: 0}, acts: [], quiet: 5 * HOUR, sky: 'wd', feels: 'curious'}), body: {feel: {learned: () => learned++}}, hands: {start: () => 1, result: () => null, stop() {}}, web: {search: async () => HITS, read: async () => PAGE, secret: () => []},
+    const life = createLife({db, dataDir: dir + '/data', now: () => at, log: {}, getConfig: () => ({}), life: () => ({level: {play: .1, curiosity: .1, company: .9, rest: .1, pride: .1, frustration: 0}, acts: [], quiet: 5 * HOUR, sky: 'wd', feels: 'curious'}), body: {feel: {learned: () => learned++}}, hands: {start: () => 1, result: () => null, stop() {}}, web: {search: async () => HITS, read: async () => PAGE, secret: () => []},
       chat: async m => { asked.push(m); return {message: {content: JSON.stringify(answers.shift())}}; }});
     assert.equal(life.lately(), ''); await life.act(); for (let i = 0; i < 50 && life.status().looking; i++) await new Promise(r => setTimeout(r, 2)); const s = life.status(); assert.equal(s.lookups.length, 1); assert.equal(s.lookups[0].state, 'done'); assert.equal(learned, 1); assert.match(asked[0][1].content, /snowing/); assert.match(life.lately(), /six arms/);
     at += MIN; await life.look(); const thought = asked[4][1].content; assert.match(thought, /You looked something up on the internet by yourself.*hexagonal pattern.*snow\.example\.org/); assert.match(thought, /you can look things up on the internet by yourself/);
