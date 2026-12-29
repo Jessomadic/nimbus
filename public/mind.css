@@ -33,7 +33,7 @@ button:disabled { opacity: .4; cursor: default; }
 #kinds label > span { flex: 1; }
 #kinds small { color: var(--soft); font-size: 13px; }
 #kinds input { accent-color: var(--eye); width: 17px; height: 17px; margin: 0; }
-#card { position: fixed; top: 76px; right: max(24px, env(safe-area-inset-right)); width: 350px; max-height: calc(100dvh - 290px); overflow: auto; padding: 18px 20px; background: var(--glass); border-radius: 18px; backdrop-filter: blur(14px); overscroll-behavior: contain; }
+#card { position: fixed; top: 76px; right: max(24px, env(safe-area-inset-right)); width: 350px; max-height: calc(100dvh - 290px); overflow: auto; scrollbar-width: thin; scrollbar-color: rgba(233, 226, 247, .3) transparent; padding: 18px 20px; background: var(--glass); border-radius: 18px; backdrop-filter: blur(14px); overscroll-behavior: contain; }
 #card .kind { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 8px; color: var(--soft); }
 #card .kind i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
 #card .kind button { padding: 2px 12px; min-height: 28px; }
