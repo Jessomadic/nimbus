@@ -1061,7 +1061,7 @@ route('DELETE','/api/voice/screens/:id',(req,res,p)=>{if(!voiceOwner(req,res))re
 lumosSchedules.start();
 const LUMOS_BUILDER=53; // Display Designer: builds the animations, for the owner and for Lumos's own wishes
 // Lumos's own life: he thinks when he is alone, on the local models; a cloud model reads it like a friend (runtime/lumos-self).
-const life=createLife({db,dataDir:DATA_DIR,getConfig:config,owner:config().lumos?.ownerName||'Jesse',botId:config().lumos?.botId??45,life:()=>voice.life(),body:{can:()=>voice.can(),show:n=>voice.show(n),feel:voice.feel},rest:restNode,web:createWeb({getConfig:config,dataDir:DATA_DIR,botId:config().lumos?.botId??45}),
+const life=createLife({db,dataDir:DATA_DIR,getConfig:config,owner:config().lumos?.ownerName||'Jesse',botId:config().lumos?.botId??45,life:()=>voice.life(),body:{can:()=>voice.can(),show:n=>voice.show(n),showing:()=>voice.showing(),feel:voice.feel},rest:restNode,web:createWeb({getConfig:config,dataDir:DATA_DIR,botId:config().lumos?.botId??45}),
   hands:{start:prompt=>runBot({botId:LUMOS_BUILDER,thread:'bot:'+LUMOS_BUILDER,prompt,source:'api',quiet:true}),result:id=>taskResult(id),stop:id=>stopRun(id)},chat:nodeChat,usage:getPlanUsage,
   friend:async(messages,signal,tools)=>(await codexTurn({model:resolveCloudModel('sol',await cloudStatus(),config()),effort:'low',instructions:'Answer only with the JSON that is asked for. Never call a tool.',messages,tools,callTool:async()=>({}),cwd:voiceQuickDir,signal,allowPaid:false})).text});
 voice.onStop(()=>life.stop());voice.lately(()=>life.lately());

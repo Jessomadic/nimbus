@@ -39,6 +39,7 @@ export function createLimits({root, dataDir = path.join(root, 'data'), owned = (
         case 'start_backup': return Object.keys(act).length === 1 ? yes() : no('he can only start one, nothing else');
         case 'render': case 'visit': return NAME.test(act.name ?? '') && (act.kind === 'render' || owned(act.name)) ? yes() : no('only his own places and movements');
         case 'try_skill': return NAME.test(String(act.name ?? '').replaceAll('-', '_')) ? yes({undo: true}) : no('no such skill');
+        case 'look_at_self': return NAME.test(act.name ?? '') ? yes() : no('no such movement');
         case 'think': return yes();
         case 'mute': return yes();
         default: return no('he can not do that');

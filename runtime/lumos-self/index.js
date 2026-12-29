@@ -8,6 +8,7 @@ import {createActing, createWorkshop} from './act.js';
 import {createLimits} from './limits.js';
 import {knowSelf, createWaited, freshLessons} from './self.js';
 import {createLookup} from './lookup.js';
+import {createEyes} from './eyes.js';
 import {skyWords} from './inner.js';
 import {execFile} from 'node:child_process';
 
@@ -20,15 +21,15 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   animation ??= path.join(dataDir, 'projects', 'lumos-display', 'animation'); const store = createSelfStore({db, now}); db.exec('CREATE TABLE IF NOT EXISTS lumos_state(key TEXT PRIMARY KEY, value TEXT)');
   const enabled = () => db.prepare('SELECT value FROM lumos_state WHERE key=?').get(KEY)?.value !== 'off';
   // The thinking is local, always: no other source, also when the local models are off.
-  const think = async (messages, schema, signal) => { const c = getConfig(); if (c.local?.enabled === false) throw new Error('the local models are off'); 
+  const think = async (messages, schema, signal, pictures = null) => { const c = getConfig(); if (c.local?.enabled === false) throw new Error('the local models are off'); 
     // The builder of his animation may keep the model for twenty minutes; a thought of his waited half an hour for it (2026-12-29). So he goes in
     // between two steps of the builder, and after every answer the builder has its turn again (rest). Other work never waits for him: it ends his thinking.
-    try { return (await chat(messages, {c, tools: [], signal, session: 'lumos-self', live: null, priority: true})).message.content; } finally { rest?.('lumos-self'); } };
+    try { return (await chat(messages, {c, tools: [], signal, session: 'lumos-self', live: null, priority: true, ...(pictures ? {pictures} : {})})).message.content; } finally { rest?.('lumos-self'); } };
   const guide = friend && (async (messages, signal) => {
     let u = null; try { u = await usage(); } catch { /* not known */ } const full = (u?.windows || []).some(w => Number(w.used) > 100 - KEEP_FOR_OWNER); if (!u?.ok || full) throw new Error(full ? 'the rest of the limit is for the owner' : 'the limit is not known');
     return friend(messages, signal, DUMMY);
   });
-  // What one sees in a movement, from its description. He can not watch his screen: with only the names he did not know what he was doing
+  // What one sees in a movement, from its description. With only the names he did not know what he was doing
   // (his diary, 2026-12-29: "Two names, and nothing else with them").
   const shows = name => { if (!/^[a-z0-9_]{1,16}$/.test(name)) return ''; for (const d of ['card', 'moves']) try { return String(JSON.parse(fs.readFileSync(path.join(animation, d, name + '.json'), 'utf8')).about ?? '').replace(/\s+/g, ' ').trim().slice(0, 240); } catch { /* not there */ } return ''; };
   // The movements on the card, with the time when they came: a new one is something to think about.
@@ -44,17 +45,18 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   const limits = createLimits({root: path.dirname(dataDir), dataDir});
   // His messages are only compared, so that nothing of them goes out in a search.
   const heard = () => { try { return db.prepare('SELECT payload FROM lumos_inbox ORDER BY received_at DESC LIMIT 400').all().map(r => { try { return String(JSON.parse(r.payload).data?.text ?? ''); } catch { return ''; } }).filter(Boolean); } catch { return []; } };
-  const lookup = web && createLookup({db, store, limits, think, search: web.search, read: web.read, heard, secret: web.secret, owner, feel: body.feel, now, log: m => log.info?.('Lumos looks something up:', m)});
-  const self = l => { try { return knowSelf({web: !!lookup, lessons: lessons(), can: (body.can?.() ?? []).map(m => ({...m, about: shows(m.name)})), acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
+  const eyes = web && createEyes({db, movesDir: path.join(dataDir, 'voice', 'moves'), think, limits, scene: () => life().sky, now});
+  const lookup = web && createLookup({eyes, db, store, limits, think, search: web.search, read: web.read, heard, secret: web.secret, owner, feel: body.feel, now, log: m => log.info?.('Lumos looks something up:', m)});
+  const self = l => { try { return knowSelf({web: !!lookup, eyes: !!eyes, lessons: lessons(), can: (body.can?.() ?? []).map(m => ({...m, about: shows(m.name)})), acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
   const spoken = () => (db.prepare('SELECT max(received_at) m FROM lumos_inbox').get()?.m ?? 0) * 1000;
-  const every = () => { const l = life(); return {db, owner, botId, acts: l.acts.map(a => ({...a, about: shows(a.name)})), sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => lookup?.facts(since) ?? [], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
+  const every = () => { const l = life(); return {db, owner, botId, acts: l.acts.map(a => ({...a, about: shows(a.name)})), sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => [...lookup?.facts(since) ?? [], ...eyes?.facts(since) ?? []], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
   const reflect = createReflection({store, think, guide, owner, now, log: m => log.info?.('Lumos thinks without his friend:', m)}), inner = createInner({store, reflect, every, now, log, enabled});
   // Making it real (act.js). The tool of the animations says itself whether everything is done; he takes only his own things away again.
   const tool = (...a) => new Promise(ok => execFile(process.execPath, ['--no-warnings', 'make.mjs', ...a], {cwd: animation, windowsHide: true, timeout: 120000}, (e, out, err) => ok(e ? '' : String(out || err))));
   const acting = hands && createActing({db, store, limits, workshop: createWorkshop({folder: animation, keep: path.join(dataDir, 'projects', 'lumos-self', 'keep'), card: path.join(dataDir, 'voice', 'moves')}), think, guide, owner, now, log: m => log.info?.('Lumos and his wish:', m), can: () => body.can?.() ?? [], about: () => { const s = self(life()).filter(f => !/^self:(do|say|hear)$/.test(f.key)); return s.length ? `WHAT YOU KNOW ABOUT YOURSELF:\n${s.map(f => '- ' + f.text).join('\n')}\n\n` : ''; }, show: n => body.show?.(n) === true, feel: body.feel, ...hands,
     finished: async n => /: FINISHED\./.test(await tool('status', n)), take: n => { tool('take', n); }});
   let timer = null, looking = false;
-  const act = async () => { if (!acting || looking) return null; looking = true; try { const w = body.waiting?.(); if (w?.now) waited.tick(w.now); if (inner.thinking()) return null; const e = every(), d = new Date(now()); const explore = () => lookup?.look({feels: e.feels, outside: skyWords(e.sky) ?? '', quiet: e.quiet, busy: e.busy, enabled: enabled()});
+  const act = async () => { if (!acting || looking) return null; looking = true; try { const w = body.waiting?.(); if (w?.now) waited.tick(w.now); if (inner.thinking()) return null; const e = every(), d = new Date(now()); const explore = () => lookup?.look({showing: body.showing, feels: e.feels, outside: skyWords(e.sky) ?? '', quiet: e.quiet, busy: e.busy, enabled: enabled()});
     if (lookup?.busy() && !acting.open()) { explore(); return null; } // one thing after the other; his wishes get their turn after every question
     const did = await acting.look({level: e.level, feels: e.feels, quiet: e.quiet, busy: e.busy, hour: d.getHours() + d.getMinutes() / 60, enabled: enabled()}); if (did !== 'planning') explore(); return did; } catch (error) { log.error?.('Lumos and his wish:', error.message); return null; } finally { looking = false; } };
   return {
@@ -62,6 +64,6 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
     answer: (id, word) => { if (!acting) throw new Error('he only thinks and writes'); return acting.answer(id, word); },
     set(on) { db.prepare("INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(KEY, on ? 'on' : 'off'); if (!on) { inner.look().catch(() => {}); act(); } return enabled(); },
     // For the page and for the owner only: what he feels, wants and wrote. Never the overheard part.
-    status() { const l = life(); return {enabled: enabled(), thinking: inner.thinking(), feels: l.feels, level: l.level, acts: l.acts.slice(-20).reverse(), diary: store.diary({limit: 40}), wishes: store.wishes({over: true, source: 'own'}), planning: acting?.planning() ?? false, works: acting?.works() ?? [], looking: lookup?.busy() ?? false, lookups: (lookup?.recent(20) ?? []).filter(r => ['done', 'empty'].includes(r.state)).map(({id, at, question, because, state, found}) => ({id, at, question, because, state, found})), sessions: store.sessions(10).map(({id, at, ended, state, reason, guide, dropped}) => ({id, at, ended, state, reason, guide, dropped}))}; },
+    status() { const l = life(); return {enabled: enabled(), thinking: inner.thinking(), feels: l.feels, level: l.level, acts: l.acts.slice(-20).reverse(), diary: store.diary({limit: 40}), wishes: store.wishes({over: true, source: 'own'}), planning: acting?.planning() ?? false, works: acting?.works() ?? [], looking: lookup?.busy() ?? false, lookups: (lookup?.recent(20) ?? []).filter(r => ['done', 'empty'].includes(r.state)).map(({id, at, question, because, state, found}) => ({id, at, question, because, state, found})), seen: (eyes?.recent(20) ?? []).filter(s => s.state === 'done').map(({id, at, name, part, span, because, saw, live}) => ({id, at, name, part, span, because, saw, live})), sessions: store.sessions(10).map(({id, at, ended, state, reason, guide, dropped}) => ({id, at, ended, state, reason, guide, dropped}))}; },
   };
 }

@@ -637,6 +637,7 @@ test('character: the models hear how he is, and by himself he does only what the
   await s.until(() => did.some(d => d[0] === 'alone' && d[1] === 'happy,hello,ball'), 'only what is on the card and has a moment is offered');
   next = 'ball';
   await s.until(() => s.ws.json.some(m => m.type === 'llm' && m.emotion === 'ball'), 'the ball on the screen');
+  const on = x.v.showing(); assert.equal(on.name, 'ball', 'what is on his screen now'); assert.equal(on.ran.name, 'ball'); assert.ok(Date.now() - on.ran.at < 5000);
   next = null;
   assert.equal(x.v.status().mood, 'content and curious');
   await speakTo(s.ws);
@@ -675,5 +676,5 @@ test('the alarm clock comes only when the screen has really fallen asleep, and o
   const s = await enter(x); s.ws.send(JSON.stringify({type: 'lumos', card: {state: 'ok', total: 8e9, free: 7e9, moves: ['alarm', 'ball']}}));
   await s.until(() => told.some(o => o[1] === true), 'the clock is offered'); assert.ok(told.every(o => o[0] === false), 'he is awake'); assert.ok(told.every(o => o[2] !== true), 'only a real true counts');
   const real = Date.now; t.after(() => { Date.now = real; }); quiet = 6 * 60000; await wait(250); assert.ok(told.every(o => o[0] === false), 'the last movement was just now'); Date.now = () => real() + 6 * 60000;
-  await s.until(() => told.at(-1)[0] === true, 'asleep after his five minutes');
+  await s.until(() => told.at(-1)[0] === true, 'asleep after his five minutes'); assert.equal(x.v.showing().name, 'asleep'); s.ws.close(); await s.until(() => x.v.showing() === null, 'no screen, nothing to watch');
 });

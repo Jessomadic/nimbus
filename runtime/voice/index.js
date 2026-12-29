@@ -57,7 +57,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   let workSince = 0; // seconds; work that ended after this is new
   // The sky and how he waits: told to every screen at the beginning of its connection and when it changes.
   let scene = null; // what the screens show now, null: no sky
-  let waitsNow = 'idle';
+  let waitsNow = 'idle', ran = null; // ran: the last movement he did by himself on a screen, and when it began
   const ways = () => bases().filter(m => m.waits?.length && [...sessions].some(e => !e.closed && canShow(e, m.name)));
   const tell = () => {
     let now = null, idle = 'idle';
@@ -92,7 +92,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     for (const e of free) {
       if (!ALONE.some(a => a.name === name) && !canShow(e, name)) continue;
       e.shown = Date.now(); // a movement wakes him, also on the screen
-      try { if (!(all.find(m => m.name === name)?.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); } catch { /* the connection is gone */ }
+      try { if (!(all.find(m => m.name === name)?.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); ran = {name, at: Date.now()}; } catch { /* the connection is gone */ }
     }
   };
 
@@ -459,10 +459,12 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     can: () => bases().filter(m => m.when && !m.name.startsWith('idle')).map(({name, when}) => ({name, when})),
     show(name) {
       const h = new Date().getHours() + new Date().getMinutes() / 60, m = bases().find(x => x.name === name); if (!m || h < 8 || h >= 22.5 || (m.aloud && h >= 21)) return false; // at night his screen stays quiet
-      let seen = false; for (const e of sessions) { if (e.closed || e.session?.state() !== 'idle' || !canShow(e, name)) continue; e.shown = Date.now(); try { if (!(m.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); seen = true; } catch { /* the connection is gone */ } } return seen;
+      let seen = false; for (const e of sessions) { if (e.closed || e.session?.state() !== 'idle' || !canShow(e, name)) continue; e.shown = Date.now(); try { if (!(m.aloud && e.session.ring?.(name))) e.conn.send?.({type: 'llm', emotion: name}); ran = {name, at: Date.now()}; seen = true; } catch { /* the connection is gone */ } } return seen;
     },
     // How he waits right now (null: no screen, or somebody speaks with him), and how many ways he has for how he feels.
     waiting: () => ({now: [...sessions].some(e => !e.closed && e.session?.state() === 'idle') ? waitsNow : null, ways: character.ways?.(ways()).length ?? 1}),
+    // What a screen shows right now, so that he can watch himself (runtime/lumos-self/eyes.js): {name, ran}, or null without a screen or while somebody speaks with him.
+    showing: () => { const on = [...sessions].filter(e => !e.closed && e.session?.state() === 'idle'); return on.length ? {name: ran && Date.now() - ran.at < 8000 ? ran.name : on.every(e => Math.min(Date.now() - (e.shown ?? 0), character.quiet?.() ?? 0) >= (e.minutes ?? 5) * 60000) ? 'asleep' : waitsNow, ran} : null; },
     feel: {blocked: by => character.blocked?.(by), moved: by => character.moved?.(by), learned: by => character.learned?.(by)},
     lately(fn) { latelyOf = fn; }, // what he did by himself besides his movements, for a conversation
     onStop(fn) { endings.push(fn); }, // what has to end together with the voice
