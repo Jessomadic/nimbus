@@ -51,6 +51,7 @@ import {createMind} from './runtime/lumos-self/mind.js';
 import {createMonitor} from './runtime/lumos-monitor/monitor.mjs';
 import {createSpeech} from './runtime/voice/speech.js';
 import {createWarm} from './runtime/voice/warm.js';
+import {createKnown} from './runtime/voice/known.js';
 import {createTurns} from './runtime/voice/turns.js';
 import { localCatalog } from './runtime/local.js';
 import { resources } from './runtime/resources.js';
@@ -1020,11 +1021,12 @@ const speech=createSpeech({
 });
 // Blender and other programs of the agents may borrow the graphics card of this PC from the model.
 createGraphicsCard({dir:path.join(DATA_DIR,'graphics-card'),config}).start();
-const voice=createVoice({db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
+const knownCloud=createKnown(()=>cloudStatus());
+const voice=createVoice({prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
   warm:createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})}),
   speech,
   turns:createTurns({getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,
-    cloudModel:async name=>resolveCloudModel(name,await cloudStatus(),config()),
+    cloudModel:async name=>resolveCloudModel(name,await knownCloud.get(),config()),
     claudeModel:name=>resolveClaudeModel(name,config())}),
 });
 const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,

@@ -23,6 +23,8 @@ export function createSession({connection, hear, speak, answer, codec,
   later = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
   cancel = t => clearTimeout(t),
   onListen = () => {},
+  onPause = () => {}, // somebody has stopped talking for a moment: a question may be complete
+  onPace = () => {}, // how long the steps to his first word took, only numbers
   shows = () => true, // step 52: which words the screen can show
   soundOf = () => null, // the sound of a movement: 24,000 samples per second, or null
   wake = null}) { // step 16b: called when the state changes to listening; step 46: the second check of the word
@@ -52,6 +54,8 @@ export function createSession({connection, hear, speak, answer, codec,
   let moodTaken = false; // step 44: a feeling has already come for this question
   let check = null; // step 46: the open second check of the word
   let sure = false; // step 46: the check said it is surely his name
+  let pace = null; // {from, heard, word, sentence, sound} of the question that is being answered
+  const passed = name => { if (pace && !(name in pace)) pace[name] = Math.round(now() - pace.from); };
   let deaf = 0; // so many times in a row something was loud without a word in it
   let pendEnd = null; // step 46: the endpoint taken out while the result is open
   let pendNoTail = false; // step 46: the waiting evaluate gets no tail (listen stop)
@@ -71,6 +75,7 @@ export function createSession({connection, hear, speak, answer, codec,
     // Step 44: the kept feeling goes right after the talking state was sent.
     if (next === 'talking' && moodWord) { const w = moodWord; moodWord = null; showMood(w); }
     if (next === 'listening') { try { onListen(); } catch {} } // step 16b: an error is ignored
+    if (next === 'talking' && pace?.sentence) { passed('sound'); const {from, ...p} = pace; pace = null; try { onPace(p); } catch {} }
   }
 
   // The players send through this, so the session sees their start message.
@@ -284,6 +289,7 @@ export function createSession({connection, hear, speak, answer, codec,
       // tells a new pause only when somebody has spoken in between. The error
       // waits for evaluate; a rejected premade nobody takes must not end Node.
       heardLoud = endpoint.lastLoud(); // step 39: the loud time of the pause
+      try { onPause(); } catch {}
       try {
         premade = hear(heardBuffer(false));
         premade.catch(() => {});
@@ -346,7 +352,7 @@ export function createSession({connection, hear, speak, answer, codec,
     const sentences = createSentences({
       // Step 13b: marked text (the first words of a long task) is spoken but
       // does not count as given; the hints keep their time.
-      onSentence: t => { if (!ackOnly) given = true; player.say(t); },
+      onSentence: t => { if (!ackOnly) { given = true; passed('sentence'); } player.say(t); },
     });
     // The done of the answer player: 'played' leads on, 'silent' is idle,
     // 'stopped' means an interruption and does nothing.
@@ -381,6 +387,7 @@ export function createSession({connection, hear, speak, answer, codec,
         onText: (t, mark) => {
           if (mine !== turn) return;
           ackOnly = !!(mark && mark.ack); // step 13b: marked words are no answer
+          if (!ackOnly) passed('word');
           sentences.update(t);
         },
         onAgain: () => { if (mine === turn) sentences.restart(); },
@@ -470,6 +477,8 @@ export function createSession({connection, hear, speak, answer, codec,
     premade = null;
     const buffer = pending ? null : heardBuffer(false); // step 39: kept for a second hearing
     setState('thinking');
+    pace = {from: now()};
+    try { onPause(); } catch {}
     let text;
     try {
       text = repair(await (pending ?? hear(buffer)));
@@ -480,6 +489,7 @@ export function createSession({connection, hear, speak, answer, codec,
       return;
     }
     if (mine !== turn) return;
+    passed('heard');
     // Step 11b: with the word check the name may also begin at the 2nd to
     // 8th word (the screen sends the 1.5 s before it); without, as before.
     // Step 46 rule 6: with a sure check the text decides as well, but a text

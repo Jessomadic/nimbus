@@ -1,6 +1,8 @@
 // Step 16: warm client. One ChatGPT program client is prepared ahead and handed out once.
 // Step 16b: stop() is not the end — rounds let a prepare() after it start over, and an
 // old or closed waiting client is replaced in advance instead of at the next question.
+const LIMITS_MS = 5000;
+
 export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
   let waiting = null;   // {client, account, at}
   let preparing = null; // {promise, round} of the prepare that is running
@@ -33,9 +35,17 @@ export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
 
   function take() {
     const w = waiting; waiting = null; // a client is given only once
-    if (w && !w.client.closed && now() - w.at <= maxAgeMs) return wrap(w.client, w.account);
+    if (w && !w.client.closed && now() - w.at <= maxAgeMs) return wrap(w.client, w.account, w.limits && now() - w.limits.at <= LIMITS_MS ? w.limits.promise : null);
     closeClient(w?.client); // an old or closed one is closed
     return create(); // a new one starts on its own
+  }
+
+  // 2026-12-29: the usage of the plan is read while his last words are written down, for the question that is just being asked, on its own
+  // connection. Older than a few seconds it is not used, so step 41 still holds: no question spends stale credit.
+  function limits() {
+    const w = waiting; if (!w || w.client.closed || (w.limits && now() - w.limits.at < LIMITS_MS / 2)) return;
+    const promise = Promise.resolve().then(() => w.client.request('account/rateLimits/read', {}, 10000)); promise.catch(() => {});
+    w.limits = {promise, at: now()};
   }
 
   function stop() {
@@ -43,14 +53,14 @@ export function createWarm({create, maxAgeMs = 600000, now = Date.now}) {
     closeClient(waiting?.client); waiting = null;
   }
 
-  return {prepare, take, stop};
+  return {prepare, take, stop, limits};
 }
 
 // The client given to codexTurn: initialize does nothing, the first account/read gives
 // the kept answer, every other request — also account/rateLimits/read (step 41) — goes
 // to the program.
-function wrap(client, account) {
-  const kept = {'account/read': account};
+function wrap(client, account, limits = null) {
+  const kept = {'account/read': account, ...(limits ? {'account/rateLimits/read': limits} : {})};
   return new Proxy(client, {
     get(target, prop, receiver) {
       if (prop === 'initialize') return async () => {};

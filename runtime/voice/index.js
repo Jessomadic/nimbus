@@ -29,7 +29,7 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', movesMs = 20000, lifeMs = 60000,
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', prepareModels = () => {}, movesMs = 20000, lifeMs = 60000,
   sky = createSky({place: () => getConfig().voice?.place ?? null}),
   character = createCharacter({file: path.join(dataDir, 'voice', 'character.json'), weather: () => momentOf(sky.scene())}), log = console}) {
   let gateway = null;
@@ -151,7 +151,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
 
   // Step 17b: the warm client is prepared without waiting; its errors, also of
   // the promise, are ignored.
-  const prepareWarm = () => { try { warm?.prepare?.()?.catch?.(() => {}); } catch { /* ignored */ } };
+  const prepareWarm = () => { try { warm?.prepare?.()?.catch?.(() => {}); } catch { /* ignored */ } try { prepareModels(); } catch { /* ignored */ } };
+  // How long the last answers took, in milliseconds from the end of listening; only numbers.
+  const paces = [];
 
   // The name the prompts use for the person Lumos serves.
   const ownerName = () => {
@@ -325,7 +327,9 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         now: () => performance.now(),
         later: (fn, ms) => setTimeout(fn, ms),
         cancel: t => clearTimeout(t),
-        onListen: prepareWarm, // step 17b: the quick model is prepared while he listens
+        onListen: () => { prepareWarm(); try { speech?.wakeUp?.(); } catch { /* ignored */ } }, // step 17b: the quick model is prepared while he listens
+        onPause: () => { try { warm?.limits?.(); } catch { /* ignored */ } },
+        onPace: p => { paces.push(p); while (paces.length > 20) paces.shift(); },
         wake: () => word?.open() ?? null, // step 45: the session uses it in step 46
         // Step 53: the screen may show the six feelings and a movement that is
         // on the card of this very connection.
@@ -428,6 +432,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         sky: scene, // the scene on the screens, null without a place
         mood: character.word(), // how he feels right now, one word
         wordCheck: word ? word.ready?.() === true : false, // step 45
+        paces: paces.slice(-10),
         // Step 53: all names of the list, and the card of every open connection
         // that reported one (moves there is the number of names).
         moves: lastList.map(m => m.name),

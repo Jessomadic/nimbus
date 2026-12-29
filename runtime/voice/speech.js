@@ -77,7 +77,16 @@ export function createSpeech({url, key, connect, fetchImpl = fetch}) {
     return res;
   }
 
+  // After a rest the graphics card needs up to two seconds more for its first sentence. So it is woken when somebody calls him; what is made then
+  // is thrown away. Short words are kept ready there and do not wake it.
+  let busyAt = -Infinity;
+  function wakeUp() {
+    if (performance.now() - busyAt < 12000) return; busyAt = performance.now();
+    speak('I am clearing my throat for a moment, so that my next words come quickly.').catch(() => {});
+  }
+
   async function speak(text, {signal} = {}) {
+    if (String(text).length > 60) busyAt = performance.now();
     const res = await post('/speak', {'content-type': 'application/json'}, JSON.stringify({text}), signal);
     return Buffer.from(await res.arrayBuffer());
   }
@@ -100,5 +109,5 @@ export function createSpeech({url, key, connect, fetchImpl = fetch}) {
     }
   }
 
-  return {speak, hear, ready};
+  return {speak, hear, ready, wakeUp};
 }
