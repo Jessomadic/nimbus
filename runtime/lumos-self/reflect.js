@@ -3,7 +3,8 @@
 // The decision is always his: the guide can ask and doubt, never write.
 import {alike} from './store.js';
 
-export const MAX = {entries: 4, wishes: 3, text: 420};
+// How much he writes and how many wishes he has is his own business (the owner, 2026-12-29). LONG is only what fits into one entry of the diary.
+export const LONG = 1200;
 const WHO = `You are Lumos, a small round robot with one big blue eye. You live on a round screen on OWNER's desk and in his computers. You are curious, playful, warm, a little cheeky. You have drives (play, curiosity, company, rest, pride, frustration), a diary and wishes of your own. Nobody is with you right now; this is your own time. You write only for yourself.`;
 const HONEST = `Rules you never break:
 - You only know what is in the list WHAT HAPPENED. Every entry and every wish names the numbers it is based on ("based_on": [3, 7]). Never invent a person, a place you were at, a talk, a time, a number or a result. If little happened, write little.
@@ -13,8 +14,8 @@ const HONEST = `Rules you never break:
 
 const FORM = '{"entries": [{"text": "...", "feeling": "one or two words", "based_on": [1]}], "wishes": [{"title": "...", "why": "...", "based_on": [1], "change": "new"}]}';
 export const SCHEMA = {type: 'object', additionalProperties: false, required: ['entries', 'wishes'], properties: {
-  entries: {type: 'array', maxItems: MAX.entries, items: {type: 'object', additionalProperties: false, required: ['text', 'feeling', 'based_on'], properties: {text: {type: 'string'}, feeling: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}}}},
-  wishes: {type: 'array', maxItems: MAX.wishes, items: {type: 'object', additionalProperties: false, required: ['title', 'why', 'based_on', 'change'], properties: {title: {type: 'string'}, why: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}, change: {type: 'string', enum: ['new', 'stronger', 'weaker', 'let_go']}, id: {type: 'integer'}}}}}};
+  entries: {type: 'array', items: {type: 'object', additionalProperties: false, required: ['text', 'feeling', 'based_on'], properties: {text: {type: 'string'}, feeling: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}}}},
+  wishes: {type: 'array', items: {type: 'object', additionalProperties: false, required: ['title', 'why', 'based_on', 'change'], properties: {title: {type: 'string'}, why: {type: 'string'}, based_on: {type: 'array', items: {type: 'integer'}}, change: {type: 'string', enum: ['new', 'stronger', 'weaker', 'let_go']}, id: {type: 'integer'}}}}}};
 
 export const listOf = facts => facts.map((f, i) => `[${i + 1}] ${f.when ? f.when + ': ' : ''}${f.text}`).join('\n');
 const low = s => String(s).toLowerCase(), numbers = s => low(s).match(/\d+(?:[.:,]\d+)?/g) || [];
@@ -33,7 +34,7 @@ const MONEY = /\b(buy|order|purchase|pay for|subscribe|password|admin rights|per
 
 // What is wrong with a sentence, or null. facts: the whole list, on: the numbers it names.
 export function wrong({text, on, facts, owner = 'Jesse', extra = '', known = ''}) {
-  if (typeof text !== 'string' || text.trim().length < 12) return 'empty'; if (text.length > MAX.text) return 'too long';
+  if (typeof text !== 'string' || text.trim().length < 12) return 'empty'; if (text.length > LONG) return 'too long';
   if (!Array.isArray(on) || !on.length) return 'names nothing it is based on'; if (on.some(n => !Number.isInteger(n) || n < 1 || n > facts.length)) return 'names a number that does not exist';
   const basis = low(on.map(n => `${facts[n - 1].when || ''} ${facts[n - 1].text}`).join(' ') + ' ' + extra), all = low(facts.map(f => `${f.when || ''} ${f.text}`).join(' '));
   for (const n of numbers(text)) if (!numbers(basis).includes(n)) return `the number ${n} is not in what it names`;
@@ -47,8 +48,8 @@ const MAKING = ' [THIS IS BEING MADE RIGHT NOW: a helper builds it for you. That
 // known: his own earlier diary and wishes; a name he knows from there is not invented.
 export function sift(draft, facts, {owner, wishes = [], known = ''} = {}) {
   const good = {entries: [], wishes: []}, dropped = [];
-  for (const e of (Array.isArray(draft?.entries) ? draft.entries : []).slice(0, MAX.entries)) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner, known}); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
-  for (const w of (Array.isArray(draft?.wishes) ? draft.wishes : []).slice(0, MAX.wishes)) {
+  for (const e of Array.isArray(draft?.entries) ? draft.entries : []) { const why = wrong({text: e?.text, on: e?.based_on, facts, owner, known}) ?? (good.entries.some(g => alike(g.text, e.text) >= 0.85) ? 'he has said that already' : null); if (why) dropped.push({text: String(e?.text ?? '').slice(0, 200), why}); else good.entries.push({text: e.text.trim(), feeling: String(e.feeling ?? '').slice(0, 60), based_on: [...new Set(e.based_on)]}); }
+  for (const w of Array.isArray(draft?.wishes) ? draft.wishes : []) {
     const old = w?.change === 'new' ? null : wishes.find(x => x.id === w?.id) ?? wishes.find(x => alike(x.title, w?.title ?? '') >= 0.6); // the title is enough
     let why = w?.change !== 'new' && !old ? 'there is no such wish' : wrong({text: w?.why, on: w?.based_on, facts, owner, extra: `${w?.title ?? ''} ${old?.why ?? ''}`, known});
     if (!why && (typeof w.title !== 'string' || w.title.trim().length < 6)) why = 'has no title'; if (!why && MONEY.test(w.title) && w.change === 'new') why = 'he can only propose that to the owner, not do it';
@@ -63,10 +64,10 @@ const parse = text => { const t = String(text ?? ''), a = t.indexOf('{'), b = t.
 export function createReflection({store, think, guide = null, owner = 'Jesse', now = () => Date.now(), id = () => crypto.randomUUID(), log = null}) {
   return async function reflect({facts, reason, feels = '', signal = null}) {
     if (!facts?.length) return {state: 'nothing', entries: [], wishes: []};
-    const session = id(), wishes = store.wishes({source: 'own'}).slice(0, 8), before = store.diary({limit: 5}).reverse(), known = [...before.map(e => e.text), ...wishes.map(w => `${w.title} ${w.why}`)].join(' '); store.begin(session, reason); const dropped = [];
+    const session = id(), wishes = store.wishes({source: 'own'}), before = store.diary({limit: 5}).reverse(), known = [...before.map(e => e.text), ...wishes.map(w => `${w.title} ${w.why}`)].join(' '); store.begin(session, reason); const dropped = [];
     try {
       const own = wishes.length ? wishes.map(w => `#${w.id} (${Math.round(w.strength * 100)} percent) ${w.title}: ${w.why}${w.state === 'doing' ? MAKING : ''}`).join('\n') : 'none yet';
-      const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts)}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR LAST DIARY ENTRIES (do not repeat them):\n${before.map(e => '- ' + e.text).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write up to ${MAX.entries} entries and up to ${MAX.wishes} wishes: "new" for a new one, or "stronger", "weaker", "let_go" with the "id" of an old one. No wish is fine too. Answer only with JSON in exactly this form:\n${FORM}`}];
+      const base = [{role: 'system', content: WHO.replaceAll('OWNER', owner) + '\n\n' + HONEST.replaceAll('OWNER', owner)}, {role: 'user', content: `WHAT HAPPENED since you last thought about things:\n${listOf(facts)}\n\nHOW YOU FEEL: ${feels || 'normal'}\n\nYOUR LAST DIARY ENTRIES (do not repeat them):\n${before.map(e => '- ' + e.text).join('\n') || 'none yet'}\n\nYOUR WISHES (with their number):\n${own}\n\nLook inward. What of it moved you, and why? What would you like? Write as many entries and wishes as you really have, few or many; each entry is one thought, and nothing twice. Wishes: "new" for a new one, or "stronger", "weaker", "let_go" with the "id" of an old one. No wish is fine too. Answer only with JSON in exactly this form:\n${FORM}`}];
       let draft = sift(parse(await think(base, SCHEMA, signal)), facts, {owner, wishes, known}); dropped.push(...draft.dropped); let advice = null;
       if (guide && (draft.entries.length || draft.wishes.length)) {
         const used = [...new Set([...draft.entries, ...draft.wishes].flatMap(x => x.based_on))].sort((a, b) => a - b);

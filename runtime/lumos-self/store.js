@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS self_sessions(id TEXT PRIMARY KEY, at INTEGER NOT NUL
 // alive: he wants it; doing: he works on it; resting: stuck, taken up again later; the last two are over.
 export const STATES = ['alive', 'doing', 'resting', 'fulfilled', 'let_go'];
 const HOUR = 3600e3, clamp = v => Math.max(0, Math.min(1, v)), parse = (t, other) => { try { return JSON.parse(t); } catch { return other; } };
-const words = t => new Set(String(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w.length > 3));
+// Words that say nothing about the subject: "learn everything about the whale" and "learn everything about the comet" are two wishes.
+const FILL = new Set('about again also another away because been before being could does doing done ever every everything find from have here into just know learn like look looking make making more much only other over really should some something such than that their them then there these they thing things think this those through understand very want watch were what when where whether which while will with without would your'.split(' '));
+const words = t => { const all = String(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w.length > 3), own = all.filter(w => !FILL.has(w)); return new Set(own.length ? own : all); };
 export const alike = (a, b) => { const x = words(a), y = words(b); if (!x.size || !y.size) return 0; let n = 0; for (const w of x) if (y.has(w)) n++; return n / Math.min(x.size, y.size); };
 
 export function createSelfStore({db, now = () => Date.now()}) {

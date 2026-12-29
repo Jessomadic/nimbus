@@ -12,7 +12,7 @@ const E = (text, based_on, feeling = 'calm') => ({text, feeling, based_on}), W =
 test('only what is based on something that happened may stay', () => {
   const w = (text, on = [1]) => wrong({text, on, facts: FACTS});
   assert.equal(w('I was bored and played with my ball three times.'), null); assert.equal(w('It snowed at 11:20 and I could not see it.', [2, 4]), null);
-  for (const [text, on, why] of [['I like the snow a lot today.', [], /nothing it is based on/], ['I like the snow a lot today.', [9], /does not exist/], ['I played with my ball 7 times.', [1], /number 7/], ['Sarah told me about the snow.', [2], /Sarah/], ['I went outside and felt the snow.', [2], /can not have done/], ['I ate a cookie while it snowed.', [2], /can not have done/], ['The hum of the machines sang to me.', [1], /empty phrase/], ['short', [1], /empty/], ['x'.repeat(500), [1], /too long/]]) assert.match(w(text, on) ?? 'accepted', why, text);
+  for (const [text, on, why] of [['I like the snow a lot today.', [], /nothing it is based on/], ['I like the snow a lot today.', [9], /does not exist/], ['I played with my ball 7 times.', [1], /number 7/], ['Sarah told me about the snow.', [2], /Sarah/], ['I went outside and felt the snow.', [2], /can not have done/], ['I ate a cookie while it snowed.', [2], /can not have done/], ['The hum of the machines sang to me.', [1], /empty phrase/], ['short', [1], /empty/], ['x'.repeat(1300), [1], /too long/]]) assert.match(w(text, on) ?? 'accepted', why, text);
   assert.equal(w('Jesse talked with me about a camera.', [3]), null); assert.equal(w('Today I thought about my camera talk with Jesse.', [3]), null, 'a word at the beginning is no name'); assert.match(w('It was quiet. Emma came by and we played with the ball.'), /Emma/); assert.equal(w('Playing with my ball three times was enough. Nobody was here.'), null);
 });
 test('counts in words are numbers, and what he knows from his own diary is not invented', () => {
@@ -95,4 +95,9 @@ test('a wish that is being made right now is not given up in the middle; he know
   for (const change of ['let_go', 'weaker']) { const r = await go(change), w = store.wishes()[0]; assert.equal(w.state, 'doing'); assert.equal(w.strength, 0.4); assert.match(r.dropped[0].why, /being made right now/); }
   assert.match(seen[0][1].content, /BEING MADE RIGHT NOW/); assert.match(seen[1].at(-1).content, /decide about it when it is finished/, 'he is told why'); await go('stronger'); assert.ok(store.wishes()[0].strength > 0.5, 'he may think about it');
   store.change(id, {state: 'alive'}); await go('let_go'); assert.equal(store.wishes().length, 0, 'the decision stays his');
+});
+test('he writes and wishes as much as he likes, but nothing twice; and he sees all of his wishes', async () => {
+  const {store} = make(), words = ['ball', 'river', 'comet', 'violin', 'desert', 'lantern', 'whale', 'glacier', 'puzzle', 'harbor'], entries = words.map(w => E(`I was bored and thought of a ${w} for a while.`, [1])), wishes = words.map(w => W(`Learn everything about the ${w}`, 'I was bored and want to know it.', [1])); let seen = '';
+  const think = async m => { seen = m[1].content; return JSON.stringify({entries: [...entries, entries[3]], wishes}); }, r = await createReflection({store, think})({facts: FACTS, reason: 'x'});
+  assert.equal(r.entries.length, 10); assert.equal(store.wishes().length, 10); assert.ok(r.dropped.some(d => /said that already/.test(d.why))); assert.doesNotMatch(seen, /up to \d/); await createReflection({store, think: async m => { seen = m[1].content; return '{"entries":[],"wishes":[]}'; }})({facts: FACTS, reason: 'x'}); for (const w of words) assert.ok(seen.includes(`about the ${w}`), w);
 });
