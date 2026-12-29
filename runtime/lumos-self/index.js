@@ -10,6 +10,7 @@ import {knowSelf, createWaited, freshLessons} from './self.js';
 import {createLookup} from './lookup.js';
 import {createEyes} from './eyes.js';
 import {ownLife, createShare} from './oneself.js';
+import {when, withNow} from './when.js';
 import {answerHimself, hisToAnswer, PATIENCE} from './answer.js';
 import {skyWords} from './inner.js';
 import {execFile} from 'node:child_process';
@@ -26,7 +27,7 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   const think = async (messages, schema, signal, pictures = null) => { const c = getConfig(); if (c.local?.enabled === false) throw new Error('the local models are off'); 
     // The builder of his animation may keep the model for twenty minutes; a thought of his waited half an hour for it (2026-12-29). So he goes in
     // between two steps of the builder, and after every answer the builder has its turn again (rest). Other work never waits for him: it ends his thinking.
-    try { return (await chat(messages, {c, tools: [], signal, session: 'lumos-self', live: null, priority: true, ...(pictures ? {pictures} : {})})).message.content; } finally { rest?.('lumos-self'); } };
+    try { return (await chat(withNow(messages, now()), {c, tools: [], signal, session: 'lumos-self', live: null, priority: true, ...(pictures ? {pictures} : {})})).message.content; } finally { rest?.('lumos-self'); } };
   const guide = friend && (async (messages, signal) => {
     let u = null; try { u = await usage(); } catch { /* not known */ } const full = (u?.windows || []).some(w => Number(w.used) > 100 - KEEP_FOR_OWNER); if (!u?.ok || full) throw new Error(full ? 'the rest of the limit is for the owner' : 'the limit is not known');
     return friend(messages, signal, DUMMY);
@@ -54,7 +55,7 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   const every = () => { const l = life(); return {db, owner, botId, acts: l.acts.map(a => ({...a, about: shows(a.name)})), sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => [...lookup?.facts(since) ?? [], ...eyes?.facts(since) ?? []], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
   // What he wants to tell the owner by himself; the sending is the one of his conversation (runtime/lumos.js).
   const share = tell && createShare({db, send: tell, limits, heard: spoken, now, log: m => log.error?.('Lumos wanted to write:', m)});
-  const told = () => { const l = share?.last(); return l ? ` The last thing you wrote to him, ${new Date(l.ended).toLocaleString('en-US', {weekday: 'short', hour: 'numeric', minute: '2-digit'})}: "${l.text}"${share.open() ? ' He has not answered yet.' : ''}` : ''; };
+  const told = () => { const l = share?.last(); return l ? ` The last thing you wrote to him, ${when(l.ended, now())}: "${l.text}"${share.open() ? ' He has not answered yet.' : ''}` : ''; };
   // What his last message was based on, so that he can explain it.
   const aboutTold = () => { const keys = (() => { try { return JSON.parse(share?.last()?.evidence ?? '[]'); } catch { return []; } })(); return [...lookup?.facts(0, 200) ?? [], ...eyes?.facts(0) ?? []].filter(f => keys.includes(f.key)).map(f => f.text).concat(store.wishes({over: true}).filter(w => keys.some(k => k.startsWith(`wish:${w.id}:`))).map(w => `Your wish: ${w.title}. ${w.why}`)); };
   const own = (text = '', room) => { if (!enabled()) return ''; const w = acting?.open(), l = life(); return ownLife({store, owner, text, feels: l.feels, now: now(), lookups: lookup?.recent(60) ?? [], doing: lookup?.asking() ?? '', making: w ? w.plan.idea : null, told: share?.last(), about: aboutTold(), seen: (eyes?.recent(8) ?? []).filter(s => s.state === 'done'), ...(room ? {room} : {})}); };

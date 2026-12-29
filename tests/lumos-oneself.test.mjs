@@ -66,3 +66,12 @@ test('asked for something about snow he is given snow, not a cloud that shares o
   assert.ok(at('squeak') > 0 && at('six sides') > 0 && at('squeak') < at('cloud weigh') && at('six sides') < at('cloud weigh'), said);
   const tight = ownLife({store, lookups: [...lookups, l(10, 'x'.repeat(220), 'y'.repeat(900))], text: 'snow', room: 500}); assert.match(tight, /squeak/, 'one that is too long does not take the place of the others');
 });
+
+test('he always knows what moment it is, and his memories say today and yesterday', async () => {
+  const {when, rightNow, withNow} = await import('../runtime/lumos-self/when.js'), at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime(), n = at(29, 16, 20);
+  assert.equal(rightNow(n), 'Right now it is Tuesday, December 29, 2026, 4:20 PM.'); assert.equal(when(at(29, 0, 5), n), 'today 12:05 AM'); assert.equal(when(at(28, 23, 59), n), 'yesterday 11:59 PM'); assert.equal(when(at(22, 9), n), 'Tue, Dec 22 9:00 AM');
+  assert.equal(when(at(31, 23), new Date(2027, 0, 1, 8).getTime()), 'yesterday 11:00 PM'); assert.match(when(at(20, 9), new Date(2027, 0, 5).getTime()), /2026/);
+  assert.match(withNow([{role: 'system', content: 'You are Lumos.'}, {role: 'user', content: 'x'}], n)[0].content, /^Right now it is Tuesday.*\nYou are Lumos\.$/); assert.equal(withNow([{role: 'user', content: 'x'}], n).length, 2);
+  const said = ownLife({store: {diary: () => [], earlier: () => [], wishes: () => []}, now: n, text: 'snow', lookups: [{id: 1, at: at(29, 10, 25), state: 'done', question: 'Why does snow squeak?', because: '', found: [{text: 'The grains break.'}]}]});
+  assert.match(said, /Right now it is Tuesday, December 29/); assert.match(said, /today 10:25 AM/);
+});
