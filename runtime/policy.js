@@ -10,7 +10,7 @@ export function requiresApproval(bot, name, args, permissionMode = 'rules') {
   if (permissionMode === 'all') return false;
   if(name==='openbubbles_operation')return !bot.allow_rules.some(rule=>ruleMatches(rule,name,args));
   // A new terminal tool must not bypass existing shell command approval rules.
-  const policyName=name==='exec_command'||name==='run_checks'||name==='write_stdin'&&args.chars?'shell':name;
+  const policyName=name==='exec_command'||name==='run_checks'||name==='try_faults'||name==='write_stdin'&&args.chars?'shell':name;
   const policyArgs=name==='write_stdin'?{...args,command:args.chars}:args;
   return bot.approval_rules.some(rule => ruleMatches(rule, name, args)||ruleMatches(rule,policyName,policyArgs)) && !bot.allow_rules.some(rule => ruleMatches(rule,name,args)||ruleMatches(rule,policyName,policyArgs));
 }

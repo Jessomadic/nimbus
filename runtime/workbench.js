@@ -1,3 +1,4 @@
+import {restoreHidden} from './hidden-text.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -29,28 +30,52 @@ export function retainedImages(messages) {
 
 // Structured, exact-context patches keep model edits bounded and reject stale
 // source. Validate every edit before changing a single file.
+// The lines that are really in the file where a wrong oldText was probably meant: a model that
+// quoted from memory can then correct the edit without searching.
+function nearestLines(original,oldText){
+  const lines=original.split(/\r?\n/),trimmed=lines.map(line=>line.trim()),wanted=oldText.split(/\r?\n/).map(line=>line.trim());
+  let best=null;
+  wanted.forEach((line,offset)=>{if(line.length<12)return;for(let at=trimmed.indexOf(line);at>=0;at=trimmed.indexOf(line,at+1)){
+    const start=Math.max(0,at-offset),same=wanted.filter((text,i)=>text&&trimmed[start+i]===text).length;if(!best||same>best.same)best={start,same};}});
+  if(!best)return'';
+  const end=Math.min(lines.length,best.start+Math.min(wanted.length+2,40));
+  return`. The most similar place is lines ${best.start+1} to ${end}, which are now:\n${lines.slice(best.start,end).join('\n').slice(0,2500)}`;
+}
 export function applyEdits(edits,cwd) {
   if(!Array.isArray(edits)||!edits.length||edits.length>50)throw new Error('Provide 1 to 50 edits');
-  const seen=new Set(),changes=edits.map(edit=>{
+  // Several updates to one file apply in order, each to the text the one before it left.
+  const byFile=new Map(),changes=[];
+  for(const edit of edits){
     if(typeof edit.path!=='string'||!edit.path.trim())throw new Error('Each edit needs a path');
     const file=path.resolve(cwd,edit.path),key=process.platform==='win32'?file.toLowerCase():file;
-    if(seen.has(key))throw new Error('Combine edits to the same file into a single operation');seen.add(key);
+    const earlier=byFile.get(key);
+    if(earlier&&(edit.operation!=='update'||earlier.operation!=='update'))throw new Error(`Only updates can be repeated for one file: ${file}`);
     if(fs.existsSync(file)&&!fs.lstatSync(file).isFile())throw new Error('Patch target must be a regular file');
-    const before=fs.existsSync(file)?fs.readFileSync(file):null;
+    const before=earlier?earlier.after:fs.existsSync(file)?fs.readFileSync(file):null;
     let after;
     if(edit.operation==='add'){
       if(before!==null)throw new Error(`File already exists: ${file}`);
       if(typeof edit.newText!=='string')throw new Error('add requires newText');after=Buffer.from(edit.newText);
     }else if(edit.operation==='update'){
       if(before===null||typeof edit.oldText!=='string'||!edit.oldText.length||typeof edit.newText!=='string')throw new Error('update needs an existing file, nonempty oldText and newText');
-      const original=before.toString('utf8'),at=original.indexOf(edit.oldText);
-      if(at<0||original.indexOf(edit.oldText,at+1)>=0)throw new Error(`oldText must match exactly once: ${file}`);
-      after=Buffer.from(original.slice(0,at)+edit.newText+original.slice(at+edit.oldText.length));
+      const original=before.toString('utf8');let {oldText,newText}=edit;
+      if(oldText.includes('[REDACTED]')&&!original.includes(oldText))oldText=restoreHidden(oldText,original,file).text;
+      if(newText.includes('[REDACTED]'))newText=restoreHidden(newText,original,file).text;
+      let at=original.indexOf(oldText);
+      // Models write \n. In a file with Windows line endings the same lines are found with \r\n,
+      // and the new lines get the endings that the file has.
+      if(at<0&&/\n/.test(oldText)){
+        const ending=/\r\n/.test(original)?'\r\n':'\n',fit=text=>text.replace(/\r\n|\n/g,ending);
+        if(fit(oldText)!==oldText){oldText=fit(oldText);newText=fit(newText);at=original.indexOf(oldText);}
+      }else if(at>=0&&!/\r/.test(newText)&&/\n/.test(newText)&&/\r\n/.test(original)&&!/(^|[^\r])\n/.test(original))newText=newText.replaceAll('\n','\r\n');
+      if(at<0||original.indexOf(oldText,at+1)>=0)throw new Error(`oldText must match exactly once: ${file} (${at<0?'it was not found; read the exact lines with startLine and endLine'+nearestLines(original,edit.oldText):'it is there more than once; include more of the lines around it'})`);
+      after=Buffer.from(original.slice(0,at)+newText+original.slice(at+oldText.length));
     }else if(edit.operation==='delete'){
       if(before===null||typeof edit.oldText!=='string'||before.toString('utf8')!==edit.oldText)throw new Error('delete requires oldText matching the complete current file');after=null;
     }else throw new Error('Choose add, update or delete');
-    return {file,before,after};
-  });
+    if(earlier){earlier.after=after;continue;}
+    const change={file,before,after,operation:edit.operation};byFile.set(key,change);changes.push(change);
+  }
   const written=[];
   try{
     for(const item of changes){

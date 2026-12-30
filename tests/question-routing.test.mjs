@@ -29,6 +29,14 @@ function fixture(t,{disk=false}={}){
   return state;
 }
 const answer=(q,extra={})=>({questionId:q.id,expectedVersion:q.version,answers:['Implement within the existing private candidate scope.'],idempotencyKey:'answer:'+q.id,...extra});
+const ownerQuestions=[{
+  title:'Choose how to store project data',
+  question:'How should Nimbus store this project’s data?',
+  options:[
+    {label:'Keep the current setup',description:'Continue using the existing registry and keep access unchanged.'},
+    {label:'Create a private registry',description:'Keep this project’s data separate from the other projects.'}
+  ]
+}];
 
 test('nested coordinator answers its workers and escalates unresolved input to the real parent before the human',t=>{
   const s=fixture(t);s.q('UPDATE runs SET parent_run=930 WHERE id=1000').run();s.q('UPDATE runs SET parent_run=1000 WHERE id=950').run();
@@ -40,7 +48,7 @@ test('nested coordinator answers its workers and escalates unresolved input to t
   assert.deepEqual(s.service.escalate(input,scoped),routed,'Transport retry returns the durable escalation receipt');
   assert.equal(s.service.listHuman().length,0);assert.equal(s.q('SELECT count(*) AS n FROM task_question_outbox').get().n,0);
   assert.throws(()=>s.service.answer(answer(routed),scoped),/another coordinator/);
-  const human=s.service.escalate({questionId:routed.id,expectedVersion:routed.version,reason:'No retained evidence establishes the owner preference.'},s.actor);assert.equal(human.audience,'human');assert.ok(human.correlationId);
+  const human=s.service.escalate({questionId:routed.id,expectedVersion:routed.version,reason:'No retained evidence establishes the owner preference.',ownerQuestions},s.actor);assert.equal(human.audience,'human');assert.ok(human.correlationId);
 });
 
 test('nested coordinator can resolve routine questions without escalating and its own question reaches its parent',t=>{
@@ -77,7 +85,7 @@ test('recovered canonical-root question can still request an indispensable human
   const s=fixture(t),question=s.create();s.q("UPDATE runs SET status='done' WHERE id=930").run();
   s.service.ensureAttention(question.id,{create:()=>{s.q("INSERT INTO runs VALUES(1200,22,NULL,'queued','api','bot:22','{}')").run();return 1200;}});
   s.q("UPDATE runs SET status='running' WHERE id=1200").run();const view=s.service.get(question.id);
-  const result=s.service.escalate({questionId:question.id,expectedVersion:view.version,reason:'No available project evidence supplies this owner choice.'},{runId:1200,botId:22});
+  const result=s.service.escalate({questionId:question.id,expectedVersion:view.version,reason:'No available project evidence supplies this owner choice.',ownerQuestions},{runId:1200,botId:22});
   assert.equal(result.audience,'human');assert.equal(result.coordinatorRunId,1200);assert.ok(result.correlationId);
 });
 
@@ -135,7 +143,7 @@ test('origin call dedup is exact and cannot become a second question or alter or
 });
 
 test('all child questions route to coordinator even when asking for human consent; only explicit escalation reaches human',t=>{
-  const s=fixture(t),q=s.create(),escalated=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'This new external consent is not supplied by existing scope.',idempotencyKey:'escalate:1'},s.actor);
+  const s=fixture(t),q=s.create(),escalated=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'The preference is not supplied by the existing scope.',idempotencyKey:'escalate:1',ownerQuestions},s.actor);
   assert.equal(escalated.audience,'human');assert.equal(escalated.thread,'bot:22');assert.equal(s.service.listHuman().length,1);assert.equal(escalated.transportStatus,'not_sent_disabled');
   assert.throws(()=>s.service.answer(answer(escalated),s.actor),/requires the human/);
   const result=s.service.answerHuman(q.id,['Owner supplies the missing choice.'],{...s.host,expectedVersion:escalated.version});
@@ -145,8 +153,52 @@ test('all child questions route to coordinator even when asking for human consen
 
 test('root Orchestrator own unresolved question is human, with disabled transport',t=>{
   const s=fixture(t);s.q("INSERT INTO tool_calls VALUES('930:ask',930,'request_user_input','running')").run();
-  const q=s.service.create({runId:930,callId:'930:ask',questions:[{question:'Which account is yours?'}]});
+  const q=s.service.create({runId:930,callId:'930:ask',questions:ownerQuestions});
   assert.equal(q.audience,'human');assert.equal(q.coordinatorRunId,930);assert.equal(q.transportStatus,'not_sent_disabled');assert.equal(s.service.listHuman().length,1);
+});
+
+test('invalid direct owner input creates no ticket or outbox and the same call can be corrected',t=>{
+  const s=fixture(t);
+  s.q("INSERT INTO tool_calls VALUES('930:ask',930,'request_user_input','running')").run();
+  const input={runId:930,callId:'930:ask'};
+  const [valid]=ownerQuestions;
+  assert.throws(()=>s.service.create({...input,questions:[{question:valid.question}]}),/label and description/);
+  assert.throws(()=>s.service.create({...input,questions:[{...valid,options:['First','Second']}]}),/label and description/);
+  assert.throws(()=>s.service.create({...input,questions:[{...valid,question:'Background\n'+valid.question}]}),/one direct question/);
+  assert.throws(()=>s.service.create({...input,questions:[{...valid,options:[valid.options[0],{label:'Other',description:'Enter a different answer.'}]}]}),/leave Other/);
+  assert.equal(s.q('SELECT count(*) AS n FROM task_questions').get().n,0);
+  assert.equal(s.q('SELECT count(*) AS n FROM task_question_routes').get().n,0);
+  assert.equal(s.service.transportOutbox().length,0);
+  assert.equal(s.events.length,0);
+  const created=s.service.create({...input,questions:ownerQuestions});
+  assert.deepEqual(s.service.listHuman().map(ticket=>ticket.id),[created.id]);
+  assert.deepEqual(created.questions,ownerQuestions);
+  assert.equal(s.service.transportOutbox().length,1);
+});
+
+test('owner rewrite retains original questions and journal fingerprint across reopening',t=>{
+  const s=fixture(t,{disk:true}),original=s.create();
+  s.q('ALTER TABLE tool_calls ADD COLUMN args TEXT').run();
+  const originalArgs=JSON.stringify({questions:original.questions});
+  s.q('UPDATE tool_calls SET args=? WHERE id=?').run(originalArgs,original.callId);
+  const input={questionId:original.id,expectedVersion:original.version,reason:'Only the owner can choose the project’s storage setup.',idempotencyKey:'rewrite:1'};
+  const {origin_fingerprint:originalFingerprint}=s.q('SELECT origin_fingerprint FROM task_question_routes WHERE question_id=?').get(original.id);
+  assert.throws(()=>s.service.escalate(input,s.actor),/Supply ownerQuestions/);
+  assert.throws(()=>s.service.escalate({...input,ownerQuestions:[...ownerQuestions,...ownerQuestions]},s.actor),/same order/);
+  assert.deepEqual(s.service.get(original.id),original);
+  assert.equal(s.service.listHuman().length,0);
+  assert.equal(s.service.transportOutbox().length,0);
+
+  const rewritten=s.service.escalate({...input,ownerQuestions},s.actor);
+  s.reopen();
+  assert.deepEqual(s.service.get(original.id),rewritten);
+  assert.deepEqual(s.service.listHuman()[0].questions,ownerQuestions);
+  assert.deepEqual(s.service.escalate({...input,ownerQuestions},s.actor),rewritten);
+  assert.deepEqual(JSON.parse(s.q('SELECT payload FROM task_question_outbox WHERE correlation_id=?').get(rewritten.correlationId).payload).questions,ownerQuestions);
+  assert.deepEqual(JSON.parse(s.q('SELECT questions FROM task_questions WHERE id=?').get(original.id).questions),original.questions);
+  assert.equal(s.q('SELECT origin_fingerprint FROM task_question_routes WHERE question_id=?').get(original.id).origin_fingerprint,originalFingerprint);
+  assert.equal(s.q('SELECT args FROM tool_calls WHERE id=?').get(original.callId).args,originalArgs);
+  assert.equal(s.create().id,original.id);
 });
 
 test('root host repair stays internal across restart and resumes only from an authenticated answer',t=>{
@@ -198,7 +250,7 @@ test('scoped answer rejects forged actor, cross-project, stale identity, holds a
 });
 
 test('cancelled origin expires ticket and refuses stale or future transport replies',t=>{
-  const s=fixture(t),q=s.create(),e=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'Missing owner information'},s.actor);
+  const s=fixture(t),q=s.create(),e=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'Missing owner information',ownerQuestions},s.actor);
   s.q("UPDATE runs SET status='stopped' WHERE id=956").run();s.service.reconcile();
   assert.equal(s.service.get(q.id).status,'expired');assert.equal(s.service.transportOutbox()[0].state,'cancelled');
   assert.throws(()=>s.service.answerHuman(q.id,['Late'],{...s.host,expectedVersion:e.version}),/no longer pending/);
@@ -233,7 +285,7 @@ test('authenticated rebind preserves ticket identity without reviving old coordi
 });
 
 test('future messaging is disabled; linked mock correlates same question and rejects stale/duplicate/unauthorized',t=>{
-  const s=fixture(t),q=s.create(),e=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'Unresolved owner input'},s.actor);
+  const s=fixture(t),q=s.create(),e=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'Unresolved owner input',ownerQuestions},s.actor);
   const input={correlationId:e.correlationId,expectedVersion:e.version,answers:['Mock owner answer'],idempotencyKey:'transport:1'};
   assert.throws(()=>s.service.acceptTransportReply(input,s.host),/disabled/);
   assert.throws(()=>s.service.acceptTransportReply(input,{...s.host,transport:'mock',linkedOwner:'someone'}),/disabled/);
@@ -327,7 +379,7 @@ test('trusted adopted owner supersedes historical ancestry and reassignment/revo
 test('human escalation correlation is superseded when authoritative owner changes',t=>{
   const s=fixture(t);s.q("INSERT INTO runs VALUES(1100,22,NULL,'running','api','bot:22','{}')").run();let runId=930;
   s.service.resolveCoordinator=()=>({runId,requestId:'retained-tool',projectKey:'parity',authorized:true});
-  const q=s.create(),e=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'Unresolved preference'},s.actor);
+  const q=s.create(),e=s.service.escalate({questionId:q.id,expectedVersion:q.version,reason:'Unresolved preference',ownerQuestions},s.actor);
   runId=1100;s.service.reconcile();const updated=s.service.get(q.id);
   assert.notEqual(updated.correlationId,e.correlationId);assert.equal(updated.audience,'human');assert.equal(updated.version,e.version+1);
   const out=s.service.transportOutbox();assert.equal(out.find(x=>x.correlationId===e.correlationId).state,'superseded');assert.equal(out.filter(x=>x.state==='disabled').length,1);
@@ -348,7 +400,7 @@ test('second same-project orphan joins existing attention while its first questi
   const s=fixture(t),first=s.create();s.q("UPDATE runs SET status='done' WHERE id=930").run();let created=0;
   const create=()=>{created++;s.q("INSERT INTO runs VALUES(1200,22,NULL,'queued','api','bot:22','{}')").run();return 1200;};
   s.service.ensureAttention(first.id,{create});s.q("UPDATE runs SET status='running' WHERE id=1200").run();const actor={runId:1200,botId:22};
-  const firstHeld=s.service.get(first.id);s.service.escalate({questionId:first.id,expectedVersion:firstHeld.version,reason:'Owner preference is missing'},actor);s.q("UPDATE runs SET status='waiting_input' WHERE id=1200").run();
+  const firstHeld=s.service.get(first.id);s.service.escalate({questionId:first.id,expectedVersion:firstHeld.version,reason:'Owner preference is missing',ownerQuestions},actor);s.q("UPDATE runs SET status='waiting_input' WHERE id=1200").run();
   s.q("INSERT INTO runs VALUES(1100,2,950,'running','Architect','bot:2','{}')").run();s.q("INSERT INTO tool_calls VALUES('1100:ask',1100,'request_user_input','running')").run();
   const second=s.service.create({runId:1100,callId:'1100:ask',questions:[{question:'Use the existing evidence-backed implementation?'}]});
   const joined=s.service.ensureAttention(second.id,{create});assert.equal(joined.runId,1200);assert.equal(joined.status,'bound_existing');assert.equal(created,1);
@@ -374,4 +426,159 @@ test('ambiguous or malformed legacy worker rows hold individually and do not blo
   s.service.reconcile();assert.equal(s.service.get(bad).audience,'coordinator');assert.equal(s.service.get(bad).callId,'legacy-question:'+bad);assert.equal(s.service.get(good).callId,'956:ask');
   assert.equal(s.service.listHuman().length,0);assert.equal(s.q('SELECT questions FROM task_questions WHERE id=?').get(bad).questions,'{}');
   assert.throws(()=>s.service.answer(answer(s.service.get(bad)),s.actor),/another coordinator|Legacy question/);
+});
+
+// A top-level non-Orchestrator task (no coordinator) asks the owner. Its
+// question-only attention must be able to pass it on; before the fix this
+// failed with "Original coordinator is missing" and the question was sent to
+// internal recovery, where it showed the owner an "internal repair" card.
+test('attention for a task without a coordinator escalates its owner question to the owner',t=>{
+  const s=fixture(t);
+  s.q("INSERT INTO runs VALUES(1300,2,NULL,'running','user','bot:2','{}')").run();
+  s.q("INSERT INTO tool_calls VALUES('1300:ask',1300,'request_user_input','running')").run();
+  s.q("UPDATE runs SET status='done' WHERE id IN (930,1000)").run();s.q('DELETE FROM bots WHERE id=23').run();
+  const asked=s.service.create({runId:1300,callId:'1300:ask',questions:ownerQuestions});s.q("UPDATE runs SET status='waiting_input' WHERE id=1300").run();
+  assert.equal(asked.audience,'coordinator');assert.equal(asked.coordinatorRunId,null);
+  const create=()=>{s.q("INSERT INTO runs VALUES(1301,22,NULL,'queued','api','bot:22','{}')").run();return 1301;};
+  const bound=s.service.ensureAttention(asked.id,{create});assert.equal(bound.runId,1301);
+  assert.equal(s.service.attentionForRun(1301).original_coordinator_run_id,null);
+  s.q("UPDATE runs SET status='running' WHERE id=1301").run();
+  const view=s.service.get(asked.id);
+  const escalated=s.service.escalate({questionId:view.id,expectedVersion:view.version,reason:'Only the owner can choose how to store this data.'},{runId:1301,botId:22,callId:'1301:escalate'});
+  assert.equal(escalated.audience,'human');assert.equal(s.service.listHuman().length,1);
+});
+
+const hostFixture=t=>{
+  const s=fixture(t);s.q("INSERT INTO tool_calls VALUES('930:host',930,'request_user_input','running')").run();
+  const question=s.service.create({runId:930,callId:'930:host',destination:'host',questions:[{question:'Can the host restore the test environment?'}]});
+  s.q("UPDATE runs SET status='waiting_input' WHERE id=930").run();s.q("UPDATE runs SET status='done' WHERE id=1000").run();
+  let next=1400;s.created=[];
+  s.recoveryCreate=input=>{const id=next++;s.created.push(input);s.q("INSERT INTO runs VALUES(?,?,NULL,'queued','api',?,'{}')").run(id,input.botId,'bot:'+input.botId);return id;};
+  return {s,question};
+};
+
+test('internal recovery starts exactly one recovery task and never reaches the owner',t=>{
+  const {s,question}=hostFixture(t);
+  assert.equal(question.audience,'host');assert.deepEqual(s.service.pendingHost(),[question.id]);
+  const first=s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:60});
+  assert.equal(first.status,'queued');assert.equal(first.enqueue,true);assert.equal(first.runId,1400);
+  // The asking Orchestrator (bot 22) holds its own queue while it waits, so recovery runs on another profile.
+  assert.equal(s.created.length,1);assert.equal(s.created[0].botId,23);assert.equal(s.created[0].originRunId,930);
+  const again=new QuestionRouter({db:s.db}).beginHostRecovery(question.id,{create:s.recoveryCreate});
+  assert.equal(again.status,'existing');assert.equal(again.runId,1400);assert.equal(s.created.length,1);
+  const view=s.service.get(question.id);
+  assert.deepEqual({runId:view.hostRecovery.runId,status:view.hostRecovery.status},{runId:1400,status:'running'});
+  assert.equal(s.service.listHuman().length,0);assert.equal(s.q('SELECT count(*) n FROM task_question_outbox').get().n,0);
+  assert.equal(s.service.isHostRecoveryRun(1400),true);assert.equal(s.service.isHostRecoveryRun(930),false);
+  assert.deepEqual(s.service.openHostRecoveries().map(x=>[x.question_id,x.run_id,x.expired]),[[question.id,1400,false]]);
+});
+
+test('a recovery task cannot ask the owner or escalate questions it coordinates',t=>{
+  const {s,question}=hostFixture(t);
+  s.service.beginHostRecovery(question.id,{create:s.recoveryCreate});s.q("UPDATE runs SET status='running' WHERE id=1400").run();const rbot=s.q('SELECT bot_id FROM runs WHERE id=1400').get().bot_id;
+  s.q("INSERT INTO tool_calls VALUES('1400:ask',1400,'request_user_input','running')").run();
+  for(const destination of [undefined,'human','host'])
+    assert.throws(()=>s.service.create({runId:1400,callId:'1400:ask',...(destination?{destination}:{}),questions:ownerQuestions}),error=>error.code==='host_recovery_scope'&&/BLOCKED:/.test(error.message));
+  assert.equal(s.q('SELECT count(*) n FROM task_questions WHERE run_id=1400').get().n,0);
+  s.q("UPDATE tool_calls SET state='done' WHERE id='1400:ask'").run();
+  // A worker delegated by the recovery task routes to it, and it cannot pass that on.
+  s.q("INSERT INTO runs VALUES(1410,2,1400,'running','api','bot:2','{}')").run();s.q("INSERT INTO tool_calls VALUES('1410:ask',1410,'request_user_input','running')").run();
+  const child=s.service.create({runId:1410,callId:'1410:ask',questions:ownerQuestions});s.q("UPDATE runs SET status='waiting_input' WHERE id=1410").run();
+  assert.equal(child.coordinatorRunId,1400);
+  for(const destination of ['human','host'])
+    assert.throws(()=>s.service.escalate({questionId:child.id,expectedVersion:child.version,destination,reason:'Needs the owner'},{runId:1400,botId:rbot,callId:'1400:esc'}),error=>error.code==='host_recovery_scope');
+  assert.equal(s.service.get(child.id).audience,'coordinator');
+});
+
+test('recovery result answers the waiting task as Nimbus, once, and grants nothing',t=>{
+  const {s,question}=hostFixture(t);
+  s.service.beginHostRecovery(question.id,{create:s.recoveryCreate});
+  const answered=s.service.resolveHostRecovery(question.id,{text:'Internal recovery task #1400 result: the environment was restored.',outcome:'resolved',recoveryRunId:1400});
+  assert.equal(answered.status,'answered');assert.deepEqual(answered.answers,['Internal recovery task #1400 result: the environment was restored.']);
+  assert.deepEqual(answered.answerActor,{kind:'runtime',source:'internal_recovery',recoveryRunId:1400});
+  assert.equal(answered.hostRecovery.status,'resolved');assert.deepEqual(s.service.openHostRecoveries(),[]);
+  assert.deepEqual(s.service.result({runId:930,callId:'930:host'}).answers,answered.answers);
+  assert.equal(s.q('SELECT count(*) n FROM approvals').get().n,0);
+  const repeat=s.service.resolveHostRecovery(question.id,{text:'Late duplicate',outcome:'timed_out'});
+  assert.deepEqual(repeat.answers,answered.answers);assert.equal(repeat.version,answered.version);
+  assert.throws(()=>s.service.resolveHostRecovery(question.id,{text:'',outcome:'resolved'}),/nonempty/);
+});
+
+test('internal recovery for an unavailable origin expires instead of starting a task',t=>{
+  const {s,question}=hostFixture(t);s.q("UPDATE runs SET status='needs_review' WHERE id=930").run();
+  const begin=s.service.beginHostRecovery(question.id,{create:s.recoveryCreate});
+  assert.equal(begin.status,'origin_unavailable');assert.equal(s.created.length,0);
+  const closed=s.service.resolveHostRecovery(question.id,{text:'Closed',outcome:'origin_unavailable'});
+  assert.equal(closed.status,'expired');assert.equal(closed.answers,null);assert.equal(closed.hostRecovery.status,'expired');
+  assert.deepEqual(s.service.pendingHost(),[]);
+});
+
+test('owner can return a question that was escalated to internal recovery; created recovery stays internal',t=>{
+  const s=fixture(t),q=s.create();
+  const host=s.service.escalate({questionId:q.id,expectedVersion:q.version,destination:'host',reason:'Owner escalation failed'},s.actor);
+  assert.throws(()=>s.service.returnToOwner(host.id,{authenticated:false,principal:'x',expectedVersion:host.version},'Owner decision'),/Authenticated owner/);
+  assert.throws(()=>s.service.returnToOwner(host.id,{...s.host,expectedVersion:host.version},'Owner decision'),/240 characters|2 or 3 options/);
+  s.q('UPDATE task_question_routes SET owner_questions=? WHERE question_id=?').run(JSON.stringify(ownerQuestions),host.id);
+  const returned=s.service.returnToOwner(host.id,{...s.host,expectedVersion:host.version},'This is the owner’s decision.');
+  assert.equal(returned.audience,'human');assert.equal(returned.version,host.version+1);assert.equal(s.service.listHuman().length,1);
+  assert.equal(s.q("SELECT count(*) n FROM task_question_events WHERE question_id=? AND event='returned_to_owner'").get(host.id).n,1);
+  const r=hostFixture(t);
+  assert.throws(()=>r.s.service.returnToOwner(r.question.id,{...r.s.host,expectedVersion:r.question.version},'Owner decision'),/escalated to internal recovery/);
+});
+
+test('recovery waits for a free Orchestrator profile and closes when none can ever run it',t=>{
+  const {s,question}=hostFixture(t);
+  s.q("UPDATE runs SET status='running' WHERE id=1000").run();
+  const waiting=s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:60});
+  assert.equal(waiting.status,'waiting');assert.equal(s.created.length,0);
+  assert.deepEqual(s.service.openHostRecoveries().map(x=>[x.status,x.run_id,x.expired]),[['waiting',null,false]]);
+  s.q("UPDATE runs SET status='done' WHERE id=1000").run();
+  const started=s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:60});
+  assert.equal(started.status,'queued');assert.equal(s.created[0].botId,23);
+  assert.equal(s.service.get(question.id).hostRecovery.status,'running');
+  const r=hostFixture(t);r.s.q('DELETE FROM bots WHERE id=23').run();
+  assert.equal(r.s.service.beginHostRecovery(r.question.id,{create:r.s.recoveryCreate}).status,'unavailable');
+  const expired=hostFixture(t);expired.s.q("UPDATE runs SET status='running' WHERE id=1000").run();
+  expired.s.service.beginHostRecovery(expired.question.id,{create:expired.s.recoveryCreate});
+  expired.s.q('UPDATE task_question_host_recovery SET deadline=unixepoch()-1').run();
+  expired.s.q("UPDATE runs SET status='done' WHERE id=1000").run();
+  assert.equal(expired.s.service.beginHostRecovery(expired.question.id,{create:expired.s.recoveryCreate}).reason,'time_limit_reached');
+  assert.equal(expired.s.service.openHostRecoveries()[0].expired,true);assert.equal(expired.s.created.length,0);
+});
+
+test('a recovery result for an earlier question version is never applied, and a returning question gets a new attempt',t=>{
+  const {s,question}=hostFixture(t);
+  s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:60});
+  assert.equal(s.service.openHostRecoveries()[0].question_version,question.version);
+  // The question moves on (simulated new version); the old attempt's result is discarded.
+  s.q('UPDATE task_question_routes SET version=version+1 WHERE question_id=?').run(question.id);
+  const stale=s.service.resolveHostRecovery(question.id,{text:'Old result',outcome:'resolved',recoveryRunId:1400,expectedVersion:question.version});
+  assert.equal(stale.status,'pending');assert.equal(stale.answers,null);assert.equal(stale.hostRecovery.status,'superseded');
+  // The superseded attempt (stopped by the runner) does not block a fresh one for the current version.
+  s.q("UPDATE runs SET status='stopped' WHERE id=1400").run();
+  const again=s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:60});
+  assert.equal(again.status,'queued');assert.equal(again.runId,1401);assert.equal(s.service.openHostRecoveries()[0].question_version,question.version+1);
+  const fresh=s.service.resolveHostRecovery(question.id,{text:'Current result',outcome:'resolved',recoveryRunId:1401,expectedVersion:question.version+1});
+  assert.equal(fresh.status,'answered');assert.deepEqual(fresh.answers,['Current result']);
+});
+
+test('a waiting recovery closes when its question leaves internal recovery, and a started attempt gets a full time limit',t=>{
+  const {s,question}=hostFixture(t);s.q("UPDATE runs SET status='running' WHERE id=1000").run();
+  s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:60});
+  s.q('UPDATE task_question_host_recovery SET deadline=unixepoch()+5').run();s.q("UPDATE runs SET status='done' WHERE id=1000").run();
+  s.service.beginHostRecovery(question.id,{create:s.recoveryCreate,deadlineSeconds:600});
+  assert.ok(s.q('SELECT deadline-unixepoch() AS left FROM task_question_host_recovery').get().left>=590,'deadline restarts when the task starts');
+  const other=hostFixture(t);other.s.q("UPDATE runs SET status='running' WHERE id=1000").run();
+  other.s.service.beginHostRecovery(other.question.id,{create:other.s.recoveryCreate});
+  other.s.service.cancelRun(930);
+  const closed=other.s.service.resolveHostRecovery(other.question.id,{text:'x',outcome:'superseded',expectedVersion:-1});
+  assert.equal(closed.status,'expired');assert.equal(closed.hostRecovery.status,'superseded');assert.deepEqual(other.s.service.openHostRecoveries(),[]);
+});
+
+test('a host question from a task that is not running or waiting is answered without a recovery task',t=>{
+  const {s,question}=hostFixture(t);s.q("UPDATE runs SET status='interrupted' WHERE id=930").run();
+  const begin=s.service.beginHostRecovery(question.id,{create:s.recoveryCreate});
+  assert.equal(begin.status,'origin_not_waiting');assert.equal(s.created.length,0);
+  const answered=s.service.resolveHostRecovery(question.id,{text:'Closed without recovery',outcome:'origin_not_waiting'});
+  assert.equal(answered.status,'answered');assert.equal(answered.hostRecovery.outcome,'origin_not_waiting');assert.equal(answered.answerActor.kind,'runtime');
 });

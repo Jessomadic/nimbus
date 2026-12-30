@@ -1,5 +1,7 @@
 import {redact} from '../redact.js';
+import {sameFile} from './check-args.js';
 
+const LINE_PAGE=10000; // file-read.js returns fewer characters than this for a range of lines
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
 // Read results are host journal observations, already redacted before storage.
 // Raw-byte metadata must agree before a redacted value or page can count. This
@@ -13,8 +15,10 @@ export function inspectCurrentReadback({rows,lastCheck,output,content,sha256,byt
  const ranges=[];
  for(let index=lastCheck+1;index<rows.length;index++){
   const row=rows[index],args=parse(row.args),result=parse(row.result);
-  if(row.name!=='read_file'||row.state!=='done'||args?.path!==output||!result||result.error||result.truncated||typeof result.content!=='string')continue;
-  const paged=Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit');
+  if(row.name!=='read_file'||row.state!=='done'||!(args?.path===output||sameFile(args?.path,output))||!result||result.error||result.truncated||typeof result.content!=='string')continue;
+  // A page of whole lines (startLine/endLine) is as exact as one by offset; its place in the file
+  // comes from the host's own result.
+  const lines=Object.hasOwn(args,'startLine')||Object.hasOwn(args,'endLine'),paged=lines||Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit');
   if(!paged){
    if(Object.hasOwn(result,'offset')||Object.hasOwn(result,'totalCharacters')||result.hasMore||result.nextOffset!=null)continue;
    // Retain exact-content evidence from legacy journals without invented hashes.
@@ -25,8 +29,8 @@ export function inspectCurrentReadback({rows,lastCheck,output,content,sha256,byt
   }
   if(result.sha256!==sha256||result.bytes!==bytes||result.totalCharacters!==content.length||
      (args.expectedSha256!==undefined&&String(args.expectedSha256).toLowerCase()!==sha256))continue;
-  const start=args.offset??0,limit=args.limit??4000,end=result.nextOffset===null?content.length:result.nextOffset;
-  if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(limit)||limit<2||limit>4000||
+  const start=lines?result.offset:args.offset??0,limit=lines?LINE_PAGE:args.limit??4000,end=result.nextOffset===null?content.length:result.nextOffset;
+  if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(limit)||limit<2||limit>(lines?LINE_PAGE:4000)||
      result.offset!==start||!Number.isSafeInteger(end)||end<=start||end>content.length||end-start>limit||
      result.hasMore!==(end<content.length)||result.content!==redact(content.slice(start,end)))continue;
   ranges.push([start,end]);

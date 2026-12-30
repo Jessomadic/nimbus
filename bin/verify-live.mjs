@@ -50,7 +50,7 @@ try{
     const first=await api('/api/tasks','POST',value),second=await api('/api/tasks','POST',value);must(first.runId===second.id&&second.replayed,'Request was duplicated');const r=await wait(first.runId);must(r.status==='done',r.last_error||r.status);return{runId:first.runId,replayed:second.replayed};
   });
   await check('resources remain below the configured ceiling',async()=>{const runtime=await api('/api/runtime'),ceiling=runtime.configuration.resourceCeiling;must(receipt.samples.length>0,'No resource samples were collected');must(receipt.samples.every(s=>s.ram<ceiling&&s.vram?.every(v=>v<ceiling)),'A resource sample exceeded its ceiling');return{ceiling,samples:receipt.samples.length,peakRam:Math.max(...receipt.samples.map(s=>s.ram)),peakVram:Math.max(...receipt.samples.flatMap(s=>s.vram||[]))};});
-  await check('encrypted backup produces an archive',async()=>{const r=await api('/api/backup','POST',{});must(r.ok,r.error);must(fs.existsSync(r.file)&&r.size>0,'Backup archive missing');return r;});
+  await check('a backup is saved, checked and listed',async()=>{await api('/api/backup','POST',{});let b;do{await new Promise(r=>setTimeout(r,3000));b=await api('/api/backup');}while(b.running);must(b.last?.ok,b.last?.error||(b.last?.problems||[]).join('. '));must(b.list.some(x=>x.run===b.last.run&&x.state==='good'),'The backup is not in the list');return b.last;});
 }finally{
   clearInterval(sampler);fixture.closeAllConnections();await new Promise(r=>fixture.close(r));receipt.finishedAt=new Date().toISOString();receipt.finished=true;receipt.passed=receipt.checks.filter(c=>c.pass).length;receipt.total=receipt.checks.length;save();console.log(JSON.stringify({receipt:out,passed:receipt.passed,total:receipt.total}));
 }

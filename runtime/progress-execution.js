@@ -7,6 +7,10 @@ function semanticStatus(value){
 export function observeProgress(state,name,args,result,{childProgress=null,ownedChildWaiting=false}={}) {
   // Runner-authoritative passive waiting does not accumulate a loop exclusion.
   if(name==='worker_result'&&ownedChildWaiting)return;
+  // Waiting for a command that still runs is no loop either (task 3240 was stopped three minutes into a test run that prints only at
+  // its end). It cannot go on for ever: the command has its own time limit, and each question waits for something new (terminals.js).
+  // Reading the same part of the output again and again still counts.
+  if(name==='write_stdin'&&result?.status==='running'&&!args?.chars&&!args?.terminate&&!(Number(args?.offset)&&result.output))return;
   // JSON-safe checkpoint fields; only identical malformed read observations count.
   if(name==='read_file'&&result?.code==='missing_path'){
     const malformedFingerprint=createHash('sha256').update(JSON.stringify([args,result])).digest('hex');

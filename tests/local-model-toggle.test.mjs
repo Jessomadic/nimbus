@@ -35,6 +35,7 @@ test('desktop and phone: persisted switch, narrow immediate save, authoritative 
     await page.route('**/*',async route=>{
       const u=new URL(route.request().url());
       if(u.hostname==='toggle.test'&&u.pathname==='/runtime.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('../public/runtime.js',import.meta.url),'utf8')});
+      if(u.hostname==='toggle.test'&&u.pathname==='/voice-ui.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('../public/voice-ui.js',import.meta.url),'utf8')});
       if(u.hostname==='toggle.test'&&u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<main></main>'});
       return route.abort();
     });

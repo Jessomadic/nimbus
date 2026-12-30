@@ -11,6 +11,7 @@ test('Lumos tool calls naming the retired Hermes home are refused with the Nimbu
     {edits:[{operation:'update',path:'F:\\Projects\\Lumos\\HermesPilot\\home\\scripts\\weather_check.py'}]},
     {path:'F:/Projects/Lumos/HermesPilot/home/memories/MEMORY.md'},
     {command:'cd f:\\projects\\lumos\\hermespilot\\home\\scripts'},
+    {path:'F:\\Nimbus\\data\\hermes\\HermesPilot\\home\\data\\tracker.sqlite3'},{command:'type f:/nimbus/data/hermes/HermesPilot/home/.env'},{path:'F:\\Projects\\Lumos-old\\HermesPilot\\home\\SOUL.md'},
     {path:'C:\\Users\\Example User\\Documents\\HermesPilot\\home\\data\\x.sqlite3'},
   ]){
     const e=lumosHermesHomeError(args,home);
@@ -25,7 +26,7 @@ test('the guard leaves the Nimbus home, the shared integrations runtime and look
     {path:home+'\\data\\tracker.sqlite3'},
     {command:'python F:\\Projects\\Lumos\\HermesPilot\\integrations\\knowledge_tools\\run.py'},
     {path:'F:\\Projects\\Lumos\\HermesPilot\\home-notes.txt'},
-    {path:'F:\\Projects\\Lumos\\HermesPilot\\homework'},
+    {path:'F:\\Projects\\Lumos\\HermesPilot\\homework'},{command:'python F:\\Nimbus\\data\\hermes\\HermesPilot\\integrations\\knowledge_tools\\run.py'},
     {text:'hello'},undefined,
   ])assert.equal(lumosHermesHomeError(args,home),null,JSON.stringify(args));
 });

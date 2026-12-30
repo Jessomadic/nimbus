@@ -11,7 +11,7 @@ Nimbus includes 48 specialist tools within its 67-tool native registry. Every bu
 | Builder | `code_search`, `project_map`, `run_checks`, `dependency_graph`, `text_statistics` |
 | Reviewer | `git_diff`, `change_impact`, `security_scan`, `code_search` |
 | Architect | `project_map`, `dependency_graph`, `change_impact` |
-| QA Engineer | `test_discover`, `run_checks`, `change_impact`, `health_probe`, `log_read` |
+| QA Engineer | `test_discover`, `run_checks`, `change_impact`, `try_faults`, `health_probe`, `log_read` |
 | Security Reviewer | `security_scan`, `dependency_graph`, `git_diff`, `connector_inventory`, `file_manifest` |
 | Windows Operator | `host_snapshot`, `process_inspect`, `service_inspect`, `health_probe`, `log_read`, `file_manifest` |
 | Automation Engineer | `automation_schedule`, `health_probe`, `log_read`, `task_history`, `connector_inventory` |
@@ -73,6 +73,10 @@ Inputs: `path`; `files` (required); `maxFiles`.
 Discover test files and configured npm scripts, Python test configuration, and CI workflow files without running them. Reports exact executable test paths and runner hints, including whether inventory limits were reached.
 
 Inputs: `path`; `maxFiles`.
+
+### `try_faults`
+
+Builds deliberate faults into temporary copies of a finished program and reports those that no test notices. See [STRICT-CHECKS.md](STRICT-CHECKS.md).
 
 ### `run_checks`
 

@@ -23,7 +23,7 @@ async function repository(t){
 }
 
 test('engineering registry has unique schemas and gives every engineering/GitHub role a specialist',()=>{
-  const names=tools.map(tool=>tool.function.name);assert.equal(names.length,14);assert.equal(new Set(names).size,names.length);
+  const names=tools.map(tool=>tool.function.name);assert.equal(names.length,15);assert.equal(new Set(names).size,names.length);
   for(const tool of tools)assert.equal(tool.function.parameters.additionalProperties,false);
   for(const role of ['builder','reviewer','architect','qa-engineer','security-reviewer','github-coordinator','github-sync','github-commits','github-push','github-pull-requests','github-actions']){
     assert.ok(roleTools[role]?.length,role);assert.ok(roleTools[role].every(name=>names.includes(name)));

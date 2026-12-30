@@ -41,6 +41,8 @@ for (let i = 0; i < nativeCalls; i++) {
     ? { type: 'tool_result', tool_use_id: 'native-' + i, content: 'file contents' }
     : { type: 'tool_result', tool_use_id: 'native-' + i, is_error: true, content: '<tool_use_error>Error: No such tool available: Read</tool_use_error>' }] } });
 }
+// A model that produces nothing for a while (outside any tool call).
+if (mode === 'silent') await new Promise(resolve => setTimeout(resolve, 3000));
 const client = new Client({ name: 'fake-claude', version: '1' });
 await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...process.env, ...server.env } }));
 const { tools } = await client.listTools();

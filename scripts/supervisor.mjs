@@ -1,14 +1,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
-const ROOT=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+import { spawn, execFileSync } from 'node:child_process';
+const SELF=fileURLToPath(import.meta.url);
+const ROOT=path.dirname(path.dirname(SELF));
 const DATA=path.resolve(process.env.NIMBUS_DATA||path.join(ROOT,'data'));
 fs.mkdirSync(DATA,{recursive:true});
 const lock=path.join(DATA,'supervisor.lock'),stop=path.join(DATA,'stop.request');
+// A pid that is alive is not enough: a lock left by a shutdown or crash keeps its
+// pid, and after a reboot Windows may give that pid to an unrelated process.
+// Same rule as Start-Nimbus.ps1 -Automatic and Supervision.cs: the lock is live
+// only while its pid is a node.exe whose command line runs this supervisor.mjs.
+function liveSupervisor(pid){
+  if(!Number.isInteger(pid)||pid<=0)return false;
+  try{process.kill(pid,0);}catch(e){if(e.code!=='EPERM')return false;}
+  try{
+    if(process.platform==='win32'){
+      const ps=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const out=execFileSync(ps,['-NoProfile','-NonInteractive','-Command',
+        `$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}';if($p){[Console]::Out.Write($p.Name+[char]10+$p.CommandLine)}`],
+        {encoding:'utf8',windowsHide:true,timeout:30000});
+      if(!out)return false;
+      const [name,...rest]=out.split('\n');
+      return name.toLowerCase()==='node.exe'&&rest.join('\n').toLowerCase().includes(SELF.toLowerCase());
+    }
+    if(process.platform==='linux')return fs.readFileSync(`/proc/${pid}/cmdline`,'utf8').split('\0').includes(SELF);
+  }catch(e){if(e.code==='ENOENT')return false;}
+  // The process could not be inspected: keep the conservative answer.
+  return true;
+}
 if(fs.existsSync(lock)){
-  const old=JSON.parse(fs.readFileSync(lock,'utf8'));let alive=false;try{process.kill(old.pid,0);alive=true;}catch(e){if(e.code==='EPERM')alive=true;}
-  if(alive){console.log('Nimbus is already supervised.');process.exit(0);}fs.unlinkSync(lock);
+  let old={};try{old=JSON.parse(fs.readFileSync(lock,'utf8'));}catch{}
+  if(liveSupervisor(old.pid)){console.log('Nimbus is already supervised.');process.exit(0);}
+  fs.unlinkSync(lock);
 }
 fs.writeFileSync(lock,JSON.stringify({pid:process.pid,root:ROOT}),{flag:'wx'});
 let child,stopping=false;

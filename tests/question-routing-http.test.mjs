@@ -6,6 +6,14 @@ import {QuestionRouter} from '../runtime/question-routing.js';
 import {registerQuestionRoutes} from '../runtime/question-http.js';
 import {renderQuestionCard} from '../public/question-card.js';
 
+const ownerQuestions=[{
+ question:'Where should Nimbus save the report?',
+ options:[
+  {label:'Team folder',description:'Make the report visible to the whole team.'},
+  {label:'Personal folder',description:'Keep the report in your own workspace.'}
+ ]
+}];
+
 async function fixture(t){
  const db=new DatabaseSync(':memory:');db.exec(`CREATE TABLE bots(id INTEGER PRIMARY KEY,template TEXT,name TEXT);INSERT INTO bots VALUES(22,'orchestrator','Orchestrator'),(2,'builder','Builder');
  CREATE TABLE runs(id INTEGER PRIMARY KEY,bot_id INTEGER,parent_run INTEGER,status TEXT,source TEXT,thread TEXT,checkpoint TEXT);INSERT INTO runs VALUES(930,22,NULL,'running','api','bot:22','{}'),(956,2,930,'waiting_input','api','bot:2','{}'),(1000,22,NULL,'queued','api','bot:22','{}');
@@ -23,12 +31,12 @@ async function fixture(t){
 
 test('real HTTP human inbox excludes coordinator-only questions; escalation and answer retain actor, version and idempotency',async t=>{
  const s=await fixture(t);assert.deepEqual((await s.request('/api/questions')).value,[]);assert.equal((await s.request('/api/questions/inbox')).value[0].id,s.ticket.id);
- const escalated=s.router.escalate({questionId:s.ticket.id,expectedVersion:s.ticket.version,reason:'The owner preference is not recorded'},{runId:930,botId:22});
- assert.equal((await s.request('/api/questions')).value[0].audience,'human');
- const body={answers:['Second'],expectedVersion:escalated.version,idempotencyKey:'fixture-human-answer'};
- const answer=await s.request('/api/questions/'+s.ticket.id+'/answer',{method:'POST',body});assert.equal(answer.status,200);assert.equal(answer.value.answerActor.kind,'human');assert.equal(answer.value.answerActor.principal,'fixture-owner');
+ const escalated=s.router.escalate({questionId:s.ticket.id,expectedVersion:s.ticket.version,reason:'The report destination is not recorded',ownerQuestions},{runId:930,botId:22});
+ const [ticket]=(await s.request('/api/questions')).value;assert.equal(ticket.audience,'human');assert.deepEqual(ticket.questions,ownerQuestions);
+ const body={answers:['Personal folder'],expectedVersion:escalated.version,idempotencyKey:'fixture-human-answer'};
+ const answer=await s.request('/api/questions/'+s.ticket.id+'/answer',{method:'POST',body});assert.equal(answer.status,200);assert.equal(answer.value.answerActor.kind,'human');assert.equal(answer.value.answerActor.principal,'fixture-owner');assert.deepEqual(answer.value.answers,body.answers);
  assert.deepEqual((await s.request('/api/questions/'+s.ticket.id+'/answer',{method:'POST',body})).value,answer.value);
- assert.equal((await s.request('/api/questions/'+s.ticket.id+'/answer',{method:'POST',body:{...body,answers:['First'],idempotencyKey:'another'}})).status,409);
+ assert.equal((await s.request('/api/questions/'+s.ticket.id+'/answer',{method:'POST',body:{...body,answers:['Team folder'],idempotencyKey:'another'}})).status,409);
  assert.deepEqual((await s.request('/api/questions')).value,[]);assert.equal(s.q("SELECT count(*) AS n FROM task_question_events WHERE event='answered'").get().n,1);
 });
 
@@ -56,7 +64,7 @@ test('dashboard question cards show actual origin/actor and only present automat
  const q={questionId:6,version:2,status:'pending',audience:'coordinator',originRunId:956,coordinatorRunId:930,questions:[{question:'Choose <script>bad</script>',options:['A" onclick="bad']}],interactive:false};
  const child=renderQuestionCard(q);assert.doesNotMatch(child,/<textarea|<button|<script>/);assert.match(child,/Orchestrator is reviewing/);assert.match(child,/task #956/);
  const coordinator=renderQuestionCard({...q,interactive:true});assert.match(coordinator,/<details[^>]*><summary>Answer yourself/);assert.doesNotMatch(coordinator,/Your input is needed/);
- const escalated=renderQuestionCard({...q,interactive:true,audience:'human',transportStatus:'not_sent_disabled'});assert.match(escalated,/Your input is needed/);assert.match(escalated,/data-question-version="2"/);assert.match(escalated,/External message delivery is not connected/);assert.doesNotMatch(renderQuestionCard({...q,audience:'human'}),/<textarea/);
+ const escalated=renderQuestionCard({...q,interactive:true,audience:'human',questions:ownerQuestions,transportStatus:'not_sent_disabled'});assert.match(escalated,/Your input is needed/);assert.match(escalated,/data-question-version="2"/);assert.match(escalated,/Recommended/);assert.match(escalated,/data-question-other/);assert.doesNotMatch(escalated,/External message delivery/);assert.doesNotMatch(renderQuestionCard({...q,audience:'human',questions:ownerQuestions}),/<textarea/);
  assert.match(renderQuestionCard({...q,status:'answered',answers:['Safe <answer>'],answerActor:{kind:'coordinator'}}),/Answered by Orchestrator/);assert.match(renderQuestionCard({...q,status:'answered',answers:['Owner answer'],answerActor:{kind:'human'}}),/Answered by owner/);
  const admin=renderQuestionCard({...q,status:'answered',answers:['Administrative reply'],answerActor:{kind:'human',principal:'local-admin'}});assert.match(admin,/Answered by local administrator/);assert.match(admin,/approval decided/);assert.doesNotMatch(admin,/Answered by you/);assert.match(renderQuestionCard({...q,status:'answered',answers:['Reply'],answerActor:{kind:'human',principal:'<owner>'}}),/Answered by &lt;owner&gt;/);
 });

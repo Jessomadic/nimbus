@@ -11,10 +11,11 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {config,saveConfig} from '../runtime/config.js';
 import {effectTransportHash} from '../runtime/mcp-scope.js';
+import {lumosFolder} from '../runtime/lumos-folder.js';
 
 const argv=process.argv.slice(2),apply=argv.includes('--apply'),botArg=argv.indexOf('--bot');
 const botId=botArg>=0?Number(argv[botArg+1]):config().lumos.botId;
-const PY='F:/Projects/Lumos/HermesPilot/integrations/.venv/Scripts/python.exe',CONFIG='F:/Projects/Lumos/HermesPilot/home/config.yaml';
+const PY=lumosFolder('HermesPilot/integrations/.venv/Scripts/python.exe'),CONFIG=lumosFolder('HermesPilot/home/config.yaml');
 // Not migrated in the first cutover: Notion needs an OAuth sign-in Nimbus cannot
 // refresh yet; Google personal never completed its sign-in under Hermes.
 const SKIP={notion:'remote OAuth server; needs a Nimbus OAuth sign-in (MCP team)','google-personal':'sign-in never completed under Hermes'};
@@ -26,9 +27,9 @@ const entries={},report=[];
 if(Number.isSafeInteger(botId)&&botId>0)hermes.memory={command:PY,args:['-B','F:/Nimbus/integration/lumos-memory/server.py','--home','F:/Nimbus/data/lumos/home','--render',`F:/Nimbus/data/bots/${botId}/MEMORY.md`],cwd:'F:/Nimbus/integration/lumos-memory'};
 // Desktop control, as Hermes's computer_use toolset: the same cua-driver binary
 // over MCP stdio, with its anonymous telemetry turned off.
-hermes.computer={command:'F:/Projects/Lumos/HermesPilot/home/tools/cua-driver-0.21.0-win32-x64/cua-driver.exe',args:['mcp'],env:{CUA_DRIVER_RS_TELEMETRY_ENABLED:'0'},timeout:60};
+hermes.computer={command:lumosFolder('HermesPilot/home/tools/cua-driver-0.21.0-win32-x64/cua-driver.exe'),args:['mcp'],env:{CUA_DRIVER_RS_TELEMETRY_ENABLED:'0'},timeout:60};
 // Keyless web search (Hermes used ddgs): integration/lumos-web-search on the Hermes runtime venv.
-hermes['web-search']={command:'F:/Projects/Lumos/HermesPilot/home/installs/197ef5a7e9425972/environments/06e28757f5964e7d872bb45914df9450/venv/Scripts/python.exe',args:['-B','F:/Nimbus/integration/lumos-web-search/server.py'],cwd:'F:/Nimbus/integration/lumos-web-search'};
+hermes['web-search']={command:lumosFolder('HermesPilot/home/installs/197ef5a7e9425972/environments/06e28757f5964e7d872bb45914df9450/venv/Scripts/python.exe'),args:['-B','F:/Nimbus/integration/lumos-web-search/server.py'],cwd:'F:/Nimbus/integration/lumos-web-search'};
 // Only these driver tools are offered (Hermes exposed a similar curated set).
 const ALLOW={'lumos-computer':['list_apps','list_windows','get_window_state','get_desktop_state','get_screen_size','get_cursor_position','get_accessibility_tree','zoom','verify_state','click','double_click','right_click','drag','type_text','press_key','hotkey','set_value','scroll','move_cursor','bring_to_front','launch_app']};
 const EFFECTS={'lumos-web-search':{web_search:'read'},'lumos-memory':{memory:'write',fact_store:'write',fact_feedback:'write',session_search:'read'}};

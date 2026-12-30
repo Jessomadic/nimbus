@@ -14,7 +14,7 @@ const inventory=Object.fromEntries(['runner.js','runtime/journal.js','runtime/to
 function verify(){ for(const [p,h] of Object.entries(inventory)) assert.equal(digest(path.join(candidate,p)),h,p); }
 verify();
 mock.module(url('runtime/router.js'),{namedExports:{chooseRoute:async()=>({tier:'local',reason:'independent isolated provider',effort:'low'}),cloudFallbackTier:()=>null}});
-mock.module(url('runtime/local.js'),{namedExports:{localChat:async(m,o)=>{seen.push(structuredClone(m));return behavior(m,o)}}});
+mock.module(url('runtime/local.js'),{namedExports:{localChat:async(m,o)=>{seen.push(structuredClone(m));return behavior(m,o)},releaseLocalSession:()=>{}}});
 const {q,db}=await import(url('db.js'));
 const actualTools=await import(url('runtime/tools.js'));
 mock.module(url('runtime/tools.js'),{namedExports:{...actualTools,buildTools:async()=>({tools:[{type:'function',function:{name:'fixture_effect',parameters:{type:'object',properties:{}}}}],bindings:new Map(),errors:[]}),executeTool:async()=>{effects++;return {retained:'independent-completed-effect',sequence:effects}}}});

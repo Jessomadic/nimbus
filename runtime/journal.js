@@ -44,7 +44,8 @@ export async function journalTool({ id, runId, name, args, execute, signal }) {
     let result = {error:'Tool outcome could not be safely recorded. Inspect before resuming; no replay.',uncertain:true};
     if (!resultReturned) {
       try {
-        const uncertain = error.uncertain === true || error instanceof UncertainAction || signal?.aborted || /timeout|timed out|disconnect|ECONNRESET|fetch failed/i.test(error.message);
+        // Waiting for a delegated task only reads; cut off by a restart, it changed nothing.
+        const uncertain = name === 'worker_result' && signal?.reason?.shutdown ? false : error.uncertain === true || error instanceof UncertainAction || signal?.aborted || /timeout|timed out|disconnect|ECONNRESET|fetch failed/i.test(error.message);
         result = JSON.parse(encodeRedacted({ error: error.message, uncertain, ...(error.hostDenied?{denied:true}:{}), ...(error.evidence!==undefined?{evidence:error.evidence}:{}) }));
       } catch {
         // Error metadata can itself be cyclic, BigInt or a throwing getter.

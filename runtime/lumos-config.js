@@ -13,5 +13,5 @@ export function loadLumosRoute(l,{read=file=>fs.readFileSync(file,'utf8')}={}){
     ||owner.bot_handle!==bridge.sender_handle||!allowed||typeof allowed!=='object'||allowed.address!==address
     ||Object.keys(bridge.allowed_chats||{}).length!==1)throw new Error('OpenBubbles allowlist no longer matches the approved chat');
   if(typeof bridge.api_token!=='string'||bridge.api_token.length<24)throw new Error('OpenBubbles token is missing or unexpectedly short');
-  return Object.freeze({chat,owner:owner.owner_handle,bot:owner.bot_handle,token:bridge.api_token});
+  return Object.freeze({chat,owner:owner.owner_handle,bot:owner.bot_handle,token:bridge.api_token,direct:true});
 }

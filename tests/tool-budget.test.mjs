@@ -1,7 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chargeToolAttempt, toolBudgetFeedback } from '../runtime/tool-budget.js';
+import { assignmentBudget, assignmentLimit, chargeToolAttempt, toolBudgetFeedback } from '../runtime/tool-budget.js';
 
+test('delegated limits constrain progress mode without relaxing stricter host limits',()=>{
+  const workers={maxSteps:32,executionMode:'progress'};
+  assert.equal(assignmentLimit('Review the candidate. Steps (max 40 actions): inspect.'),40);
+  assert.equal(assignmentLimit('Max 55 actions.',25),25);
+  assert.equal(assignmentLimit('timed out after 713 actions'),null);
+  assert.equal(assignmentLimit('Inspect the work',15),15);
+  for (const invalid of [0,-1,0.5,NaN,Infinity,'30',null]) assert.throws(()=>assignmentLimit('task',invalid),/maxActions/);
+  assert.equal(assignmentBudget(workers,null),workers);
+  assert.equal(assignmentBudget({...workers,executionMode:'bounded'},40).maxSteps,32);
+  const limits=assignmentBudget(workers,40);
+  let state={};
+  for(let n=0;n<40;n++){
+    chargeToolAttempt(state,'exec_command',limits);
+    if(n===20)state=JSON.parse(JSON.stringify(state));
+  }
+  assert.match(toolBudgetFeedback(state,limits),/0 of 40 action/);
+  assert.equal(chargeToolAttempt(state,'worker_result',limits).actionsUsed,40);
+  assert.throws(()=>chargeToolAttempt(state,'exec_command',limits),e=>e.budget.notExecuted && e.code==='tool_budget_exhausted');
+  assert.equal(state.totalActionSteps,40);
+});
 const options = { maxSteps: 32 };
 function exhausted(fn) {
   let error;

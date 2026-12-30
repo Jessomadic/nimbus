@@ -9,6 +9,7 @@ import * as localModule from './local.js';
 import {openaiCatalogTiers} from './plan-models.js';
 import {isClaudeTier,backendOf,tierLabel,effectiveWaterfall,customWaterfall,tierOfModel} from './provider-catalog.js';
 import {formatReset,codexWindowBlock} from './provider-limits.js';
+import {agentSettings} from './delegation-rules.js';
 export {codexWindowBlock};
 
 // Paid usage (Claude extra usage, purchased Codex credits) needs the global switch or the agent's own.
@@ -93,7 +94,7 @@ export async function tierAvailability(tier,snap,{allowPaid=false}={}){
 // For GET /api/bots/:id/waterfall and /waterfall.
 // `effective` is the order a run walks; `status` also lists the sources the default order leaves out.
 export async function waterfallStatus(bot,{c=config(),snap}={}){
-  snap??=await providerSnapshot(c);
+  c=agentSettings(bot?.id,c);snap??=await providerSnapshot(c);
   const {all,effective}=runWaterfall(bot,snap),allowPaid=paidAllowed(bot,c),status=[];
   for(const tier of all)status.push({tier,label:tierLabel(tier),...await tierAvailability(tier,snap,{allowPaid})});
   return {custom:customWaterfall(bot),effective,status,allowPaid};

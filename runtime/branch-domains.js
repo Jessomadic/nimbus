@@ -3,7 +3,7 @@ import fs from 'node:fs';import path from 'node:path';import{createHash}from'nod
 export const domainTables=['runs','tool_calls','approvals','messages','task_events','task_requests','run_context','message_requests',
 'project_continuations','project_silence_recovery','project_lifecycle_owners','project_lifecycle_owner_events',
 'tool_development_requests','tool_development_stages','tool_development_stage_history','tool_development_recoveries','tool_development_watchers','tool_development_checks','tool_development_keys','tool_development_retries',
-'project_handoff_reservations','project_handoff_events','project_handoff_bindings','task_questions','task_question_routes','task_question_outbox','task_question_attention','task_question_attention_members','task_question_events','task_question_commands','child_context'];
+'project_handoff_reservations','project_handoff_events','project_handoff_bindings','task_questions','task_question_routes','task_question_outbox','task_question_attention','task_question_attention_members','task_question_host_recovery','task_question_events','task_question_commands','child_context'];
 const runKeys=['run_id','child_run','parent_run','leader_run_id','previous_leader_run_id','origin_run_id','requester_run_id','task_id','coordinator_run_id','original_coordinator_run_id','successor_run_id'];
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const fail=s=>{throw Error(s)};

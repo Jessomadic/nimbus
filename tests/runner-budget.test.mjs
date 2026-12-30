@@ -161,6 +161,7 @@ test('local inference receives mid-request context before its next model step an
     res.setHeader('content-type','application/json');
     if(req.url==='/api/health'){res.end('{"status":"healthy"}');return;}
     if(req.url==='/v1/models'){res.end(JSON.stringify({object:'list',data:[{id:'context-local-fixture',object:'model',owned_by:'unsloth-studio',loaded:true,max_context_length:131072,context_length:131072}]}));return;}
+    if(req.url.startsWith('/api/inference/sampling-defaults')){res.statusCode=404;res.end('{}');return;}
     if(req.url==='/v1/status'){res.end(JSON.stringify({active_model:'context-local-fixture',loaded:['context-local-fixture'],context_length:131072,max_context_length:131072,supports_tools:true,load_in_flight:false}));return;}
     let raw='';for await(const chunk of req)raw+=chunk;
     const input=JSON.parse(raw);requests.push(input);
@@ -180,6 +181,74 @@ test('local inference receives mid-request context before its next model step an
     assert.equal(requests.length,2);assert.ok(requests[1].messages.some(m=>m.role==='user'&&m.content==='LOCAL_CONTEXT_MARKER'));
     assert.equal(calls(runId).length,1);assert.equal(calls(runId)[0].state,'done');assert.equal(eventRows(runId,'task.stopped').length,0);
   }finally{releaseFirst();saveConfig({local:{enabled:false}});server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+test('local recovery skips the replay and dependent batch, then accepts a different action and a final',async t=>{
+  const requests=[];
+  const tool=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}});
+  const server=http.createServer(async(req,res)=>{
+    const model='recovery-fixture';
+    const send=data=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(data));};
+    if(req.url==='/api/health')return send({status:'healthy'});
+    if(req.url==='/v1/models')return send({data:[{id:model,loaded:true,context_length:131072,max_context_length:131072}]});
+    if(req.url==='/v1/status')return send({active_model:model,loaded:[model],context_length:131072,max_context_length:131072,supports_tools:true});
+    if(req.url!=='/v1/chat/completions')return send({});
+    let raw='';for await(const chunk of req)raw+=chunk;
+    const n=requests.push(JSON.parse(raw));
+    const calls=n<=3?[tool('read'+n,'read_file',{path:'long-directory/'.repeat(10)+'report/missing.txt',offset:4100})]:n===4?[tool('plan','update_plan',{steps:[{step:'Report missing evidence',status:'completed'}]})]:[];
+    if(n===3)calls.push(tool('dependent','write_file',{path:'should-not-run',content:'x'}));
+    const message=calls.length?{role:'assistant',content:null,tool_calls:calls}:{role:'assistant',content:'Evidence missing'};
+    send({model,choices:[{message,finish_reason:calls.length?'tool_calls':'stop'}],usage:{prompt_tokens:3,completion_tokens:1}});
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const {config}=await import('../runtime/config.js');
+  const previous=config();
+  t.after(async()=>{saveConfig({local:previous.local,workers:previous.workers});server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  saveConfig({workers:{executionMode:'progress'},local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'recovery-fixture',approvedModels:['recovery-fixture'],managed:{autoStart:false}}});
+  const botId=worker('Local recovery','child',{tools:['read_file','write_file','update_plan']});
+  q("UPDATE bots SET model='local' WHERE id=?").run(botId);
+  const id=runBot({botId,thread:'bot:'+botId,prompt:'Inspect missing.txt and report',source:'api'});
+  await waitFor(id,'done');
+  assert.equal(taskResult(id).reply,'Evidence missing');
+  assert.deepEqual(calls(id).map(t=>t.name).sort(),['read_file','read_file','update_plan']);
+  assert.equal(eventRows(id,'local.replay_skipped').length,1);
+  const trace=JSON.parse(q("SELECT body FROM messages WHERE run_id=? AND kind='trace'").get(id).body);
+  assert.equal(trace.steps[0].label,'Reading missing.txt in report, from character 4,100');
+  assert.doesNotMatch(trace.steps[0].text,/missing.txt/);
+  assert.equal(trace.steps.filter(s=>s.state==='skipped').length,1);
+  assert.equal(fs.existsSync(path.join(botDir(botId),'should-not-run')),false);
+  assert.match(requests[2].messages.at(-1).content,/loop recovery/);
+  assert.match(requests[3].messages.at(-1).content,/skipped a duplicate/);
+  assert.equal(requests[3].tools.some(t=>t.function.name==='read_file'),false);
+  assert.equal(requests[4].tools.some(t=>t.function.name==='read_file'),true);
+});
+test('a local answer that is cut off or has a broken tool call leads to a smaller step; only repeated ones pause the task',async t=>{
+  const requests=[],model='cutoff-fixture';let mode='recover';
+  const call=(name,args)=>[{id:'c'+requests.length,type:'function',function:{name,arguments:args}}];
+  const server=http.createServer(async(req,res)=>{
+    const send=data=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(data));};
+    if(req.url==='/api/health')return send({status:'healthy'});
+    if(req.url==='/v1/models')return send({data:[{id:model,loaded:true,context_length:131072,max_context_length:131072}]});
+    if(req.url==='/v1/status')return send({active_model:model,loaded:[model],context_length:131072,max_context_length:131072,supports_tools:true});
+    if(req.url!=='/v1/chat/completions')return send({});
+    let raw='';for await(const chunk of req)raw+=chunk;const n=requests.push(JSON.parse(raw));
+    const cut={message:{role:'assistant',content:'',reasoning_content:'x'.repeat(20000)+'PLAN: three functions',tool_calls:call('write_file','{"path":"big.txt","content":"half a fi')},finish_reason:'length'};
+    const answer=mode==='always'||n===1?cut:n===2?{message:{role:'assistant',content:null,tool_calls:call('write_file','{"path":')},finish_reason:'tool_calls'}:
+      n===3?{message:{role:'assistant',content:'',reasoning_content:'NOTES: only thinking'},finish_reason:'stop'}:n===4?{message:{role:'assistant',content:null,tool_calls:call('write_file',JSON.stringify({path:'small.txt',content:'part one'}))},finish_reason:'tool_calls'}:{message:{role:'assistant',content:'Written in parts'},finish_reason:'stop'};
+    send({model,choices:[answer],usage:{prompt_tokens:3,completion_tokens:7}});
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const {config}=await import('../runtime/config.js'),previous=config();
+  t.after(async()=>{saveConfig({local:previous.local,workers:previous.workers});server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  saveConfig({workers:{executionMode:'progress'},local:{enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model,approvedModels:[model],managed:{autoStart:false}}});
+  const start=name=>{const botId=worker(name,'child',{tools:['write_file','update_plan']});q("UPDATE bots SET model='local',model_waterfall='[\"local\"]' WHERE id=?").run(botId);return [botId,runBot({botId,thread:'bot:'+botId,prompt:'Write the file',source:'api'})];};
+  const [botId,id]=start('Cut-off recovery');await waitFor(id,'done');
+  assert.equal(taskResult(id).reply,'Written in parts');assert.deepEqual(calls(id).map(c=>c.name),['write_file']);
+  assert.equal(fs.existsSync(path.join(botDir(botId),'big.txt')),false,'nothing of a cut-off call runs');assert.equal(fs.readFileSync(path.join(botDir(botId),'small.txt'),'utf8'),'part one');
+  const first=requests[1].messages.at(-1).content;assert.match(first,/cut off/);assert.match(first,/write_file call/);assert.match(first,/only the first one now/);assert.ok(first.length<1500);
+  const thought=requests[1].messages.at(-2);assert.equal(thought.role,'assistant');assert.equal(thought.reasoning_content.length,20021,'the whole thinking goes back, not only its end');assert.match(thought.reasoning_content,/PLAN: three functions$/);
+  assert.match(requests[2].messages.at(-1).content,/not valid JSON/);assert.match(requests[3].messages.at(-1).content,/only thinking/);assert.equal(requests[3].messages.at(-2).reasoning_content,'NOTES: only thinking');assert.equal(eventRows(id,'local.cut_off').length,3);
+  assert.deepEqual(requests.map(r=>r.chat_template_kwargs?.enable_thinking),[undefined,undefined,undefined,false,undefined],'thinking stays on, so the server can use what it has read; off is the last resort, and a good step resets it');
+  mode='always';requests.length=0;const [,stuck]=start('Cut-off again and again');await waitFor(stuck,'paused');assert.equal(requests.length,5,'four smaller steps are asked for, then it pauses');
 });
 async function pausedFixture(name,mode='held'){
   const targetBotId=worker(name+' child','child'),botId=worker(name,mode,{targetBotId,template:'orchestrator'}),runId=runBot({botId,thread:'bot:'+botId,prompt:'Retain exact bounded fixture progress',source:'api',originRequestId:'source-'+name});await waitFor(runId,'paused');return{botId,targetBotId,runId};
@@ -222,6 +291,15 @@ test('Explicit checkpoint refresh backs up exact evidence, loads the current bri
   const done=await waitFor(f.runId,'done');assert.equal(done.reply,'RESUMED_WITH_RETAINED_EVIDENCE');assert.equal(done.budget.actionsUsed,0);assert.equal(done.budget.attemptsUsed,0);assert.equal(done.budget.continuation,1);assert.deepEqual(calls(f.runId),journalBefore);const thread=captures(f.botId).filter(row=>row.kind==='thread').at(-1);assert.match(thread.instructions,/CURRENT_AUTHORIZED_COORDINATION_INSTRUCTIONS/);assert.match(thread.instructions,/CURRENT_PRIVATE_MEMORY_ONLY/);assert.equal(checkpoint(f.runId).instructions.includes('ORIGINAL_FIXTURE_INSTRUCTIONS'),false);assert.equal(recovered[0].newInstructionsHash,createHash('sha256').update(checkpoint(f.runId).instructions).digest('hex'));
 });
 
+test('a changed assignment replaces the older notes of the host; an ordinary note leaves them',async()=>{
+  const f=await pausedFixture('Superseded notes');scenario(f.botId,{mode:'finish'});const notes=()=>JSON.parse(q('SELECT checkpoint FROM runs WHERE id=?').get(f.runId).checkpoint).messages.filter(m=>m.role==='user'&&/host/.test(m.content)).map(m=>m.content);
+  const again=options=>{resumeRun(f.runId,{reason:'Test',...options});q("UPDATE runs SET status='interrupted' WHERE id=?").run(f.runId);};
+  again({continuation:'The build is FINISHED. Do not assign building work.'});again({continuation:'Nothing changed, go on.'});
+  assert.equal(notes().filter(n=>/FINISHED|go on/.test(n)).length,2);
+  const with_=JSON.parse(q('SELECT checkpoint FROM runs WHERE id=?').get(f.runId).checkpoint);with_.messages.push({role:'user',content:'Nimbus coordinator task context (non-authoritative): the host says do NOT read, go on.'});q('UPDATE runs SET checkpoint=? WHERE id=?').run(JSON.stringify(with_),f.runId);
+  again({continuation:'The Builder repairs the build.',supersede:true});
+  const now=notes();assert.doesNotMatch(now.join('\n'),/FINISHED|go on/);assert.match(now.at(-1),/The Builder repairs the build/);assert.ok(now.some(n=>/older note stood here/.test(n)));
+});
 test('Default resume retains checkpoint instructions and receipts rather than silently changing the task brief',async()=>{
   const f=await pausedFixture('Default retained instructions'),before=checkpoint(f.runId),journal=calls(f.runId);q('UPDATE bots SET instructions=? WHERE id=?').run('UNREQUESTED_REFRESH_MUST_NOT_APPEAR',f.botId);scenario(f.botId,{mode:'finish',reply:'DEFAULT_RESUME_DONE'});resumeRun(f.runId);const done=await waitFor(f.runId,'done');assert.equal(done.reply,'DEFAULT_RESUME_DONE');assert.equal(checkpoint(f.runId).instructions,before.instructions);assert.deepEqual(calls(f.runId),journal);assert.equal(eventRows(f.runId,'checkpoint.recovered').length,0);assert.equal(fs.existsSync(path.join(process.env.NIMBUS_DATA,'checkpoints',String(f.runId))),false);const thread=captures(f.botId).filter(row=>row.kind==='thread').at(-1);assert.doesNotMatch(thread.instructions,/UNREQUESTED_REFRESH_MUST_NOT_APPEAR/);
 });

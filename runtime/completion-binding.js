@@ -1,9 +1,13 @@
+import {reviews} from './citations.js';
 import {compileRequiredCompletion} from './required-completion.js';
 import {inspectDelegatedCompletion} from './delegated-completion.js';
 import {ensureDelegationScopeSchema} from './delegation-scope.js';
+const roleOf=(db,botId)=>{try{return db.prepare('SELECT template FROM bots WHERE id=?').get(botId)?.template;}catch{return undefined;}};
 const fail=message=>{throw Object.assign(Error(message),{pause:true,code:'completion_setup_hold'});};
 export function ensureCompletionSchema(db){
  ensureDelegationScopeSchema(db);
+ if(!db.prepare('PRAGMA table_info(runs)').all().some(c=>c.name==='max_actions'))db.exec('ALTER TABLE runs ADD COLUMN max_actions INTEGER CHECK(max_actions IS NULL OR max_actions > 0)');
+ db.exec("CREATE TRIGGER IF NOT EXISTS assignment_limit_no_update BEFORE UPDATE OF max_actions ON runs WHEN OLD.max_actions IS NOT NEW.max_actions BEGIN SELECT RAISE(ABORT,'immutable assignment limit'); END;");
  if(!db.prepare('PRAGMA table_info(runs)').all().some(c=>c.name==='completion_required'))db.exec('ALTER TABLE runs ADD COLUMN completion_required INTEGER NOT NULL DEFAULT 0');
  db.exec(`CREATE TABLE IF NOT EXISTS completion_output_captures(run INTEGER PRIMARY KEY REFERENCES runs(id),evidence TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS completion_capture_no_update BEFORE UPDATE ON completion_output_captures BEGIN SELECT RAISE(ABORT,'immutable completion capture'); END;
@@ -43,7 +47,7 @@ export function finalizeCompletion(db,runId,state,signal){
  if(!['running','routing'].includes(run.status)||signal?.aborted)fail('Terminal completion conflict or stop');
  const denied=db.prepare("SELECT id FROM approvals WHERE run_id=? AND status IN ('denied','rejected') LIMIT 1").get(runId);
  if(denied)fail('Refusal retained; no replay');
- const result=inspectDelegatedCompletion({binding:state.delegatedCompletion,requiredCompletion:true,run,signal,rows:db.prepare('SELECT * FROM tool_calls WHERE run_id=? ORDER BY rowid').all(runId)});
+ const result=inspectDelegatedCompletion({binding:state.delegatedCompletion,requiredCompletion:true,run,signal,checkEvidence:reviews(roleOf(db,run.bot_id)),rows:db.prepare('SELECT * FROM tool_calls WHERE run_id=? ORDER BY rowid').all(runId)});
  if(!result.complete)fail(result.feedback);
  if(state.delegatedCompletion.contract.version===2)db.prepare('INSERT INTO completion_output_captures(run,evidence) VALUES (?,?)').run(runId,JSON.stringify({runId,parentRun:run.parent_run,receipts:result.receipts,files:result.files}));
  }

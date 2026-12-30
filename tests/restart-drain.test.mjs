@@ -88,3 +88,14 @@ test('ownership acquired between checks prevents restart for every ownership dim
  assert.equal(starts,0,dimension);assert.equal(holds,1,dimension);
  }
 });
+
+test('a task waiting only for the owner does not hold a restart, and nothing else is let through with it',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE runs(id INTEGER,status TEXT);CREATE TABLE tool_calls(run_id INTEGER,name TEXT,state TEXT);INSERT INTO runs VALUES(7,'waiting_input');INSERT INTO tool_calls VALUES(7,'request_user_input','running')");
+ const read=parked=>restartDrainStatus({q:s=>db.prepare(s),queues:()=>({workers:{active:0,queued:0}}),terminals:{active:()=>[]},parked});
+ assert.equal(read().ready,false);assert.equal(read(()=>[7]).ready,true);
+ db.exec("INSERT INTO tool_calls VALUES(7,'shell','running')");assert.equal(read(()=>[7]).counts.effects,1);
+ db.exec("DELETE FROM tool_calls WHERE name='shell';UPDATE runs SET status='running'");assert.equal(read(()=>[7]).counts.tasks,1);
+ db.exec("UPDATE runs SET status='waiting_input';INSERT INTO runs VALUES(8,'waiting_input')");assert.equal(read(()=>[7]).counts.tasks,1);
+ assert.throws(()=>read(()=>['7) OR (1=1']),/Invalid parked tasks/);db.close();
+});

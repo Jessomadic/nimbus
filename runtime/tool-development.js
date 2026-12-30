@@ -534,8 +534,6 @@ export class ToolDevelopment {
       if(maximum){this._block(request.id,'recovery_limit',`Automatic ${plan.kind==='continuation'?'build continuation':'repair'} limit reached (${used}/${maximum}). Completed work and evidence are retained. Review the remaining scope before continuing.`,{phase:stage.phase,kind:plan.kind,attempts:used,limit:maximum});return true;}
       return false;
     }
-    const maintenance=await this.maintenance?.status(request.snapshot_id);
-    if(!maintenance||maintenance.pending||['validating','restart_pending'].includes((maintenance.snapshot||maintenance).state))return false;
     const other=this.query("SELECT id FROM tool_development_requests WHERE id!=? AND status IN ('designing','building','testing','reviewing','validating','deploying') LIMIT 1").get(request.id);if(other)return false;
     const consumers=this.query('SELECT * FROM tool_development_watchers WHERE request_id=? AND consumer=1 AND cancelled=0').all(request.id);
     if(!consumers.some(item=>this._run(item.run_id)&&this._run(item.run_id).status!=='stopped'))return false;
@@ -546,6 +544,10 @@ export class ToolDevelopment {
       if(owner&&owner.stopped)return false;
     }
     if(this._progress() && consumers.some(item=>parsed(this._run(item.run_id)?.checkpoint,{})?.noProgress))return false;
+    // Last, because it looks at the whole program: asked every second for a request that nobody waits for, it stopped Nimbus for a third of a
+    // second each time, and with it the voice of Lumos (2026-12-29).
+    const maintenance=await this.maintenance?.status(request.snapshot_id);
+    if(!maintenance||maintenance.pending||['validating','restart_pending'].includes((maintenance.snapshot||maintenance).state))return false;
     const fingerprint=hash(canonical({sourceHash:maintenance.sourceHash,phase:stage.phase,kind:plan.kind,
       findings:[...(plan.findings||[])].map(s=>s.trim().replace(/\s+/g,' ')).sort()}));
     if(this._progress()){

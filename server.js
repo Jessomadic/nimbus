@@ -1,4 +1,7 @@
 import http from 'node:http';
+import {superviseBackup,startRestore,takeRestoreResult} from './runtime/backup-supervisor.mjs';
+import {backupDue} from './runtime/backup-job.mjs';
+import {chatMessageView} from './runtime/chat-activity.js';
 import {schedulerHost} from './scheduler-host.mjs';
 import {createPrivateSchedulerPort} from './runner.js';
 import {composeMemoryRoute} from './runtime/memory-private/server-composition.mjs';
@@ -14,15 +17,17 @@ import {normalizeSidebarLayout,moveSidebarGroup,normalizeSidebarOrder,moveSideba
 import https from 'node:https';
 import os from 'node:os';
 import { redact, encodeRedacted } from './redact.js';
-import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, helloLine } from './events.js';
+import { addClient, broadcast, revokeClients, revalidateClients, eventSequence, helloLine, listen } from './events.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
+import { runBot, stopRun, resumeRun, taskResult, runtimeQueues, drainRuntime, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns,parkedQuestionRuns,startToolDevelopment,configureSuccessorHost,reconcileProjectSuccessorHandoffs,projectSuccessorHandoffs,projectContinuation,projectLifecycleOwnership,toolDevelopment,questionRouter } from './runner.js';
 import { config, saveConfig, ROOT } from './runtime/config.js';
+import { lumosFolder } from './runtime/lumos-folder.js';
 import {BranchHostSnapshot,branchHostApi} from './runtime/branch-host-snapshot.js';
-import {configureBranchHost,enqueueCommittedRun} from './runner.js';
+import {configureBranchHost,enqueueCommittedRun,selfRecovery} from './runner.js';
 import {compactConversation} from './runtime/compact.js';
 import {isLocalSlash,runLocalSlash} from './runtime/slash.js';
 import {createLumos} from './runtime/lumos.js';
+import {createLumosContext} from './runtime/lumos-provision.mjs';
 import {DIRECTORY_PATH as WBA_DIRECTORY, directoryResponse as wbaDirectory, verifyRequest as wbaVerify} from './runtime/web-bot-auth.js';
 import {setLumos} from './runtime/lumos-registry.js';
 import {createLumosSchedules} from './runtime/lumos-schedules.js';
@@ -31,17 +36,30 @@ import {insertQueuedRun} from './runtime/run-create.js';
 import {claudeQuick} from './runtime/claude-quick.js';
 import {discoverSkills} from './runtime/skills.js';
 import {localChat} from './runtime/local.js';
-import {claudeStatus} from './runtime/claude.js';
+import {claudeStatus, claudeTurn, resolveClaudeModel} from './runtime/claude.js';
 import {validateWaterfall,customWaterfall,effectiveWaterfall} from './runtime/provider-catalog.js';
 import {waterfallStatus} from './runtime/waterfall.js';
 import {openaiCatalogTiers} from './runtime/plan-models.js';
-import { cloudStatus, CodexClient } from './runtime/codex.js';
+import { cloudStatus, CodexClient, codexTurn } from './runtime/codex.js';
+import {nodeChat,restNode} from './runtime/nodes.js';
+import {createGraphicsCard} from './runtime/graphics-card.js';
+import {resolveCloudModel} from './runtime/model-selection.js';
+import {createVoice} from './runtime/voice/index.js';
+import {createLife} from './runtime/lumos-self/index.js';
+import {createWeb} from './runtime/lumos-self/web.js';
+import {createMind} from './runtime/lumos-self/mind.js';
+import {createMonitor} from './runtime/lumos-monitor/monitor.mjs';
+import {createSpeech} from './runtime/voice/speech.js';
+import {createWarm} from './runtime/voice/warm.js';
+import {createKnown} from './runtime/voice/known.js';
+import {createTurns} from './runtime/voice/turns.js';
 import { localCatalog } from './runtime/local.js';
 import { resources } from './runtime/resources.js';
 import { browsers, connectors, migrateConnectorSecrets, coreTools, maintenance, terminals } from './runtime/tools.js';
-import { protect, unprotect } from './runtime/credentials.js';
+import { protect, unprotect, unprotectWindows } from './runtime/credentials.js';
 import { events as taskEvents, event as taskEvent } from './runtime/journal.js';
 import { registerRuntimeRoutes } from './runtime/http.js';
+import { watchPool } from './runtime/server-pool.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
 import {listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
@@ -74,6 +92,7 @@ const bootSourceHash = maintenance.inventory().hash;
 const startedAt = new Date().toISOString();
 
 await migrateConnectorSecrets();
+const stopPoolWatch=watchPool({config,q,queues:runtimeQueues,terminals,parked:parkedQuestionRuns});
 await startLocalService().catch(error=>console.error('Local inference not ready at boot:',error.message));
 // Recovery is deferred until host grant resolver exists (no handoff queue escape).
 startScheduler();
@@ -110,16 +129,20 @@ function tailMemory(botId, n = 3) {
 function botViews(rows) {
   const c = config();
   const today = new Map(q("SELECT bot_id, COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE started_at >= unixepoch('now','localtime','start of day','utc') GROUP BY bot_id").all().map((r) => [r.bot_id, { runs: r.runs, cost: r.cost, secs: r.secs }]));
+  const queued = new Set(q("SELECT DISTINCT bot_id FROM runs WHERE status='queued'").all().map(r=>r.bot_id));
   const pending = new Set(q("SELECT DISTINCT bot_id FROM approvals WHERE status='pending'").all().map((r) => r.bot_id));
   return rows.map((b) => {
-    const st = botStatus.get(b.id) || { state: 'idle', label: 'Idle' };
+    const live=botStatus.get(b.id);
+    const st=live && (live.state!=='queued'||queued.has(b.id)) ? live : {state:'idle',label:'Idle'};
     return { ...b, model_waterfall: customWaterfall(b), waterfall_effective: effectiveWaterfall(b, c), allow_paid_usage: Number(b.allow_paid_usage) === 1, status: pending.has(b.id) ? { state: 'waiting', label: 'Waiting on you' } : st, today: today.get(b.id) || { runs: 0, cost: 0, secs: 0 } };
   });
 }
 
 function state(req) {
   const bots = botViews(q('SELECT * FROM bots ORDER BY id').all().map(parseBot));
-  const rooms = q('SELECT * FROM rooms ORDER BY id').all().map((r) => ({ ...r, members: roomMembers(r.id).map((m) => m.id) }));
+  // A group chat is active only while a task runs in it, not whenever one of its members works elsewhere.
+  const activeThreads = new Set(q("SELECT DISTINCT thread FROM runs WHERE thread LIKE 'room:%' AND status IN ('routing','running','waiting_local','waiting_cloud')").all().map((r) => r.thread));
+  const rooms = q('SELECT * FROM rooms ORDER BY id').all().map((r) => ({ ...r, members: roomMembers(r.id).map((m) => m.id), working: activeThreads.has('room:' + r.id) }));
   const approvals = q("SELECT * FROM approvals WHERE status='pending' ORDER BY id").all().map((a) => ({ ...a, input: JSON.parse(a.input || '{}') }));
   const routines = q('SELECT * FROM routines ORDER BY id').all();
   const upNext = routines.filter((r) => r.enabled).map((r) => ({ ...r, next: nextRun(r.cron)?.getTime() }))
@@ -282,7 +305,7 @@ route('GET', '/api/events', (req, res) => {
 
 route('GET', '/api/threads/:thread/messages', (req, res, p, url) => {
   const before = Number(url.searchParams.get('before') || 1e15);
-  const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(decodeURIComponent(p.thread), before).reverse();
+  const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(decodeURIComponent(p.thread), before).reverse().map(message=>chatMessageView(q,message));
   res.setHeader('x-nimbus-seq', String(eventSequence()));
   json(res, 200, rows);
 });
@@ -347,10 +370,17 @@ let restartWait, restartHold;
 function requestRestart() {
   if(!maintenance.supervised())throw new Error('Start Nimbus with Start-Nimbus.ps1 before requesting a restart');
   if(restartWait)return;
+  let nextSourceCheck=0;
   restartWait = setInterval(() => {
     try {
+      // A parked question can keep a stale validation pending indefinitely.
+      // Reconcile drift even while busy. Always recheck immediately at drain.
+      if(Date.now()>=nextSourceCheck){
+        nextSourceCheck=Date.now()+15000;
+        maintenance.assertPendingSource();
+      }
       restartDrainTick({
-        read: () => restartDrainStatus({ q, queues: runtimeQueues, terminals }),
+        read: () => restartDrainStatus({ q, queues: runtimeQueues, terminals, parked: parkedQuestionRuns }),
         assertSource: () => maintenance.assertPendingSource(),
         hold: counts => {
           const signature = JSON.stringify(counts);
@@ -811,25 +841,72 @@ route('POST', '/api/speak', async (req, res) => {
 });
 
 // ---------- backups (bin/backup.mjs) ----------
-// Nightly at 03:15 local time, plus "Back up now" in Server settings. The last result is kept in settings.
-let backupRunning = false;
-function runBackup() {
-  if (backupRunning) return Promise.resolve(JSON.parse(getSetting('backup_last') || '{}'));
-  backupRunning = true;
-  return new Promise((resolve) => execFile(process.execPath, ['--no-warnings', path.join(HERE, 'bin/backup.mjs')], { timeout: 30 * 60_000, windowsHide:true }, (err, out) => {
-    backupRunning = false;
-    let r; try { r = JSON.parse(String(out).trim().split('\n').pop()); } catch { r = { ok: false, error: err?.message || 'backup failed', at: Date.now() }; }
-    setSetting('backup_last', JSON.stringify(r));
-    if (!r.ok) addMessage('bot:3', 'system', 'note', `⚠ Nightly backup failed: ${r.error}`);
-    resolve(r);
-  }));
+// Every night at 03:15 local time, or as soon as possible after a missed night, and on request. A backup is
+// ended only when it stands still, never for taking long. One job at a time: backup, delete or restore.
+let backupJob = null;
+const saved = (key) => JSON.parse(getSetting(key) || 'null');
+const backupStatus = () => ({ last: saved('backup_last'), lastSuccessAt: Number(getSetting('backup_last_ok') || 0) || null, list: saved('backup_list') || [],
+  running: !!backupJob, job: backupJob?.kind || null, progress: backupJob?.progress() || null });
+const backupLead = () => 'bot:' + (q("SELECT orchestrator_bot_id AS id FROM agent_projects WHERE name='Backups' AND archived_at IS NULL").get()?.id || 3);
+const backupProblem = (r) => redact(String(r.error || (r.problems || []).join('. ') || 'unknown'));
+function backupCommand(kind, args) {
+  let progress = { phase: 'start' };
+  const job = backupJob = { kind, progress: () => progress };
+  job.done = superviseBackup({ command: process.execPath, args: ['--no-warnings', path.join(HERE, 'bin/backup.mjs'), ...args], onProgress: (p) => { progress = p; } }).then((r) => {
+    backupJob = null;
+    if (Array.isArray(r.backups)) { setSetting('backup_list', JSON.stringify(r.backups)); delete r.backups; }
+    return r;
+  });
+  return job.done;
 }
+function runBackup(type = 'manual') {
+  setSetting('backup_last_attempt', String(Date.now()));
+  return backupCommand('backup', ['--type', type]).then((r) => {
+    const before = saved('backup_last'), again = before?.ok === false && backupProblem(before) === backupProblem(r);
+    setSetting('backup_last', JSON.stringify(r));
+    if (r.run) setSetting('backup_last_saved', String(r.at));
+    if (r.ok) setSetting('backup_last_ok', String(r.at));
+    // Something new that a restore from scratch would not bring back: told once for each thing.
+    const known = new Set(saved('backup_gaps') || []), fresh = (r.gaps || []).filter((g) => !known.has(g.path));
+    if (r.gaps) setSetting('backup_gaps', JSON.stringify(r.gaps.map((g) => g.path)));
+    if (fresh.length) addMessage(backupLead(), 'system', 'note', `⚠ New, and a restore from scratch would not bring it back yet: ${redact(fresh.map((g) => g.path + (g.from ? ` (used by ${g.from})` : '')).join(', '))}. It has to be added to the backup.`);
+    // One notice when it starts failing or fails for another reason, and one when it works again.
+    if (!r.ok && !again) addMessage(backupLead(), 'system', 'note', r.run ? `⚠ The backup was saved but is not complete: ${backupProblem(r)}` : `⚠ Backup failed: ${backupProblem(r)}. Nimbus tries again every hour.`);
+    if (r.ok && before?.ok === false) addMessage(backupLead(), 'system', 'note', `Backups work again: ${Number(r.files).toLocaleString('en-US')} files are saved in ${r.target}.`);
+    broadcast('state_changed', {});
+    return r;
+  });
+}
+function reportRestore() {
+  const r = takeRestoreResult(path.join(DATA_DIR, 'restore-result.json'));
+  if (!r) return;
+  addMessage(backupLead(), 'system', 'note', r.ok ? `Nimbus was put back to the backup ${r.run}. The state from before is in the backup ${r.safety}.`
+    : `⚠ Restoring the backup ${r.run} did not work: ${redact(String(r.error))}${r.putBack ? ' The state from before was put back.' : ''}`);
+  broadcast('state_changed', {});
+}
+reportRestore();
 setInterval(() => {
-  const d = new Date();
-  if (d.getHours() === 3 && d.getMinutes() === 15) runBackup();
+  reportRestore(); // the restore program writes its result shortly after this server has started
+  if (!backupJob && backupDue({ now: Date.now(), startedAt: Date.parse(startedAt), lastSuccessAt: Number(getSetting('backup_last_saved') || 0), lastAttemptAt: Number(getSetting('backup_last_attempt') || 0) })) runBackup('nightly');
 }, 60_000).unref();
-route('GET', '/api/backup', (req, res) => json(res, 200, { last: JSON.parse(getSetting('backup_last') || 'null'), running: backupRunning }));
-route('POST', '/api/backup', async (req, res) => json(res, 200, await runBackup()));
+// A restore replaces everything and a deleted backup is gone. With several accounts only the named owner may do that;
+// with a single password whoever knows it is the owner.
+const backupOwner = (req, res) => adminAuth(req) || (OWNER_MODE ? req.user?.username === OWNER_USERNAME : !ACCOUNTS) || (json(res, 403, { error: 'Only the owner may delete or restore backups' }), false);
+const backupBusy = (res) => backupJob ? (json(res, 409, { error: backupJob.kind === 'backup' ? 'A backup is running. Try again when it is finished.' : 'Another backup job is running. Try again when it is finished.' }), true) : false;
+const knownBackup = (input, res) => { const found = (saved('backup_list') || []).find((b) => b.run === input?.run); if (!found) json(res, 404, { error: 'This backup is not in the list' }); return found; };
+route('GET', '/api/backup', (req, res) => json(res, 200, backupStatus()));
+// These answer at once; GET /api/backup shows how far the job is.
+route('POST', '/api/backup', (req, res) => { if (backupBusy(res)) return; runBackup(); json(res, 202, { ok: true, started: true, ...backupStatus() }); });
+route('POST', '/api/backup/list', async (req, res) => { if (backupJob) return json(res, 200, backupStatus()); const r = await backupCommand('list', ['--list']); json(res, r.ok ? 200 : 502, r.ok ? backupStatus() : { error: backupProblem(r) }); });
+route('POST', '/api/backup/delete', async (req, res) => { if (!backupOwner(req, res)) return; const b = knownBackup(await body(req), res); if (!b || backupBusy(res)) return; const r = await backupCommand('delete', ['--delete', b.run]); json(res, r.ok ? 200 : 502, r.ok ? backupStatus() : { error: backupProblem(r) }); });
+route('POST', '/api/backup/restore', async (req, res) => {
+  if (!backupOwner(req, res)) return;
+  const input = await body(req), b = knownBackup(input, res); if (!b || backupBusy(res)) return;
+  if (b.state === 'unfinished') return json(res, 400, { error: 'This backup never finished' });
+  if (b.state !== 'good' && input.incomplete !== true) return json(res, 400, { error: 'This backup is not complete. Confirm that it may be used.' });
+  const job = startRestore({ command: process.execPath, args: ['--no-warnings', path.join(HERE, 'bin/backup.mjs'), '--restore', b.run, ...(b.state === 'good' ? [] : ['--incomplete'])], onExit: () => { backupJob = null; reportRestore(); } });
+  backupJob = { kind: 'restore', progress: job.progress }; json(res, 202, { ok: true, started: true, ...backupStatus() });
+});
 
 // ---------- search, activity log, usage by bot ----------
 route('GET', '/api/search', (req, res, _p, url) => {
@@ -930,16 +1007,48 @@ const ownedScheduler=schedulerHost({db,
 for(const endpoint of ['create','tick'])route('POST','/private/scheduler/'+endpoint,ownedScheduler.handler);
 // Lumos (iMessage) on Nimbus. The listener always runs on loopback so the relay can
 // probe it; it accepts requests only while lumos.enabled is true.
-const lumos=createLumos({db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
+const lumosContext=createLumosContext({db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,redact});
+// Voice (step 18): the screens talk to Nimbus over TLS; quick answers use a warm
+// codex client kept in DATA_DIR/voice/quick. What the owner says is never logged.
+const voiceQuickDir=path.join(DATA_DIR,'voice','quick');
+fs.mkdirSync(voiceQuickDir,{recursive:true});
+const speech=createSpeech({
+  url:config().voice.speechUrl,
+  key:async()=>String(await unprotectWindows(path.join(DATA_DIR,config().voice.speechKeyFile))).trim(),
+  connect:()=>new Promise((resolve,reject)=>{
+    execFile('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(DATA_DIR,config().voice.connectScript)],{windowsHide:true,timeout:180000},error=>error?reject(error):resolve());
+  }),
+});
+// Blender and other programs of the agents may borrow the graphics card of this PC from the model.
+createGraphicsCard({dir:path.join(DATA_DIR,'graphics-card'),config}).start();
+const knownCloud=createKnown(()=>cloudStatus());
+// One and the same for the preparing (voice) and the using (turns): until 2026-12-29 the prepared client was never handed on.
+const voiceWarm=createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})});
+// A movement that is missing in a sky is rendered by the tool of the animations; it asks for the graphics card itself. Only when nobody needs this PC.
+const animationTool=(args,env={})=>new Promise((ok,no)=>execFile(process.execPath,['--no-warnings','make.mjs',...args],{cwd:path.join(DATA_DIR,'projects','lumos-display','animation'),windowsHide:true,maxBuffer:64*1024*1024,env:{...process.env,...env}},(e,out,err)=>e?no(new Error(String(err||e.message).trim().slice(-300))):ok(String(out))));
+const repair={
+  may:()=>!db.prepare("SELECT 1 FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','queued') LIMIT 1").get(),
+  make:async(name,scene)=>{
+    if(JSON.parse(await animationTool(['missing','--json'])).some(x=>x.name===name&&x.scene===scene))await animationTool(['scenes',name],{LUMOS_SCENES:scene});
+    await animationTool(['give',name]);return fs.existsSync(path.join(DATA_DIR,'voice','moves',`${name}_${scene}.pack`))?'made':'not here';
+  }};
+const voice=createVoice({repair,prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),overheard:text=>life.overheard(text),
+  warm:voiceWarm,hike:({words,about,say})=>{const said=life.hike({words,about});return said?(say&&say.length>=8&&say.length<=220&&!/still on my way|about to set off/.test(said)?say:said):null;},
+  speech,
+  turns:createTurns({warm:voiceWarm,getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,
+    cloudModel:async name=>resolveCloudModel(name,await knownCloud.get(),config()),
+    claudeModel:name=>resolveClaudeModel(name,config())}),
+});
+const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:config,loadRoute:l=>loadLumosRoute(l),dataDir:DATA_DIR,parseBot,stopRun,
   insertRun:args=>insertQueuedRun(db,args,redact),enqueue:runId=>enqueueCommittedRun(runId),
-  memory:lumosMemoryHooks(),
+  memory:lumosMemoryHooks(),ownLife:text=>life.own(text),ownAnswer:(text,recent)=>life.reply(text,recent),goesOn:id=>selfRecovery.goesOn(id),
   planTiers:async()=>{const [openai,claude]=await Promise.all([cloudStatus(),claudeStatus()]);return [...(openai.subscription?openaiCatalogTiers(openai,config()):[]),...(claude.ok?claude.allowedTiers||[]:[])];},
   classify:async(system,prompt)=>{
     const c=config();
     if(c.local.enabled)return (await localChat([{role:'system',content:system},{role:'user',content:prompt}],{c})).message.content;
     if((await claudeStatus()).ok)return claudeQuick({system,prompt,c});
     throw new Error('No topic classifier is available');
-  }});
+  },voiceReply:x=>voice.voiceReply(x)});
 const lumosSchedules=createLumosSchedules({db,getConfig:config,send:async(text,tempGuid)=>{
   const l=config().lumos,r=loadLumosRoute(l);
   const response=await fetch(l.bridgeUrl+'/api/v1/message/text',{method:'POST',headers:{authorization:'Bearer '+r.token,'content-type':'application/json'},body:JSON.stringify({chatGuid:r.chat,message:text.slice(0,3900),tempGuid})});
@@ -947,12 +1056,38 @@ const lumosSchedules=createLumosSchedules({db,getConfig:config,send:async(text,t
   try{lumos.recordSent('sched:'+tempGuid,text);}catch(error){console.error('Lumos schedule record:',error.message);}
 }});
 setLumos(lumos);
-lumos.start().catch(error=>console.error('Lumos listener did not start:',error.message));
+listen((type,data)=>voice.event(type,data));
+// History first, so a reply that was in progress can still be checked against it.
+// The voice starts after lumos.start() has ended, also when that failed.
+lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message)).then(()=>voice.start()).then(()=>life.start()).then(startMonitor);
+// Lumos on the monitor of this PC (runtime/lumos-monitor): a window like a screen, only for this PC. Without it everything else goes on.
+async function startMonitor(){const v=config().voice;if(v.enabled!==true||!voice.status().listening)return;try{const m=await createMonitor({dataDir:DATA_DIR,door:v.port});voice.onStop(()=>m.stop());}catch(error){console.error('Lumos on the monitor:',error.message);}}
+// Voice routes (step 18): only the owner, with a text of their own; codes and
+// names of screens are never written to the log.
+const voiceOwner=(req,res)=>adminAuth(req)||(OWNER_MODE?req.user?.username===OWNER_USERNAME:!ACCOUNTS)||(json(res,403,{error:'Only the owner may use the voice controls'}),false);
+const voiceScreenError=(error,res)=>json(res,error.code==='unknown_code'||error.code==='not_found'?404:400,{error:error.message});
+route('GET','/api/voice',async(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,{...voice.status(),speech:await speech.ready(),screens:voice.screens.list(),waiting:voice.screens.waiting(),rights:config().voice.rights});});
+route('POST','/api/voice/say',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req),s=(Array.isArray(b.sentences)?b.sentences:[]).filter(x=>typeof x==='string'&&x.trim()).slice(0,40).map(x=>x.slice(0,300));json(res,200,{ok:voice.say(s)});});
+route('POST','/api/voice/approve',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.approveScreen(b.code,b.name));}catch(error){voiceScreenError(error,res);}});
+route('POST','/api/voice/refuse',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);json(res,200,{ok:voice.screens.refuse(b.code)===true});});
+route('PATCH','/api/voice/screens/:id',async(req,res,p)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.updateScreen(Number(p.id),b));}catch(error){voiceScreenError(error,res);}});
+route('DELETE','/api/voice/screens/:id',(req,res,p)=>{if(!voiceOwner(req,res))return;json(res,200,{ok:voice.removeScreen(Number(p.id))===true});});
 lumosSchedules.start();
-route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
+const LUMOS_BUILDER=53; // Display Designer: builds the animations, for the owner and for Lumos's own wishes
+// Lumos's own life: he thinks when he is alone, on the local models; a cloud model reads it like a friend (runtime/lumos-self).
+const life=createLife({db,dataDir:DATA_DIR,getConfig:config,owner:config().lumos?.ownerName||'Jesse',botId:config().lumos?.botId??45,life:()=>voice.life(),body:{can:()=>voice.can(),show:n=>voice.show(n),showing:()=>voice.showing(),feel:voice.feel},rest:restNode,tell:(id,text)=>lumos.tellOwner(id,text),web:createWeb({getConfig:config,dataDir:DATA_DIR,botId:config().lumos?.botId??45}),
+  hands:{start:prompt=>runBot({botId:LUMOS_BUILDER,thread:'bot:'+LUMOS_BUILDER,prompt,source:'api',quiet:true}),result:id=>taskResult(id),stop:id=>stopRun(id)},chat:nodeChat,usage:getPlanUsage,
+  friend:async(messages,signal,tools)=>(await codexTurn({model:resolveCloudModel('sol',await cloudStatus(),config()),effort:'low',instructions:'Answer only with the JSON that is asked for. Never call a tool.',messages,tools,callTool:async()=>({}),cwd:voiceQuickDir,signal,allowPaid:false})).text});
+voice.onStop(()=>life.stop());voice.lately(()=>life.lately());
+// The map of his mind (public/mind.html): the whole only when there is something new.
+const mind=createMind({db,owner:config().lumos?.ownerName||'Jesse'});
+route('GET','/api/lumos/mind',(req,res,p,url)=>{if(!voiceOwner(req,res))return;const mark=mind.mark();json(res,200,url.searchParams.get('mark')===mark?{mark}:{mark,...mind.read()});});
+route('GET','/api/lumos/life',(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,life.status());});
+route('POST','/api/lumos/life',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);if(b.work!==undefined){try{return json(res,200,{state:life.answer(b.work,b.answer)});}catch(error){return json(res,400,{error:error.message});}}if(b.lesson!==undefined){try{return json(res,200,{ok:life.forget(b.lesson)});}catch(error){return json(res,400,{error:error.message});}}if(typeof b.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});json(res,200,{enabled:life.set(b.enabled)});});
+route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
 // The lumos-memory server's CLI modes (integration/lumos-memory/server.py).
 function lumosMemoryHooks(){
-  const py='F:/Projects/Lumos/HermesPilot/integrations/.venv/Scripts/python.exe',script=path.join(ROOT,'integration','lumos-memory','server.py'),home=path.join(DATA_DIR,'lumos','home');
+  const py=lumosFolder('HermesPilot','integrations','.venv','Scripts','python.exe'),script=path.join(ROOT,'integration','lumos-memory','server.py'),home=path.join(DATA_DIR,'lumos','home');
   const run=(args,input,timeout)=>new Promise((resolve,reject)=>{
     if(!fs.existsSync(path.join(home,'current.json'))||!fs.existsSync(script))return resolve(null);
     const child=spawn(py,['-B',script,'--home',home,...args],{windowsHide:true,stdio:['pipe','pipe','ignore']});
@@ -1529,6 +1664,6 @@ server.listen(PORT, HOST, () => {
 });
 
 let closing=false;
-async function shutdown(code=0) { if(closing)return;closing=true;server.close();await lumos.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
+async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await voice.stop().catch(()=>{});await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
 process.on('SIGTERM',()=>shutdown());
 process.on('SIGINT',()=>shutdown());

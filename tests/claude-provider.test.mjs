@@ -63,7 +63,7 @@ test('Claude turn runs Nimbus tools through the MCP bridge with built-in tools o
   assert.equal(calls.length,1);assert.equal(calls[0].name,'echo_tool');assert.deepEqual(calls[0].args,{text:'ping'});
   assert.match(r.text,/echoed \{"echo":"ping"\} tools=echo_tool promptHasTask=true/);
   assert.equal(r.model,'claude-opus-5-5');assert.equal(r.threadId,'fake-session');
-  assert.deepEqual(r.usage,{inputTokens:12,outputTokens:5,costUsd:undefined});assert.deepEqual(r.unconsumedToolResults,[]);
+  assert.deepEqual(r.usage,{inputTokens:12,cachedInputTokens:2,cacheWriteInputTokens:0,outputTokens:5,costUsd:undefined},'cache reads are reported separately so caching is visible');assert.deepEqual(r.unconsumedToolResults,[]);
   const env=await claudeEnv();
   assert.equal(env.ANTHROPIC_API_KEY,undefined);assert.equal(env.CLAUDE_CODE_SIMPLE,undefined);
   delete process.env.ANTHROPIC_API_KEY;delete process.env.CLAUDE_CODE_SIMPLE;
@@ -109,4 +109,26 @@ test('a long worker brief is passed as a file, not on the command line, and the 
   assert.ok(seen.join(' ').length<4000,'command line stays short');
   const file=seen[seen.indexOf('--system-prompt-file')+1];
   assert.ok(!fs.existsSync(file),'temporary prompt file is cleaned up');
+});
+
+// A Nimbus tool call (for example a question waiting for its answer) is host work,
+// not model silence. Before the fix the watchdog killed Claude Code mid-wait and the
+// task paused with provider_inference_silence as soon as the answer arrived.
+// fetch() abandons a response that has not started within 5 minutes, which cut
+// off an 11-minute self_update validation ("fetch failed"). A real 330-second
+// call was verified by hand; this guard keeps the bridge free of any time limit.
+test('the Claude bridge puts no time limit of its own on a Nimbus tool call',()=>{
+  const source=fs.readFileSync(new URL('../runtime/claude-bridge.mjs',import.meta.url),'utf8').replace(/^\s*\/\/.*$/gm,'');
+  assert.doesNotMatch(source,/\bfetch\s*\(/);
+  assert.doesNotMatch(source,/setTimeout|timeout\s*:/i);
+  assert.match(source,/http\.request\(/);
+});
+
+test('a long Nimbus tool call is not model silence, but a silent model still trips the watchdog',async()=>{
+  const base={model:'claude-opus-5-5',effort:'low',instructions:'Test worker',messages:[{role:'user',content:'Say hello'}],tools,cwd:dir,silenceMs:1200};
+  // Margins: process startup under full-suite load can take several hundred ms.
+  // The tool call lasts 2.5x the silence window; the silent fake waits 3 s.
+  const r=await claudeTurn({...base,spawnProcess:fakeSpawn(),callTool:async(name,args)=>{await new Promise(resolve=>setTimeout(resolve,3000));return {echo:args.text};}});
+  assert.match(r.text,/echoed \{"echo":"ping"\}/);
+  await assert.rejects(claudeTurn({...base,spawnProcess:fakeSpawn('silent'),callTool:async(name,args)=>({echo:args.text})}),e=>e.code==='provider_inference_silence');
 });

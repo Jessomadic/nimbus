@@ -55,6 +55,16 @@ test('syntax failure and source drift cannot be applied',async t=>{
   write('server.js','export const version = 3;');
   assert.throws(()=>manager.apply(snapshot.id),/Validate/);
 });
+test('an agent applying the already running version does not lock future updates',async t=>{
+  const {manager}=fixture(t),snapshot=manager.snapshot();
+  manager.supervised=()=>true;manager.requestRestart=()=>assert.fail('same build must not restart');
+  const validated=await manager.validate(snapshot.id);
+  manager.confirmBoot(validated.validatedHash);
+  const result=manager.apply(snapshot.id,{skipIfRunning:true});
+  assert.equal(result.state,'already_running');
+  assert.equal(manager.pending(),null);
+  assert.ok(manager.snapshot().id);
+});
 test('supervised apply remains pending until a different process confirms the matching boot',async t=>{
   const {manager,write}=fixture(t),snapshot=manager.snapshot();
   write('server.js','export const version = 2;');await manager.validate(snapshot.id);

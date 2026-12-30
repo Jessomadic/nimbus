@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at INTEGER DEFAULT (unixepoch())
 );
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread, id);
+CREATE INDEX IF NOT EXISTS messages_run ON messages(run_id, id);
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   bot_id INTEGER, thread TEXT, status TEXT DEFAULT 'queued',

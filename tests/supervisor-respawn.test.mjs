@@ -30,6 +30,30 @@ test('a clean exit 0 is respawned until an explicit stop request',async()=>{
   assert.ok(!fs.existsSync(path.join(f.dir,'supervisor.lock')),'lock is removed on exit');
 });
 
+// After a reboot Windows can hand the lock's old pid to an unrelated process
+// (seen: RuntimeBroker.exe). That process is alive but is not a supervisor.
+test('a stale lock whose pid now belongs to another process does not block startup',async()=>{
+  const f=fixture();
+  const other=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{windowsHide:true});
+  try{
+    fs.writeFileSync(path.join(f.dir,'supervisor.lock'),JSON.stringify({pid:other.pid,root:ROOT}));
+    assert.equal(await run(f),0);
+    assert.equal(f.starts(),3,'the server was started despite the reused pid');
+  }finally{other.kill();}
+});
+
+test('a lock held by a live supervisor still prevents a second one',async()=>{
+  const f=fixture();
+  // A long-lived stand-in whose command line names this checkout's supervisor.mjs.
+  const holder=spawn(process.execPath,['-e','setTimeout(()=>{},60000)',path.join(ROOT,'scripts','supervisor.mjs')],{windowsHide:true});
+  try{
+    fs.writeFileSync(path.join(f.dir,'supervisor.lock'),JSON.stringify({pid:holder.pid,root:ROOT}));
+    assert.equal(await run(f),0);
+    assert.equal(f.starts(),0,'no server started while a supervisor holds the lock');
+    assert.ok(fs.existsSync(path.join(f.dir,'supervisor.lock')),'the live lock is left in place');
+  }finally{holder.kill();}
+});
+
 test('an existing stop request ends supervision after the current server exits',async()=>{
   const f=fixture();fs.writeFileSync(path.join(f.dir,'stop.request'),'stop');
   assert.equal(await run(f),0);
