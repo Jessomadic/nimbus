@@ -1083,7 +1083,7 @@ voice.onStop(()=>life.stop());voice.lately(()=>life.lately());
 const mind=createMind({db,owner:config().lumos?.ownerName||'Jesse'});
 route('GET','/api/lumos/mind',(req,res,p,url)=>{if(!voiceOwner(req,res))return;const mark=mind.mark();json(res,200,url.searchParams.get('mark')===mark?{mark}:{mark,...mind.read()});});
 route('GET','/api/lumos/life',(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,life.status());});
-route('POST','/api/lumos/life',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);if(b.work!==undefined){try{return json(res,200,{state:life.answer(b.work,b.answer)});}catch(error){return json(res,400,{error:error.message});}}if(typeof b.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});json(res,200,{enabled:life.set(b.enabled)});});
+route('POST','/api/lumos/life',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);if(b.work!==undefined){try{return json(res,200,{state:life.answer(b.work,b.answer)});}catch(error){return json(res,400,{error:error.message});}}if(b.lesson!==undefined){try{return json(res,200,{ok:life.forget(b.lesson)});}catch(error){return json(res,400,{error:error.message});}}if(typeof b.enabled!=='boolean')return json(res,400,{error:'enabled must be true or false'});json(res,200,{enabled:life.set(b.enabled)});});
 route('GET','/api/lumos/status',(req,res)=>json(res,200,{...lumos.status(),context:lumosContext.status(),schedules:lumosSchedules.list(),schedulerLastTickAt:lumosSchedules.lastTickAt(),schedulesEnabled:config().lumos.schedulesEnabled}));
 // The lumos-memory server's CLI modes (integration/lumos-memory/server.py).
 function lumosMemoryHooks(){

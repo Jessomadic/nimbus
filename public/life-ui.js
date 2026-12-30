@@ -9,6 +9,12 @@ export function createLifeUI({api, esc, toast, every = 15000} = {}) {
       `<p class="life-now" role="status">${s.thinking ? 'He is thinking right now.' : `He feels <b>${esc(s.feels || 'normal')}</b>.`}</p>`,
       `<div class="life-drives">${Object.entries(DRIVES).map(([k, name]) => { const v = Math.round((s.level?.[k] ?? 0) * 100); return `<div><span>${name}</span><span class="life-bar" role="img" aria-label="${name} ${v} percent"><i style="width:${v}%"></i></span></div>`; }).join('')}</div>`];
     out.push('<p><a class="btn" href="/mind.html">Look into his mind</a></p>');
+    if (s.reflecting) out.push('<p class="life-now">He is looking back on what he said.</p>'); if (s.examining) out.push('<p class="life-now">He is looking into the program he is made of.</p>');
+    out.push('<h4>Self reflection</h4>'); const back = (s.reflections || []).filter(r => r.saw?.length), found = s.findings || [];
+    if (!s.lessons?.length && !back.length) out.push('<p class="muted">Nothing yet. At the end of the day he looks back on what he said and learns from it.</p>');
+    if (s.lessons?.length) out.push('<p>What he learned about himself:</p>', s.lessons.map(l => `<p class="life-entry">${esc(l.text)}<small class="muted">${esc(l.because)}</small><button type="button" data-lesson="${Number(l.id)}">Take away</button></p>`).join(''));
+    if (back.length) out.push(`<details><summary>What he noticed (${back.reduce((n, r) => n + r.saw.length, 0)})</summary>${back.map(r => `<p class="life-day">${esc(day(r.at))}</p>${r.saw.map(x => `<p class="life-entry">${esc(x.what)}<small class="muted">${x.good ? 'That was good' : 'He wants to do that better'}</small></p>`).join('')}`).join('')}</details>`);
+    if (found.length) out.push(`<details><summary>What he found in his own program (${found.length})</summary>${found.map(f => `<p class="life-entry"><b>${esc(f.question)}</b><br>${esc(f.what || '')}${f.idea ? `<br>His idea: ${esc(f.idea)}` : ''}${(f.places || []).map(p => `<br><code>${esc(p.file)}</code>`).join('')}<small class="muted">${f.state === 'done' ? f.sure ? 'He is sure' : 'He is not sure' : 'Not found yet'}, ${esc(day(f.at))}</small></p>`).join('')}</details>`);
     out.push('<h4>His diary</h4>'); let last = '';
     if (!s.diary?.length) out.push('<p class="muted">Nothing yet. He writes when he has been alone for a while and something has happened.</p>');
     for (const e of s.diary || []) { const d = day(e.at); if (d !== last) { out.push(`<p class="life-day">${esc(d)}</p>`); last = d; } out.push(`<p class="life-entry">${esc(e.text)}<small class="muted">${esc(time(e.at))}${e.feeling ? ', ' + esc(e.feeling) : ''}</small></p>`); }
@@ -31,6 +37,7 @@ export function createLifeUI({api, esc, toast, every = 15000} = {}) {
     const stop = () => { stopped = true; clearInterval(timer); };
     element.addEventListener('change', async e => { if (!e.target.matches('[data-life-on]')) return; try { await api('/api/lumos/life', {method: 'POST', body: {enabled: e.target.checked}}); } catch (error) { toast(error.message); } load(true); });
     element.addEventListener('click', async e => { const b = e.target.closest?.('[data-work]'); if (!b) return; b.disabled = true; try { await api('/api/lumos/life', {method: 'POST', body: {work: Number(b.dataset.work), answer: b.dataset.answer}}); } catch (error) { toast(error.message); } load(true); });
+    element.addEventListener('click', async e => { const b = e.target.closest?.('[data-lesson]'); if (!b) return; b.disabled = true; try { await api('/api/lumos/life', {method: 'POST', body: {lesson: Number(b.dataset.lesson)}}); } catch (error) { toast(error.message); } load(true); });
     load(true); timer = setInterval(load, every); return stop;
   }};
 }

@@ -13,6 +13,7 @@ import {createMoves, NAME} from './moves.js'; // step 53: the memory card of the
 import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
+import {toldNote} from './told.js';
 import {createRepairs} from './repairs.js';
 import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
 import {createSky, momentOf, partsOf} from './sky.js';
@@ -199,10 +200,19 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // His own life belongs to the quick answers too (2026-12-29: asked aloud what he had learned about snow, he said "nothing",
   // although he had read five things about it that day). Without it he still answers.
   const lifeOf = text => { try { return String(ownLife(text) || ''); } catch (err) { log.error?.('voice: his own life:', (err && err.message) || err); return ''; } };
+  // What he has told today already, so that he does not tell it again. From midnight on, or the last three hours just after midnight.
+  const toldOf = text => {
+    try {
+      const day = new Date(); day.setHours(0, 0, 0, 0);
+      const from = Math.floor(Math.min(day.getTime(), Date.now() - 3 * 3600 * 1000) / 1000);
+      return toldNote(db.prepare("SELECT text FROM lumos_notes WHERE updated_at >= ? AND text LIKE 'A quick answer by voice.%' ORDER BY updated_at DESC LIMIT 60").all(from), text, ownerName());
+    } catch { return ''; }   // no notes yet
+  };
   const context = text => {
     const cut = Date.now() - RECENT_MS;
     return {
       life: lifeOf(text),
+      told: toldOf(text),
       owner: ownerName(),
       now: new Date().toLocaleString('en-US', {weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit'}),
       recent: recent.filter(r => r.at > cut).slice(-RECENT_MAX),

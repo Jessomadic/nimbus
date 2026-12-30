@@ -1,8 +1,8 @@
 // When Lumos looks inward, and what he can look back on. No timer: he has to be alone for a while, something has to have happened that he
 // has not thought about yet, and a drive has to push him. The owner always comes first: a word from him, or a task, ends it at once.
 const MIN = 60e3, HOUR = 60 * MIN;
-// The owner's private matters are nothing for a diary.
-export const PRIVATE = /\b(affirm|pay(ment|ments|ing)?|paid|loan|bank|card number|credit|debt|money|dollars?|bill|salary|doctor|medic\w*|migraine|pain|health|sick|hospital|therap\w*|password|passcode|pin|account|address|social security|insurance|tax\w*)\b|\$\s?\d|\d{5,}/i;
+import {PRIVATE, exchanges} from './talks.js';
+export {PRIVATE};
 const clock = ms => new Date(ms).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'}), day = ms => new Date(ms).toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric'});
 const SKY = {da: 'a clear day', sr: 'sunrise', ss: 'sunset', du: 'dusk', c: 'cloudy', r: 'raining', w: 'snowing', t: 'a thunderstorm', f: 'foggy'};
 export const skyWords = s => !s ? null : SKY[s] ?? (/^n[0-7]$/.test(s) ? s === 'n4' ? 'a clear night with a full moon' : s === 'n0' ? 'a clear night without a moon' : 'a clear night with the moon' : SKY[s[0]] ? SKY[s[0]] + (s[1] === 'n' ? ' at night' : '') : null);
@@ -15,6 +15,8 @@ export function gather({db, since, now = Date.now(), acts = [], sky = null, move
   // What he answered himself: it is the same Lumos.
   const answered = run => { const a = run ? all("SELECT body FROM messages WHERE run_id=? AND author=? AND kind='text' ORDER BY id DESC LIMIT 1", run, String(botId))[0]?.body : null, x = String(a ?? '').replace(/\s+/g, ' ').trim(); return x && !PRIVATE.test(x) ? ` You answered: "${x.slice(0, 300)}${x.length > 300 ? '...' : ''}"` : ''; };
   for (const t of talks.slice(-8)) out.push({at: t.at, text: `${owner} wrote to you: "${t.text.slice(0, 200)}${t.text.length > 200 ? '...' : ''}"${answered(t.run)}`, key: `talk:${t.at}`, weight: 1});
+  // What was said aloud. It may have been anybody, also a television, so it does not say who it was.
+  for (const x of exchanges({db, since, botId}).filter(x => x.way === 'aloud' && x.asked.length >= 12).slice(-8)) out.push({at: x.at, text: `Somebody near you said to you: "${x.asked.slice(0, 200)}" You answered aloud: "${x.said.slice(0, 300)}"`, key: x.key, weight: 0.5});
   const work = all("SELECT status, count(*) n FROM runs WHERE bot_id=? AND source='lumos' AND ended_at>? AND status IN ('done','error') GROUP BY status", botId, s), done = work.find(w => w.status === 'done')?.n ?? 0, failed = work.find(w => w.status === 'error')?.n ?? 0;
   if (done) out.push({at: now - 2, text: `You finished ${done} ${done === 1 ? 'task' : 'tasks'} for ${owner}.`, key: `work:${s}`, weight: 0.4}); if (failed) out.push({at: now - 2, text: `${failed} of your tasks did not work out.`, key: `failed:${s}`, weight: 0.8});
   for (const r of all("SELECT id, title, created_at FROM tool_development_requests WHERE created_at>? ORDER BY id LIMIT 5", s)) if (!PRIVATE.test(r.title ?? '')) out.push({at: r.created_at * 1000, text: `Something could not be done, because Nimbus has no tool for it: "${String(r.title).slice(0, 120)}". You do not know whether it exists by now.`, key: `missing:${r.id}`, weight: 0.8});

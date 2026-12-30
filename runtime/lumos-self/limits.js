@@ -39,6 +39,7 @@ export function createLimits({root, dataDir = path.join(root, 'data'), owned = (
         case 'start_backup': return Object.keys(act).length === 1 ? yes() : no('he can only start one, nothing else');
         case 'render': case 'visit': return NAME.test(act.name ?? '') && (act.kind === 'render' || owned(act.name)) ? yes() : no('only his own places and movements');
         case 'try_skill': return NAME.test(String(act.name ?? '').replaceAll('-', '_')) ? yes({undo: true}) : no('no such skill');
+        case 'read_code': { const r = String(act.file ?? '').replaceAll('\\', '/'); if (!/^(runtime\/(lumos-self|voice)\/[\w-]+\.js|runtime\/lumos[\w-]*\.m?js|(server|runner)\.js)$/.test(r) || SECRET.test(r)) return no('only the parts of the program he is made of'); const f = realPlace(path.join(root, r)); return inside(f, root) ? yes({file: f}) : no('that leads somewhere else'); }
         case 'look_at_self': return NAME.test(act.name ?? '') ? yes() : no('no such movement');
         case 'think': return yes();
         case 'mute': return yes();
