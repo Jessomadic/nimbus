@@ -66,3 +66,7 @@ test('he does not go round in circles, and a word of the owner ends it', async t
   x.ask({question: 'Why am I so slow in the morning?'}); assert.equal((await x.look(quietly)).state, 'unknown'); assert.equal(x.findings()[0].steps, 5); assert.equal(x.facts(0).length, 0);
   x.ask({question: 'Why do I look at the ball all the time?'}); hang = true; const p = x.look(quietly); assert.ok(x.thinking()); x.look({quiet: 0}); await p; assert.equal(x.findings()[0].state, 'waiting');
 });
+test('he sees what he really looked up, so he does not take it for old knowledge', async () => {
+  const w = world(), asked = []; const s = createSelfReflection({...w, lived: () => [{at: EVENING - 5 * 60 * MIN, text: 'You looked up why snow squeaks.'}], think: async m => { asked.push(m[1].content); return JSON.stringify(ANSWER); }}); twice(w); await s.reflect(); assert.match(asked[0], /REALLY LOOKED UP[\s\S]*You looked up why snow squeaks/);
+  const b = createSelfReflection({...world(), lived: () => { throw new Error('x'); }, think: async () => JSON.stringify(ANSWER)}); assert.ok(b);
+});
