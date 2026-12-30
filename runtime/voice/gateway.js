@@ -43,6 +43,11 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
   const perAddr = new Map(); // address -> open connections (step 37)
   // Step 37: the two kinds of downloads are counted separately, so a stranger
   // holding /lumos.bin cannot keep a screen from its animations.
+  // A conversation goes first. A download that is only broken off by the screen leaves so much on the way that nothing else gets through for two
+  // to three seconds, and his voice stops (measured on the real screen, 2026-12-29). So it is ended here, before the first sound, and at once:
+  // a reset also throws away what this PC has not sent yet. The screen loads the movement again later.
+  const loading = new Map();   // screen -> what is being sent to it
+  const quiet = id => { for (const res of loading.get(id) ?? []) { const s = res.socket; try { if (s?._parent?.resetAndDestroy) s._parent.resetAndDestroy(); } catch { /* then without a reset */ } res.destroy(); } };
   let sendingPack = 0, sendingProgram = 0, sendingMoves = 0; // step 51: the movements have their own counter
   let server = null, wss = null, pingTimer = null, stopping = false;
 
@@ -162,13 +167,14 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     if (!info) return json(res, 404, {error: 'not found'});
     if (sendingMoves >= MAX_FILES) return json(res, 503, {error: 'busy'});
     sendingMoves++;
+    const mine = loading.get(screen.id) ?? new Set(); loading.set(screen.id, mine.add(res));
     try {
       res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': info.size});
       // Step 26b as for /lumos.pack: a stalled download ends and frees its place.
       res.setTimeout(sendMs, () => res.destroy());
-      await pipeline(fs.createReadStream(info.file), res);
+      await pipeline(fs.createReadStream(info.file, {highWaterMark: 4096}), res);   // small pieces: the screen never waits long for the rest of one
     } catch { /* only this connection ends */ }
-    finally { sendingMoves--; }
+    finally { sendingMoves--; mine.delete(res); if (!mine.size) loading.delete(screen.id); }
   }
 
   function httpHandler(req, res) {
@@ -202,7 +208,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     const conn = new EventEmitter();
     conn.screen = screen;
     let sessionId = null, ended = false, greeted = false;
-    conn.send = object => { if (!ended && ws.readyState === ws.OPEN) ws.send(JSON.stringify({...object, session_id: sessionId})); };
+    conn.send = object => { if (object?.type === 'tts' && object.state === 'start') quiet(screen.id); if (!ended && ws.readyState === ws.OPEN) ws.send(JSON.stringify({...object, session_id: sessionId})); };
     conn.sound = packet => { if (!ended && ws.readyState === ws.OPEN) ws.send(packet); };
     let killTimer = null;
     // Step 18c: a manipulated device ignores the goodbye; when the connection is
@@ -239,6 +245,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
         if (!fresh || fresh.id !== screen.id) return bye(4003);
         greeted = true;
         entry.greeted = true;
+        quiet(fresh.id);
         entry.screen = fresh;
         conn.screen = fresh;
         clearTimeout(entry.helloTimer);
@@ -255,6 +262,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       let msg;
       try { msg = JSON.parse(data.toString()); } catch { return; } // not JSON: ignored
       if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return; // not an object with a type: ignored
+      if (msg.type === 'listen' && msg.state !== 'stop') quiet(entry.screen.id);
       emit(conn, 'message', msg);
     });
     ws.on('close', () => {

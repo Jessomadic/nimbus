@@ -409,3 +409,16 @@ test('the movements have their own counter (step 51)', async t => {
   assert.equal(await pauseGet('/lumos.pack', h.headers), 503);
   assert.equal(await pauseGet('/moves/big.pack', h.headers), 200, 'a movement still goes');
 });
+
+test('a conversation ends the download of this screen at once, and the next one goes through', async t => {
+  const dir = folder(t); fs.writeFileSync(nPath.join(dir, 'big.pack'), film('big', 1200));
+  const d = await door(t, {gateway: {moves: createMoves({dir})}}), key = await enter(d), h = {headers: {authorization: 'Bearer ' + key}};
+  const w = await ready(d, key), size = fs.statSync(nPath.join(dir, 'big.pack')).size;
+  const load = () => new Promise(ok => { const o = {bytes: 0}; const r = https.request({host: '127.0.0.1', port: d.port, path: '/moves/big.pack', headers: h.headers, ca, agent: false}, res => { o.gone = new Promise(end => res.on('close', () => end(res.complete))); res.on('error', () => {}); res.once('data', b => { o.bytes += b.length; res.pause(); o.res = res; ok(o); }); }); r.on('error', () => {}); r.end(); });
+  const begins = {'his first sound': () => d.seen.at(-1).send({type: 'tts', state: 'start'}), 'the word that wakes him': () => w.send(JSON.stringify({type: 'listen', state: 'detect', text: 'Lumos'}))};
+  for (const [what, begin] of Object.entries(begins)) {
+    const o = await load(); d.seen.at(-1).send({type: 'llm', emotion: 'happy'}); w.send(JSON.stringify({type: 'listen', state: 'stop'})); await wait(80); assert.equal(o.res.destroyed, false, 'other messages end nothing');
+    begin(); await wait(150); o.res.on('data', b => { o.bytes += b.length; }); o.res.resume(); assert.equal(await Promise.race([o.gone, wait(2000).then(() => 'still there')]), false, what); assert.ok(o.bytes < size, 'not whole');
+  }
+  assert.equal((await get(d.port, '/moves/big.pack', h)).body.length, size); assert.equal(w.readyState, WebSocket.OPEN); w.close();
+});
