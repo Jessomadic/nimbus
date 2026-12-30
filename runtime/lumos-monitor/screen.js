@@ -1,5 +1,5 @@
 // The window: draws him, plays his voice, and listens only while he shows that he listens.
-import {readPack, createView, createFace, createLoud, eyeLight, fileFor} from '/face.js';
+import {after, readPack, createView, createFace, createLoud, eyeLight, fileFor} from '/face.js';
 
 const $ = id => document.getElementById(id), button = $('lumos'), canvas = $('picture'), draw = canvas.getContext('2d', {willReadFrequently: true}), word = $('word'), topButton = $('top'), now = () => performance.now();
 const view = createView(now()), face = createFace(), loud = createLoud(); let own = {}, cards = new Set(), link = null, wish = null;
@@ -9,12 +9,13 @@ const clips = new Map();
 function clipOf(id, base) {
   if (!id) return null; const known = clips.get(id); if (known) { known.used = now(); return known.clip; }
   const e = {clip: null, used: now()}; clips.set(id, e);
-  (async () => { try { const [kind, name] = id.split(':'), m = kind === 'own' ? own[name] : readPack(await (await fetch(`/move/${name}.pack`)).arrayBuffer())[name]; e.clip = {id, base, fps: m.fps, loop: m.loop, pictures: m.pictures, buffer: m.buffer, ready: new Map()}; } catch { clips.delete(id); } })();
+  (async () => { try { const [kind, name] = id.split(':'), m = kind === 'own' ? own[name] : readPack(await (await fetch(`/move/${name}.pack`)).arrayBuffer())[name]; e.clip = {id, base, fps: m.fps, loop: m.loop, pictures: m.pictures, all: m.all, ways: m.ways, buffer: m.buffer, ready: new Map()}; } catch { clips.delete(id); } })();
   return null;
 }
 function picture(clip, i) {
-  const n = clip.pictures.length; for (let k = 0; k < 5; k++) { const j = (i + k) % n; if (!clip.ready.has(j)) { const p = clip.pictures[j], e = {bitmap: null}; clip.ready.set(j, e); createImageBitmap(new Blob([new Uint8Array(clip.buffer, p.at, p.size)], {type: 'image/jpeg'})).then(b => { if (clip.ready.get(j) === e) e.bitmap = b; else b.close(); }, () => clip.ready.delete(j)); } }
-  for (const [j, e] of clip.ready) if ((j - i + n) % n > 8 && (i - j + n) % n > 3) { e.bitmap?.close(); clip.ready.delete(j); }
+  const near = [i]; for (let k = 0; k < 4; k++) near.push(after(clip, near.at(-1))); if (!clip.loop || !clip.ways?.out || i >= clip.pictures.length) { /* only the next ones */ } else near.push(clip.pictures.length + clip.ways.in + Math.ceil(i / clip.ways.every) % Math.ceil(clip.pictures.length / clip.ways.every) * clip.ways.out);
+  for (const j of near) { if (!clip.ready.has(j)) { const p = clip.all[j], e = {bitmap: null}; clip.ready.set(j, e); createImageBitmap(new Blob([new Uint8Array(clip.buffer, p.at, p.size)], {type: 'image/jpeg'})).then(b => { if (clip.ready.get(j) === e) e.bitmap = b; else b.close(); }, () => clip.ready.delete(j)); } }
+  if (clip.ready.size > 24) for (const [j, e] of clip.ready) if (!near.includes(j) && clip.ready.size > 12) { e.bitmap?.close(); clip.ready.delete(j); }
   return clip.ready.get(i)?.bitmap ?? null;
 }
 setInterval(() => { for (const [id, e] of clips) if (e.clip && now() - e.used > 60000) { for (const p of e.clip.ready.values()) p.bitmap?.close(); clips.delete(id); } }, 20000);
@@ -82,8 +83,8 @@ function paint() {
   const f = face.next(t); if (!f) return; const e = clips.get(f.clip.id); if (e) e.used = t; const b = picture(f.clip, f.i); if (!b) return;   // a late one: the one before stays a moment longer
   const old = f.from && picture(f.from.clip, f.from.i); let level = 0; if (ear && speaking()) { ear.getFloatTimeDomainData(wave); level = loud(wave.subarray(0, 480)); }
   const same = f.clip.id + f.i + f.part + (level * 50 | 0); if (same === last) return; last = same;
-  work.globalAlpha = 1; if (old && f.part < 1) { work.drawImage(old, 0, 0); work.globalAlpha = f.part; } work.drawImage(b, 0, 0);
-  if (level > .01 && s.mood === 'talking') { const d = work.getImageData(0, 0, 466, 466), p = f.clip.pictures[f.i]; eyeLight(d.data, 466, 466, p.x, p.y, p.open, level); draw.putImageData(d, 0, 0); } else draw.drawImage(work.canvas, 0, 0);
+  work.globalAlpha = 1; if (old && f.part < 1) { work.drawImage(old, old.width === 480 ? -6 : 0, 0); work.globalAlpha = f.part; } work.drawImage(b, b.width === 480 ? -6 : 0, 0);
+  if (level > .01 && s.mood === 'talking') { const d = work.getImageData(0, 0, 466, 466), p = f.clip.all[f.i]; eyeLight(d.data, 466, 466, p.x, p.y, p.open, level); draw.putImageData(d, 0, 0); } else draw.drawImage(work.canvas, 0, 0);
 }
 
 // ---- a small window that stays above all others

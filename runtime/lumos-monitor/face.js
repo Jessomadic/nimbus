@@ -8,9 +8,9 @@ export function readPack(buffer) {
   const v = new DataView(buffer), text = (at, n) => { let s = ''; for (let i = 0; i < n; i++) { const c = v.getUint8(at + i); if (!c) break; s += String.fromCharCode(c); } return s; };
   if (buffer.byteLength < 48 || text(0, 8) !== 'LUMOS1') throw new Error('not an animation'); const count = v.getUint16(10, true), all = v.getUint32(12, true), table = 16 + count * 32, moves = {};
   for (let i = 0; i < count; i++) {
-    const o = 16 + i * 32, first = v.getUint32(o + 24, true), n = v.getUint32(o + 28, true), pictures = []; if (first + n > all) throw new Error('broken animation');
-    for (let k = first; k < first + n; k++) { const e = table + k * 16, at = v.getUint32(e, true), size = v.getUint32(e + 4, true); if (at + size > buffer.byteLength) throw new Error('broken animation'); pictures.push({at, size, x: v.getInt16(e + 8, true), y: v.getInt16(e + 10, true), open: v.getUint16(e + 12, true)}); }
-    moves[text(o, 20)] = {name: text(o, 20), fps: v.getUint16(o + 20, true), loop: v.getUint16(o + 22, true) === 1, pictures, buffer};
+    const o = 16 + i * 32, first = v.getUint32(o + 24, true), n = v.getUint32(o + 28, true), mark = v.getUint16(o + 22, true), two = mark >> 15 ? 2 : 1, ways = {in: (mark >> 1 & 15) * two, out: (mark >> 5 & 15) * two, every: mark >> 9 & 31, moving: !!(mark >> 14 & 1)}, whole = ways.every ? n + ways.in + ways.out * Math.ceil(n / ways.every) : n, pictures = []; if (first + whole > all) throw new Error('broken animation');
+    for (let k = first; k < first + whole; k++) { const e = table + k * 16, at = v.getUint32(e, true), size = v.getUint32(e + 4, true); if (at + size > buffer.byteLength) throw new Error('broken animation'); pictures.push({at, size, x: v.getInt16(e + 8, true), y: v.getInt16(e + 10, true), open: v.getUint16(e + 12, true)}); }
+    moves[text(o, 20)] = {name: text(o, 20), fps: v.getUint16(o + 20, true), loop: (mark & 1) === 1, pictures: pictures.slice(0, n), all: pictures, ways, buffer};   // all: with the ways in and out behind the movement itself
   }
   return moves;
 }
@@ -44,20 +44,37 @@ export function createView(now = 0) {
 // Which files show it: in the light of the sky, else plain from the card, else out of the memory of the board.
 export const fileFor = (base, scene, cards, own) => scene && cards.has(base + '_' + scene) ? 'card:' + base + '_' + scene : own[base] ? 'own:' + base : cards.has(base) ? 'card:' + base : null;
 
-// Which picture now. clip: {id, base, fps, pictures: [...]}. A new one mixes in; the same movement in another light goes on where it is.
+// Which picture follows inside of a movement: one that repeats begins again, its way in leads to its first picture, a way out ends.
+export function after(c, i) { const n = c.pictures.length, w = c.ways; if (i < n) return i + 1 < n ? i + 1 : c.loop === false ? i : 0; if (i < n + w.in) return i + 1 < n + w.in ? i + 1 : 0; return (i - n - w.in) % w.out + 1 < w.out ? i + 1 : i; }
+
+// Which picture now. clip: {id, base, fps, pictures: [...], ways}. As on the real screen (lumos_face.cc): a movement that repeats is left by its next exit
+// and through his resting pose, and the next one is entered from there; only without such ways one is mixed into the other.
 export function createFace() {
-  let loop = null, once = null, begin = 0, mixFrom = 0, mixMs = 0, old = null, now_ = null;
-  const start = (t, ms) => { old = now_; begin = mixFrom = t; mixMs = ms; };
+  let loop = null, once = null, begin = 0, mixFrom = 0, mixMs = 0, old = null, now_ = null, lead = 0, leaving = null, asked = false, joined = false, want = null, play = null, stop = false;
+  const start = (t, ms, l = 0) => { old = ms ? now_ : null; begin = mixFrom = t; mixMs = ms; lead = l; leaving = null; }, ms = (c, n) => n * 1000 / c.fps;
+  // true: he stands in his resting pose, or there is no way out here.
+  function out(t) {
+    const w = loop?.ways, n = loop?.pictures.length; if (joined || once || !now_ || !w?.out) return true; asked = true;
+    if (leaving?.on) return t < leaving.at + ms(loop, w.out) ? false : joined = true;
+    if (!leaving) { const i = Math.floor((t - begin) * loop.fps / 1000); let whole = lead, exit = 0; if (i > lead) { const gone = i - lead, turn = Math.floor(gone / n), k = Math.ceil(gone % n / w.every); if (k * w.every < n) { exit = k; whole += turn * n + k * w.every; } else whole += (turn + 1) * n; } leaving = {at: begin + ms(loop, whole + 1), exit, on: false}; }
+    if (t >= leaving.at) leaving.on = true; return false;
+  }
   return {
     loop(clip, t) {
-      if (!clip || clip.id === loop?.id) return; const sky = loop && clip.base === loop.base && clip.pictures.length === loop.pictures.length && !once, at = begin; loop = clip; if (once) return; start(t, sky ? SKY : MIX); if (sky) begin = at;
+      if (!clip || clip.id === loop?.id) { want = null; return; } const sky = loop && clip.base === loop.base && clip.pictures.length === loop.pictures.length && !once;
+      if (sky) { const at = begin, l = lead, go = leaving; loop = clip; want = null; start(t, SKY, clip.ways?.in ? l : 0); begin = at; leaving = clip.ways?.out ? go : null; } else if (once || !loop?.ways?.out || !now_) { const was = loop; loop = clip; want = null; if (!once && (was || !clip.ways?.in)) start(t, MIX); else if (!once) start(t, 0); } else want = clip;
     },
-    play(clip, t) { if (clip) { once = clip; start(t, MIX); } },
-    calm(t) { if (once) { once = null; start(t, MIX); } },   // while he listens he shows that and nothing else
-    playing: () => once?.base ?? null,
+    play(clip, t) { if (!clip) return; if (once || !loop?.ways?.out || !now_) { once = clip; play = null; start(t, MIX); } else play = clip; },
+    calm(t) { play = null; if (once) { once = null; start(t, MIX); } },   // while he listens he shows that and nothing else
+    playing: () => (once ?? play)?.base ?? null,
     next(t) {
-      if (once && (t - begin) * once.fps / 1000 >= once.pictures.length) { once = null; start(t, MIX); }
-      const c = once ?? loop; if (!c) return null; let i = Math.max(0, Math.floor((t - begin) * c.fps / 1000)); i = once ? Math.min(i, c.pictures.length - 1) : i % c.pictures.length;
+      asked = joined = false;
+      if (once && (t - begin) * once.fps / 1000 >= once.pictures.length) { once = null; if (want) { loop = want; want = null; } const w = loop?.ways; start(t, w?.in && !w.moving ? 0 : MIX, w?.in ?? 0); }
+      if (play && out(t)) { const soft = !joined || loop?.ways?.moving; once = play; play = null; start(t, soft ? MIX : 0); }
+      else if (want && !once && !play && out(t)) { const still = joined && want.ways?.in, soft = !still || loop.ways.moving || want.ways.moving; loop = want; want = null; start(t, soft ? MIX : 0, still ? loop.ways.in : 0); }
+      const c = once ?? loop; if (!c) return null; let i = Math.max(0, Math.floor((t - begin) * c.fps / 1000));
+      if (once) i = Math.min(i, c.pictures.length - 1);
+      else { const n = c.pictures.length, w = c.ways; if (!asked && leaving) { if (!leaving.on) leaving = null; else if (t >= leaving.at + ms(c, w.out)) { start(t, 0, w.in); i = 0; } } i = leaving?.on ? n + w.in + leaving.exit * w.out + Math.min(w.out - 1, Math.floor((t - leaving.at) * c.fps / 1000)) : i < lead ? n + i : (i - lead) % n; }
       const mixed = t - mixFrom, part = !old || mixed >= mixMs ? 1 : (8 + mixed * 24 / mixMs) / 32; now_ = {clip: c, i}; if (part >= 1) old = null; return {clip: c, i, part, from: old};
     },
   };

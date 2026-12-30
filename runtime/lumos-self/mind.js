@@ -17,6 +17,9 @@ export function createMind({db, owner = 'Jesse'}) {
     const link = (from, to, at, why = null) => { if (from === to || !nodes.has(from) || !nodes.has(to)) return; let k = from + '>' + to; if (why && !links.has(k) && links.has(to + '>' + from)) k = to + '>' + from; let l = links.get(k); if (l) l.uses.push(at); else links.set(k, l = {from, to, uses: [at]}); if (why) (l.whys ??= []).push({at, text: why}); };
     const wishes = all("SELECT * FROM self_wishes WHERE source='own' ORDER BY born"), looks = all('SELECT * FROM self_lookups ORDER BY at'), seen = all('SELECT * FROM self_seen ORDER BY at').filter(s => s.state === 'done'), works = all('SELECT * FROM self_works ORDER BY at');
     for (const w of wishes) { const h = json(w.history, []); node('wish:' + w.id, w.born, {kind: 'wish', label: cut(w.title, 90), text: w.why, state: w.state, strength: w.strength, history: h.filter(x => Number.isFinite(x.at)).map(x => ({at: x.at, by: x.by || 0, state: x.state}))}); }
+    // A research hike: the questions on its way, and what he understood in the end, each with the pages it is based on.
+    const hikes = all("SELECT * FROM self_hikes WHERE topic!='' ORDER BY id").map(h => ({...h, path: json(h.path, []), learned: json(h.learned, [])}));
+    for (const h of hikes) node('hike:' + h.id, h.at, {kind: 'hike', label: cut(h.topic, 90), text: h.story || h.understood || h.why, because: h.why, open: h.open, under_way: h.state === 'walking', ended: h.ended ?? undefined});
     const movement = (name, at) => node('move:' + name, at, {kind: 'movement', label: say(name), text: ''}).id;
     for (const l of looks) {
       if (!l.question || !['done', 'empty'].includes(l.state)) continue; const end = l.ended ?? l.at, found = json(l.found, []);
@@ -24,6 +27,7 @@ export function createMind({db, owner = 'Jesse'}) {
       if (l.wish) link('wish:' + l.wish, 'look:' + l.id, l.at);
       found.forEach((f, i) => { const id = `fact:${l.id}:${i}`; node(id, end + i, {kind: 'fact', label: cut(f.text, 90), text: f.text, host: f.host}); link('look:' + l.id, id, end + i); });
     }
+    for (const h of hikes) { for (const p of h.path) { const l = nodes.get('look:' + p.look); if (l) link('hike:' + h.id, l.id, l.at); } h.learned.forEach((l, i) => { const id = `learned:${h.id}:${i}`; node(id, (h.ended ?? h.at) + i, {kind: 'insight', label: cut(l.text, 90), text: l.text}); for (const k of l.on ?? []) link(k, id, (h.ended ?? h.at) + i); }); }
     for (const s of seen) { node('see:' + s.id, s.ended ?? s.at, {kind: 'sight', label: `Watched ${say(s.name)}${s.part === 'all' ? '' : ', ' + s.part}`, text: json(s.saw, []).join(' '), because: s.because, live: !!s.live}); movement(s.name, s.at); link('move:' + s.name, 'see:' + s.id, s.ended ?? s.at); }
     for (const w of works) if (w.name) { const start = nodes.get('wish:' + w.wish) ? w.at : null; if (start) { movement(w.name, w.at); link('wish:' + w.wish, 'move:' + w.name, w.at); } }
     // What he names as the reason. A key that is no longer known is left out, never guessed.
@@ -44,6 +48,6 @@ export function createMind({db, owner = 'Jesse'}) {
     return {nodes: list, links: [...links.values()].map(l => ({from: at.get(l.from), to: at.get(l.to), uses: l.uses.sort((a, b) => a - b), ...(l.whys ? {whys: l.whys} : {})})).sort((a, b) => a.uses[0] - b.uses[0]), sessions};
   }
   // mark: changes with every new thought, wish, question or look, so that the page asks for the whole only when there is something new.
-  const mark = () => [['self_diary', 'max(id)'], ['self_wishes', "max(touched) || '.' || count(*)"], ['self_lookups', "sum(state in ('done','empty'))"], ['self_seen', "sum(state='done')"], ['self_works', 'max(touched)'], ['self_links', 'count(*)']].map(([t, x]) => all(`SELECT ${x} v FROM ${t}`)[0]?.v ?? 0).join('-');
+  const mark = () => [['self_diary', 'max(id)'], ['self_wishes', "max(touched) || '.' || count(*)"], ['self_lookups', "sum(state in ('done','empty'))"], ['self_seen', "sum(state='done')"], ['self_works', 'max(touched)'], ['self_links', 'count(*)'], ['self_hikes', "count(*) || '.' || sum(state='done') || '.' || sum(length(path))"]].map(([t, x]) => all(`SELECT ${x} v FROM ${t}`)[0]?.v ?? 0).join('-');
   return {read, mark};
 }

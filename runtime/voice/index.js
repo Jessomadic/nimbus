@@ -31,7 +31,7 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', overheard = () => {}, prepareModels = () => {}, repair = {}, movesMs = 20000, lifeMs = 60000,
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', overheard = () => {}, hike = null, prepareModels = () => {}, repair = {}, movesMs = 20000, lifeMs = 60000,
   sky = createSky({place: () => getConfig().voice?.place ?? null}),
   character = createCharacter({file: path.join(dataDir, 'voice', 'character.json'), weather: () => momentOf(sky.scene())}), log = console}) {
   let gateway = null;
@@ -222,7 +222,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // The answers of step 15. A note remembers the exchange and tells Lumos what was said.
   const answers = createAnswers({
     overheard, // not said to him: he keeps silent and may think about it later
-    quick: createQuick({order, turns, context}),
+    quick: createQuick({order, turns, context, hike}),
     // Step 17b: the setting is read anew for each request; with 'answers' nothing
     // ever reaches the full Lumos.
     full: x => {

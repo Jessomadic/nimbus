@@ -53,3 +53,26 @@ test('the page in a real browser: it draws, one can go back in time and follow a
     }
   } finally { await browser.close(); server.close(); }
 });
+test('the list: new things first, single facts only in a search; distance over his own connections', async () => {
+  const {listed, pathOf, steps} = await import('../public/mind.js'), n = (id, kind, at, text) => ({id, kind, at, label: text, text}), nodes = [n('a', 'question', 1, 'Why is snow blue?'), n('b', 'fact', 2, 'Ice takes the red light away.'), n('c', 'thought', 3, 'I like blue.'), n('d', 'wish', 4, 'See snow')];
+  assert.deepEqual(listed(nodes, {isNew: x => x.at > 1}), [3, 2]); assert.deepEqual(listed(nodes, {group: 'learned'}), [0]); assert.deepEqual(listed(nodes, {group: 'thought', find: 'RED ice'}), [1]); assert.deepEqual(listed(nodes, {find: 'snow', until: 3}), [0]); assert.deepEqual(listed(nodes, {find: 'whale'}), []);
+  const links = [{from: 0, to: 1, uses: [1]}, {from: 0, to: 2, uses: [1]}, {from: 2, to: 3, uses: [1]}], p = pathOf(0, links); assert.deepEqual([0, 1, 2, 3].map(i => steps(p, i, 0)), [0, 1, 1, 2]); assert.equal(steps(pathOf(1, links), 3, 1), Infinity);
+});
+test('a research hike stands in the map with its questions and what he understood', async () => {
+  const {createHike} = await import('../runtime/lumos-self/hike.js'), {createLookup} = await import('../runtime/lumos-self/lookup.js'), {db, store} = life(); createLookup({db, store, limits: {check: () => ({ok: true})}, think: async () => '{}', search: async () => [], read: async () => ''}); createHike({db, store, think: async () => '{}'});
+  const a = Number(db.prepare("INSERT INTO self_lookups(at,ended,question,query,because,state,found) VALUES(900,950,'Why are there two tides?','two tides','I wondered.','done',?)").run(JSON.stringify([{text: 'The moon pulls differently on both sides.', url: 'https://sea.example.org/a', host: 'sea.example.org'}])).lastInsertRowid);
+  db.prepare("INSERT INTO self_hikes(at,ended,topic,why,state,path,learned,story,open) VALUES(890,990,'the tides','One moon, two tides.','done',?,?,'I went off to the sea.','What about bays?')").run(JSON.stringify([{look: a, because: ''}]), JSON.stringify([{text: 'It is the difference of the pull that counts.', on: ['look:' + a]}]));
+  const m = createMind({db}).read(), i = id => m.nodes.findIndex(n => n.id === id), has = (x, y) => m.links.some(l => l.from === i(x) && l.to === i(y)); assert.equal(m.nodes[i('hike:1')].open, 'What about bays?'); assert.ok(has('hike:1', 'look:' + a)); assert.ok(has('look:' + a, 'learned:1:0')); assert.equal(m.nodes[i('learned:1:0')].kind, 'insight');
+});
+test('the page to read: search, a click in the list flies there, the names lead on, on the phone the list comes back', async t => {
+  let chromium; try { ({chromium} = await import('playwright')); } catch { return t.skip('no browser here'); } const {db} = life(), m = createMind({db}), TYPE = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'};
+  const server = http.createServer((q, r) => { const u = new URL(q.url, 'http://x'); if (u.pathname === '/api/lumos/mind') { r.setHeader('content-type', 'application/json'); return r.end(JSON.stringify({mark: m.mark(), ...m.read()})); } const f = path.join(import.meta.dirname, '../public', u.pathname); try { r.setHeader('content-type', TYPE[path.extname(f)] ?? 'text/plain'); r.end(fs.readFileSync(f)); } catch { r.statusCode = 404; r.end(); } }); await new Promise(r => server.listen(0, '127.0.0.1', r));
+  let browser; try { browser = await chromium.launch({args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']}); } catch { server.close(); return t.skip('no browser here'); }
+  try {
+    for (const phone of [false, true]) {
+      const page = await browser.newPage({viewport: phone ? {width: 375, height: 812} : {width: 1400, height: 850}}), errors = []; page.on('pageerror', e => errors.push(e.message)); await page.goto(`http://127.0.0.1:${server.address().port}/mind.html`); await page.waitForFunction(() => /thought/.test(document.getElementById('count').textContent) && document.getElementById('now').disabled, null, {timeout: 20000});
+      assert.equal(await page.isVisible('#list'), !phone); if (phone) await page.click('#open'); await page.fill('#find', 'snow'); await page.waitForSelector('#rows button'); await page.click('#rows button >> nth=0'); assert.equal(await page.isVisible('#card'), true); assert.equal(await page.isVisible('#list'), !phone); assert.match(await page.textContent('#card .words'), /snow/i);
+      await page.click('#card .kind button'); assert.equal(await page.isVisible('#card'), false); assert.equal(await page.isVisible('#list'), true); if (phone) { await page.click('#shut'); assert.equal(await page.isVisible('#list'), false); } else { await page.click('#open'); assert.equal(await page.isVisible('#list'), false); } assert.deepEqual(errors, []); await page.close();
+    }
+  } finally { await browser.close(); server.close(); }
+});

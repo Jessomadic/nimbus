@@ -38,7 +38,7 @@ export function createTurns({getConfig, cwd, codexTurn, claudeTurn, nodeChat, cl
     const calls = res?.message?.tool_calls;
     if (Array.isArray(calls) && calls.some(tc => tc?.function?.name === 'full_lumos')) {
       await callTool('full_lumos', {});
-    }
+    } else if (Array.isArray(calls) && calls[0]?.function?.name) await callTool(calls[0].function.name, calls[0].function.arguments ?? {});
     return res?.message?.content;
   };
   return Object.defineProperty({

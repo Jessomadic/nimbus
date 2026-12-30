@@ -1033,7 +1033,7 @@ const repair={
     await animationTool(['give',name]);return fs.existsSync(path.join(DATA_DIR,'voice','moves',`${name}_${scene}.pack`))?'made':'not here';
   }};
 const voice=createVoice({repair,prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),overheard:text=>life.overheard(text),
-  warm:voiceWarm,
+  warm:voiceWarm,hike:({words,about,say})=>{const said=life.hike({words,about});return said?(say&&say.length>=8&&say.length<=220&&!/still on my way|about to set off/.test(said)?say:said):null;},
   speech,
   turns:createTurns({warm:voiceWarm,getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,
     cloudModel:async name=>resolveCloudModel(name,await knownCloud.get(),config()),

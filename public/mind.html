@@ -16,11 +16,17 @@
 <header><h1>Lumos's mind</h1><p id="count" role="status"></p></header>
 <a id="back" href="/">Back to Nimbus</a>
 <div id="names" aria-hidden="true"></div>
+<div id="tip" hidden aria-hidden="true"></div>
+<section id="list" aria-label="His mind as a list" hidden>
+  <div id="finder"><input id="find" type="search" placeholder="Search his mind" aria-label="Search his mind" autocomplete="off"><button id="shut" type="button">Close</button></div>
+  <div id="chips" role="group" aria-label="What the list shows"></div>
+  <ul id="rows"></ul>
+</section>
 <aside id="card" hidden aria-live="polite"></aside>
 <footer>
   <p id="line"></p>
   <div id="strip"><canvas id="moods" aria-hidden="true"></canvas><input id="time" type="range" min="0" max="1" step="any" value="1" aria-label="How far his mind had grown"></div>
-  <div id="keys"><button id="play" type="button">Play</button><button id="before" type="button">Previous thought</button><button id="after" type="button">Next thought</button><button id="now" type="button">Now</button><span id="when"></span><details id="show"><summary>Show</summary><div id="kinds"></div></details></div>
+  <div id="keys"><button id="open" type="button" aria-expanded="false" aria-controls="list">List</button><button id="play" type="button">Play</button><button id="before" type="button">Previous thought</button><button id="after" type="button">Next thought</button><button id="now" type="button">Now</button><span id="when"></span><details id="show"><summary>Show</summary><div id="kinds"></div></details></div>
 </footer>
 <p id="nothing" hidden></p>
 </body>
