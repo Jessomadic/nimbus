@@ -290,7 +290,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     // Step 53: the card listener is there from the beginning, also before the
     // codec loads; a report that makes sense is kept with the connection.
     conn.on('message', m => {
-      if (m?.type === 'lumos' && Array.isArray(m.missed) && repairs.missed(m.missed)) mend().then(changed);
+      if (m?.type === 'lumos' && Array.isArray(m.missed) && repairs.missed(m.missed, lastList.length ? new Set(lastList.map(x => partsOf(x.name).base)) : null)) mend().then(changed);
       const card = parseCard(m);
       if (card) {
         const {from, more, ...part} = card;

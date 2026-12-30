@@ -14,10 +14,11 @@ export function createRepairs({db, make = null, may = () => true, now = Date.now
   let making = null;
   return {
     // From the screen: [{name, broken}]. True when something new has to be done.
-    missed(list) {
+    // bases: the movements there are at all; the screen also asks for signs like "cancel" that are none.
+    missed(list, bases = null) {
       let news = false;
       for (const x of Array.isArray(list) ? list.slice(0, 20) : []) {
-        if (!x || typeof x.name !== 'string' || !NAME.test(x.name) || !partsOf(x.name).scene) continue;
+        if (!x || typeof x.name !== 'string' || !NAME.test(x.name) || !partsOf(x.name).scene || (bases && !bases.has(partsOf(x.name).base))) continue;
         const old = db.prepare('SELECT * FROM voice_repairs WHERE name=?').get(x.name), broken = x.broken === true ? 1 : 0;
         if (!old) run('INSERT INTO voice_repairs(name, first, last, broken) VALUES(?,?,?,?)', x.name, now(), now(), broken);
         else run("UPDATE voice_repairs SET last=?, times=times+1, broken=?, state=CASE WHEN state IN ('done','failed') AND last<? THEN 'open' ELSE state END, tries=CASE WHEN state IN ('done','failed') AND last<? THEN 0 ELSE tries END WHERE name=?", now(), broken, now() - HOUR, now() - HOUR, x.name);

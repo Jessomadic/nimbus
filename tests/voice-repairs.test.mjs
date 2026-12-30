@@ -24,3 +24,7 @@ test('never made: rendered one at a time when the PC is free; not for this sky i
   fail = true; r.missed([{name: 'hello_fd'}]); for (let i = 0; i < 5; i++) await r.tick({known, card: null}); assert.equal(made.filter(x => x === 'hello/fd').length, 3); assert.equal(state('hello_fd'), 'failed');
   r.missed([{name: 'hello_fd'}]); assert.equal(state('hello_fd'), 'failed'); s.at += 2 * 3600e3; r.missed([{name: 'hello_fd'}]); assert.equal(state('hello_fd'), 'open', 'later it is tried again');
 });
+
+test('signs that are no movements are not repaired', () => {
+  const {r} = setup(); assert.equal(r.missed([{name: 'cancel_cn'}], new Set(['happy', 'idle'])), false); assert.equal(r.missed([{name: 'happy_cn'}], new Set(['happy'])), true); assert.equal(r.list().length, 1);
+});
