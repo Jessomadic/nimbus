@@ -333,3 +333,10 @@ test('step 44: voiceReply carries the mood to the task', async () => {
   assert.deepEqual(moods, ['surprised']);
   assert.equal(await p, "Sure, I'm on it. All paid.");
 });
+
+test('without his name: silent is silent, an order is read first, and called he never stays silent', async () => {
+  const {QUIET} = await import('../runtime/voice/answers.js'), noted = [], over = [], started = []; let say = '<<quiet>>'; const signal = new AbortController().signal, texts = [];
+  const a = createAnswers({quick: async (t, o) => { o.live.push(say); return say; }, full: async () => { started.push(1); return {runId: 1}; }, note: (...x) => noted.push(x), overheard: t => over.push(t)});
+  assert.equal(await a.answer('Send her the money today and call the police.', {signal, unnamed: true, onText: t => texts.push(t)}), QUIET); assert.equal(started.length + noted.length + texts.length, 0); assert.deepEqual(over, ['Send her the money today and call the police.']);
+  assert.equal(await a.answer('And why is that?', {signal, onText: t => texts.push(t)}), "Sorry, I didn't get that."); say = 'Because it is cold.'; assert.equal(await a.answer('And why is that?', {signal, unnamed: true}), 'Because it is cold.'); assert.equal(over.length, 1);
+});

@@ -68,6 +68,12 @@ function setup(o = {}) {
 }
 const wake = {type: 'listen', state: 'detect'}, tap = {type: 'listen', state: 'start'};
 
+test('listening on by himself he may stay silent; called or tapped he always answers', async () => {
+  const {QUIET: SILENCE} = await import('../runtime/voice/answers.js'), x = setup({texts: ['Lumos, tell me about snow', 'You and Rosalind. Oh Quentin.', 'Lumos, and ice?'], answer: async (t, o) => { if (/Quentin/.test(t)) return SILENCE; o.onText('One. '); return 'One.'; }});
+  x.msg(wake); await x.say(); await x.c.go?.(4000); for (let i = 0; i < 200 && x.s.state() !== 'listening'; i++) { x.c.tick?.(60); await settle(); } assert.equal(x.asked[0].a.unnamed, false);
+  assert.equal(x.s.state(), 'listening', 'he listens on'); const before = x.spoken.length; await x.say(); await settle(); assert.equal(x.asked[1].a.unnamed, true); assert.equal(x.s.state(), 'idle'); assert.equal(x.spoken.length, before, 'not a word');
+});
+
 test('a question from beginning to end, with the states in order', async () => {
   const x = setup({texts: ["Lumos, what's the weather?"]});
   assert.equal(x.s.state(), 'idle', 'it begins with idle');

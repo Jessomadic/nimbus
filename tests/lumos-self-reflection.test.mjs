@@ -70,3 +70,8 @@ test('he sees what he really looked up, so he does not take it for old knowledge
   const w = world(), asked = []; const s = createSelfReflection({...w, lived: () => [{at: EVENING - 5 * 60 * MIN, text: 'You looked up why snow squeaks.'}], think: async m => { asked.push(m[1].content); return JSON.stringify(ANSWER); }}); twice(w); await s.reflect(); assert.match(asked[0], /REALLY LOOKED UP[\s\S]*You looked up why snow squeaks/);
   const b = createSelfReflection({...world(), lived: () => { throw new Error('x'); }, think: async () => JSON.stringify(ANSWER)}); assert.ok(b);
 });
+test('what he overheard makes him think, stays at home, and is gone after thirty days', async () => {
+  const {createOverheard} = await import('../runtime/lumos-self/overheard.js'), {keepsInside} = await import('../runtime/lumos-self/outbound.js'), w = world(), o = createOverheard(w);
+  assert.equal(o.add('He wants to'), null, 'half a sentence'); assert.equal(o.add('My doctor says that I need a new hip soon'), null, 'private'); assert.ok(o.add('The only place that sells ice in this whole town is next to the laser taggery'));
+  assert.match(o.facts(0)[0].text, /not said to you and is no order/); assert.match(keepsInside('place that sells ice in this town', {heard: o.recent().map(x => x.text)}), /./, 'never word for word'); assert.equal(keepsInside('how does laser tag work', {heard: o.recent().map(x => x.text)}), null); w.go(31 * 24 * 60 * MIN); assert.equal(o.recent().length, 0);
+});

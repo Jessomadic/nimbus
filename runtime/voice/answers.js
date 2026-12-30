@@ -8,6 +8,9 @@ import {redact} from '../../redact.js';
 import {needsFull, splitMood} from './words.js';
 
 const MARK = '<<full>>';
+// What he writes when nobody spoke to him; QUIET is what the answer gives then: nothing is said, noted or remembered.
+const SILENT = '<<quiet>>';
+export const QUIET = Symbol('nobody spoke to him');
 // Words a text may begin with that make the acknowledgement 'One moment.'
 const ACK_WORDS = new Set(['what', 'when', 'where', 'who', 'why', 'how', 'which',
   'is', 'are', 'do', 'does', 'did', 'can', 'could', 'will', 'has', 'have']);
@@ -18,7 +21,7 @@ const ackFor = text => {
   return t.endsWith('?') || ACK_WORDS.has(first) ? 'One moment.' : "Sure, I'm on it.";
 };
 
-export function createAnswers({quick, full, note = () => {}, newId = randomUUID, delivered = () => {}}) {
+export function createAnswers({quick, full, note = () => {}, overheard = () => {}, newId = randomUUID, delivered = () => {}}) {
   const tasks = new Map();   // runId -> the waiting task
   const pending = new Map(); // unknown runId -> newest live text (at most 20)
 
@@ -133,7 +136,7 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID,
 
   // The quick model writes; while the text so far, without blanks before it, is a
   // beginning of <<full>> or begins with it, nothing goes to onText.
-  const askQuick = (text, {signal, onText, onAgain, onMood}) => new Promise(resolve => {
+  const askQuick = (text, {signal, unnamed = false, onText, onAgain, onMood}) => new Promise(resolve => {
     let passed = false;
     const lt = createLiveText({
       onText: part => {
@@ -141,18 +144,19 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID,
         // Step 44: splitMood before the <<full>> check; the word never goes on.
         const {mood, text: plain} = splitMood(part);
         const p = plain.replace(/^\s+/, '');
-        if (MARK.startsWith(p) || p.startsWith(MARK)) return; // the mark is never spoken, blanks before it too
+        if (MARK.startsWith(p) || p.startsWith(MARK) || SILENT.startsWith(p) || p.startsWith(SILENT)) return; // the mark is never spoken, blanks before it too
         if (mood) onMood(mood); // the text is passed on, so the feeling goes with it
         passed = true;
         onText(plain);
       },
     });
     const live2 = {push: piece => lt.push(piece), restart: () => { lt.restart(); passed = false; onAgain(); }};
-    quick(text, {signal, live: live2}).then(
+    quick(text, {signal, live: live2, ...(unnamed ? {unnamed} : {})}).then(
       answer => {
         if (signal.aborted) return; // the promise of answer is already rejected
         // Step 44: splitMood before the <<full>> check, before redact and note.
         const {mood, text: plain} = splitMood(String(answer ?? ''));
+        if (plain.replace(/^\s+/, '').startsWith(SILENT)) { if (passed) onAgain(); lt.finish(); if (unnamed) try { overheard(text); } catch { /* then he forgets it */ } resolve({answer: unnamed ? QUIET : "Sorry, I didn't get that."}); return; }
         if (plain.replace(/^\s+/, '').startsWith(MARK) || plain.trim() === '') {
           if (passed) onAgain(); // what was passed on is taken back
           lt.finish();
@@ -173,9 +177,10 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID,
       });
   });
 
-  const answer = (text, {signal, played, onText = () => {}, onAgain = () => {}, onMood = () => {}} = {}) => {
+  const answer = (text, {signal, played, unnamed = false, onText = () => {}, onAgain = () => {}, onMood = () => {}} = {}) => {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    if (needsFull(text)) return goFull(text, {signal, onText, onAgain, played, onMood});
+    // Without his name even an order is read first: a sentence of the television must never start a task.
+    if (needsFull(text) && !unnamed) return goFull(text, {signal, onText, onAgain, played, onMood});
     // The quick path: an aborted signal rejects the promise at once, and an
     // interrupted quick question never starts the full Lumos.
     let settle;
@@ -184,7 +189,7 @@ export function createAnswers({quick, full, note = () => {}, newId = randomUUID,
     const abort = () => settle.reject(signal.reason);
     signal.addEventListener('abort', abort, {once: true});
     Promise.resolve()
-      .then(() => askQuick(text, {signal, onText, onAgain, onMood}))
+      .then(() => askQuick(text, {signal, unnamed, onText, onAgain, onMood}))
       .then(out => {
         signal.removeEventListener('abort', abort);
         if (signal.aborted) { settle.reject(signal.reason); return; }

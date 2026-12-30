@@ -1032,7 +1032,7 @@ const repair={
     if(JSON.parse(await animationTool(['missing','--json'])).some(x=>x.name===name&&x.scene===scene))await animationTool(['scenes',name],{LUMOS_SCENES:scene});
     await animationTool(['give',name]);return fs.existsSync(path.join(DATA_DIR,'voice','moves',`${name}_${scene}.pack`))?'made':'not here';
   }};
-const voice=createVoice({repair,prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
+const voice=createVoice({repair,prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),overheard:text=>life.overheard(text),
   warm:voiceWarm,
   speech,
   turns:createTurns({warm:voiceWarm,getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,

@@ -4,6 +4,7 @@
 // listening, thinking and talking; every change is sent once as
 // {type:'llm', emotion: state}. It begins with idle, which is not sent.
 import {afterWake, findWake, repair, quit, needsFull} from './words.js';
+import {QUIET} from './answers.js';
 import {createEndpoint} from './endpoint.js';
 import {createPlayer} from './player.js';
 import {createSentences} from './sentences.js';
@@ -187,7 +188,11 @@ export function createSession({connection, hear, speak, answer, codec,
     moodWord = null; // step 44: an interruption forgets the waiting feeling
   }
 
-  function startListening(checkWord) {
+  // He listens on by himself after an answer and nobody has said his name: then it may be the television (the owner's evening of 2026-12-29: a
+  // comedy talked into the pause after every answer, and he had to answer it, eight times). Then he may stay silent.
+  let byHimself = false;
+  function startListening(checkWord, onItsOwn = false) {
+    byHimself = onItsOwn;
     broke = false;
     withWord = checkWord;
     endpoint = createEndpoint({mostMs: 60000}); // step 38: up to 60 s of listening
@@ -352,7 +357,7 @@ export function createSession({connection, hear, speak, answer, codec,
 
   // The question is asked: the answer text grows through createSentences into
   // the player, and the waiting words keep their time.
-  function ask(text, mine) {
+  function ask(text, mine, unnamed = false) {
     connection.send({type: 'stt', text});
     given = false;
     ackOnly = false; // step 13b: the first words may be marked as no answer
@@ -406,7 +411,7 @@ export function createSession({connection, hear, speak, answer, codec,
     let promise;
     try {
       promise = Promise.resolve(answer(text, {
-        signal: controller.signal,
+        signal: controller.signal, unnamed,
         played, // step 42: the voice reports whether it was played to the end
         onText: (t, mark) => {
           if (mine !== turn) return;
@@ -433,6 +438,7 @@ export function createSession({connection, hear, speak, answer, codec,
     promise.then(
       full => {
         if (mine !== turn || over) return;
+        if (full === QUIET) { over = true; clearTimers(); moodWord = null; const p = player; player = null; p?.stop(); setState('idle'); return; } // it was not meant for him
         ackOnly = false; // step 13b: the finished text counts
         sentences.end(String(full ?? ''));
         clearTimers();
@@ -453,7 +459,7 @@ export function createSession({connection, hear, speak, answer, codec,
     if (mine !== turn) return;
     clearTimers();
     player = null;
-    if (connection.screen?.settings?.followUp) startListening(false);
+    if (connection.screen?.settings?.followUp) startListening(false, true);
     else setState('idle');
   }
 
@@ -520,6 +526,7 @@ export function createSession({connection, hear, speak, answer, codec,
     // without his name counts as woken all the same.
     // After an interruption his own last words can stand in front; without his name in the text it was only his name.
     const woken = broke ? {woken: true, rest: findWake(text).woken ? findWake(text).rest : ''} : !withWord ? afterWake(text) : (sure ? wakeSure(text) : findWake(text));
+    const unnamed = byHimself && !woken.woken;
     let rest = woken.rest; // a name at the beginning is left out in both ways
     if (withWord && !woken.woken) { endTail(); setState('idle'); return; } // a false alarm
     // Step 38: cut off with his name: the sound was heard, but the request is
@@ -531,7 +538,7 @@ export function createSession({connection, hear, speak, answer, codec,
     if (mine !== turn) return;
     const called = !withWord && ((woken.woken && !rest) || named === true || named === null && /^(?:b?l[a-z]{1,3}\s?m[aou][a-z]{0,4}|the mo(?:nt|t|s)?)[^a-z]*$/i.test(text.trim()));
     // Something was loud, but there are no words in it: he goes on listening, twice at most, so that a noise does not hold him for ever.
-    if (!withWord && !called && !rest && deaf < 2) { deaf++; endTail(); startListening(false); return; }
+    if (!withWord && !called && !rest && deaf < 2) { deaf++; endTail(); startListening(false, byHimself); return; }
     if (called || withWord && !rest) { // only his name: Yes?, then listen without the word
       deaf = 0;
       endTail(); // step 39: the tail does not wait for a new listening
@@ -572,11 +579,11 @@ export function createSession({connection, hear, speak, answer, codec,
         const w2 = !withWord ? afterWake(again) : (sure ? wakeSure(again) : findWake(again)); // step 46 rule 6
         rest = w2.rest;
         if ((withWord && !w2.woken) || !rest || quit(rest) !== null) { setState('idle'); return; }
-        ask(rest, mine);
+        ask(rest, mine, unnamed);
         return;
       }
     }
-    ask(rest, mine);
+    ask(rest, mine, unnamed);
   }
 
   connection.on('message', m => {

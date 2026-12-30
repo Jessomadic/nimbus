@@ -12,6 +12,7 @@ import {createEyes} from './eyes.js';
 import {ownLife, createShare} from './oneself.js';
 import {createSelfReflection} from './self-reflection.js';
 import {createExamine} from './examine.js';
+import {createOverheard} from './overheard.js';
 import {when, withNow} from './when.js';
 import {answerHimself, hisToAnswer, PATIENCE} from './answer.js';
 import {skyWords} from './inner.js';
@@ -47,14 +48,15 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
   const keep = (key, value) => db.prepare('INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value));
   const waited = createWaited({read: () => { try { return JSON.parse(db.prepare("SELECT value FROM lumos_state WHERE key='waited'").get()?.value ?? 'null'); } catch { return null; } }, write: x => keep('waited', x), now});
   const lessons = () => freshLessons(acting?.works(50) ?? [], store.lastThought() ?? 0, name => JSON.parse(fs.readFileSync(path.join(animation, 'out', '_touch', name, 'lessons.json'), 'utf8')));
+  const overheard = createOverheard({db, now});
   const limits = createLimits({root: path.dirname(dataDir), dataDir});
   // His messages are only compared, so that nothing of them goes out in a search.
-  const heard = () => { try { return db.prepare('SELECT payload FROM lumos_inbox ORDER BY received_at DESC LIMIT 400').all().map(r => { try { return String(JSON.parse(r.payload).data?.text ?? ''); } catch { return ''; } }).filter(Boolean); } catch { return []; } };
+  const heard = () => { const near = overheard.recent(0, 200).map(o => o.text); try { return near.concat(db.prepare('SELECT payload FROM lumos_inbox ORDER BY received_at DESC LIMIT 400').all().map(r => { try { return String(JSON.parse(r.payload).data?.text ?? ''); } catch { return ''; } }).filter(Boolean)); } catch { return near; } };
   const eyes = web && createEyes({db, movesDir: path.join(dataDir, 'voice', 'moves'), think, limits, scene: () => life().sky, now});
-  const lookup = web && createLookup({eyes, db, store, limits, think, search: web.search, read: web.read, heard, secret: web.secret, owner, feel: body.feel, now, log: m => log.info?.('Lumos looks something up:', m)});
+  const lookup = web && createLookup({eyes, overheard, db, store, limits, think, search: web.search, read: web.read, heard, secret: web.secret, owner, feel: body.feel, now, log: m => log.info?.('Lumos looks something up:', m)});
   const self = l => { try { return knowSelf({web: !!lookup, eyes: !!eyes, lessons: lessons(), can: (body.can?.() ?? []).map(m => ({...m, about: shows(m.name)})), acts: l.acts, waiting: {minutes: waited.today(), ways: body.waiting?.()?.ways ?? 1}, feels: l.feels, sessions: store.sessions(50), works: acting?.works(50) ?? []}); } catch (error) { log.error?.('What he knows about himself:', error.message); return []; } };
   const spoken = () => (db.prepare('SELECT max(received_at) m FROM lumos_inbox').get()?.m ?? 0) * 1000;
-  const every = () => { const l = life(); return {db, owner, botId, acts: l.acts.map(a => ({...a, about: shows(a.name)})), sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => [...lookup?.facts(since) ?? [], ...eyes?.facts(since) ?? [], ...examine.facts(since)], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
+  const every = () => { const l = life(); return {db, owner, botId, acts: l.acts.map(a => ({...a, about: shows(a.name)})), sky: l.sky, level: l.level, feels: l.feels, moves: moves(), self: self(l), looked: since => [...lookup?.facts(since) ?? [], ...eyes?.facts(since) ?? [], ...examine.facts(since), ...overheard.facts(since)], busy: busy(), quiet: Math.min(l.quiet, now() - spoken())}; };
   // What he wants to tell the owner by himself; the sending is the one of his conversation (runtime/lumos.js).
   const share = tell && createShare({db, send: tell, limits, heard: spoken, now, log: m => log.error?.('Lumos wanted to write:', m)});
   const told = () => { const l = share?.last(); return l ? ` The last thing you wrote to him, ${when(l.ended, now())}: "${l.text}"${share.open() ? ' He has not answered yet.' : ''}` : ''; };
@@ -83,6 +85,7 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
     async reply(text, recent = []) { if (!enabled() || !hisToAnswer(text, recent)) return null; const stop = AbortSignal.timeout(PATIENCE); try { return await answerHimself({text, recent, life: talking(text, 9000), think, owner, signal: stop}); } catch (e) { log.info?.('Lumos lets the other one answer:', e.message); return null; } },
     lately: () => own('', 2200),
     forget: id => back.forget(id),
+    overheard: text => enabled() ? overheard.add(text) : null,
     answer: (id, word) => { if (!acting) throw new Error('he only thinks and writes'); return acting.answer(id, word); },
     set(on) { db.prepare("INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(KEY, on ? 'on' : 'off'); if (!on) { inner.look().catch(() => {}); act(); } return enabled(); },
     // For the page and for the owner only: what he feels, wants and wrote. Never the overheard part.

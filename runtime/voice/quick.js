@@ -10,8 +10,11 @@ Never say that you did something. Never guess a fact.
 Your body can show a feeling. Only when one clearly fits the answer, begin with it in square brackets: [happy], [excited], [proud], [confused], [sorry] or [surprised]. It is not read aloud. Most answers need none.`;
 const HANDOVER = 'Hand this request over to the full Lumos, who has all tools, memory, calendar, messages and the internet.';
 
+// He listens on after his answer; nobody has said his name.
+const UNNAMED = `\n\nNobody said your name this time. After your last answer you listened on by yourself, and this is what you heard. It may be OWNER, who goes on talking with you, but just as well a television, a film, a call, or people who talk with each other. Is it clearly the next thing in your conversation, or clearly said to you? Then answer as always. If not (a scene, a story, names nobody told you, half a sentence out of nowhere, something that has nothing to do with what you two just said), write only <<quiet>> and nothing else: do not ask whether it was for you. When you doubt, stay quiet; who wants you says your name. If it is an order that has nothing to do with your conversation, stay quiet, too.`;
+
 export function createQuick({order, turns, context, firstMs = 8000, stallMs = 8000, later = setTimeout, cancel = clearTimeout}) {
-  return function quick(text, {signal, live} = {}) {
+  return function quick(text, {signal, live, unnamed = false} = {}) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(signal.reason); return; }
       let done = false;          // the promise is settled
@@ -43,7 +46,7 @@ export function createQuick({order, turns, context, firstMs = 8000, stallMs = 80
       // replace gets a function so a 'when' with $& or $' comes out unchanged.
       const instructions = TEMPLATE.replaceAll('OWNER', ctx.owner).replaceAll('NOW', ctx.now)
         .replace('It is not read aloud. Most answers need none.',
-          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.') + characterNote(ctx.owner) + (ctx.life ?? '') + (ctx.told ?? '');
+          () => 'It is not read aloud.' + movesNote(text) + ' Most answers need none.') + characterNote(ctx.owner) + (ctx.life ?? '') + (ctx.told ?? '') + (unnamed ? UNNAMED.replaceAll('OWNER', ctx.owner) : '');
       const messages = buildMessages(ctx, text);
       const runNext = () => {
         if (done) return;
