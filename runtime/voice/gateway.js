@@ -47,7 +47,8 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
   // to three seconds, and his voice stops (measured on the real screen, 2026-12-29). So it is ended here, before the first sound, and at once:
   // a reset also throws away what this PC has not sent yet. The screen loads the movement again later.
   const loading = new Map();   // screen -> what is being sent to it
-  const quiet = id => { for (const res of loading.get(id) ?? []) { const s = res.socket; try { if (s?._parent?.resetAndDestroy) s._parent.resetAndDestroy(); } catch { /* then without a reset */ } res.destroy(); } };
+  const talked = new Map();    // screen -> when something was last said or heard; until three seconds after that no download begins either
+  const quiet = id => { talked.set(id, performance.now()); for (const res of loading.get(id) ?? []) { const s = res.socket; try { if (s?._parent?.resetAndDestroy) s._parent.resetAndDestroy(); } catch { /* then without a reset */ } res.destroy(); } };
   let sendingPack = 0, sendingProgram = 0, sendingMoves = 0; // step 51: the movements have their own counter
   let server = null, wss = null, pingTimer = null, stopping = false;
 
@@ -165,7 +166,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     const name = raw.slice('/moves/'.length, -'.pack'.length);
     const info = await moves.one(name).catch(() => null);
     if (!info) return json(res, 404, {error: 'not found'});
-    if (sendingMoves >= MAX_FILES) return json(res, 503, {error: 'busy'});
+    if (sendingMoves >= MAX_FILES || performance.now() - (talked.get(screen.id) ?? -Infinity) < 3000) return json(res, 503, {error: 'busy'});
     sendingMoves++;
     const mine = loading.get(screen.id) ?? new Set(); loading.set(screen.id, mine.add(res));
     try {
@@ -209,7 +210,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     conn.screen = screen;
     let sessionId = null, ended = false, greeted = false;
     conn.send = object => { if (object?.type === 'tts' && object.state === 'start') quiet(screen.id); if (!ended && ws.readyState === ws.OPEN) ws.send(JSON.stringify({...object, session_id: sessionId})); };
-    conn.sound = packet => { if (!ended && ws.readyState === ws.OPEN) ws.send(packet); };
+    conn.sound = packet => { talked.set(screen.id, performance.now()); if (!ended && ws.readyState === ws.OPEN) ws.send(packet); };
     let killTimer = null;
     // Step 18c: a manipulated device ignores the goodbye; when the connection is
     // still there after 1 s it is cut by force. The timer is cancelled when the
@@ -258,6 +259,7 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
         try { onConnect?.(conn); } catch { return bye(1011); } // an error in Nimbus stays with this connection
         return;
       }
+      if (isBinary) talked.set(entry.screen.id, performance.now());
       if (isBinary) return emit(conn, 'sound', Buffer.isBuffer(data) ? data : Buffer.from(data));
       let msg;
       try { msg = JSON.parse(data.toString()); } catch { return; } // not JSON: ignored

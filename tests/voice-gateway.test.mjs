@@ -413,12 +413,13 @@ test('the movements have their own counter (step 51)', async t => {
 test('a conversation ends the download of this screen at once, and the next one goes through', async t => {
   const dir = folder(t); fs.writeFileSync(nPath.join(dir, 'big.pack'), film('big', 1200));
   const d = await door(t, {gateway: {moves: createMoves({dir})}}), key = await enter(d), h = {headers: {authorization: 'Bearer ' + key}};
-  const w = await ready(d, key), size = fs.statSync(nPath.join(dir, 'big.pack')).size;
+  const w = await ready(d, key), size = fs.statSync(nPath.join(dir, 'big.pack')).size; assert.equal((await get(d.port, '/moves/big.pack', h)).status, 503, 'the connection for a conversation has just come'); await wait(3100);
   const load = () => new Promise(ok => { const o = {bytes: 0}; const r = https.request({host: '127.0.0.1', port: d.port, path: '/moves/big.pack', headers: h.headers, ca, agent: false}, res => { o.gone = new Promise(end => res.on('close', () => end(res.complete))); res.on('error', () => {}); res.once('data', b => { o.bytes += b.length; res.pause(); o.res = res; ok(o); }); }); r.on('error', () => {}); r.end(); });
   const begins = {'his first sound': () => d.seen.at(-1).send({type: 'tts', state: 'start'}), 'the word that wakes him': () => w.send(JSON.stringify({type: 'listen', state: 'detect', text: 'Lumos'}))};
   for (const [what, begin] of Object.entries(begins)) {
     const o = await load(); d.seen.at(-1).send({type: 'llm', emotion: 'happy'}); w.send(JSON.stringify({type: 'listen', state: 'stop'})); await wait(80); assert.equal(o.res.destroyed, false, 'other messages end nothing');
-    begin(); await wait(150); o.res.on('data', b => { o.bytes += b.length; }); o.res.resume(); assert.equal(await Promise.race([o.gone, wait(2000).then(() => 'still there')]), false, what); assert.ok(o.bytes < size, 'not whole');
+    begin(); assert.equal((await get(d.port, '/moves/big.pack', h)).status, 503, 'and none begins while he talks'); await wait(150); o.res.on('data', b => { o.bytes += b.length; }); o.res.resume(); assert.equal(await Promise.race([o.gone, wait(2000).then(() => 'still there')]), false, what); assert.ok(o.bytes < size, 'not whole');
+    await wait(2000); d.seen.at(-1).sound(Buffer.from([1])); await wait(1500); assert.equal((await get(d.port, '/moves/big.pack', h)).status, 503, 'his voice still goes on'); await wait(1700);
   }
   assert.equal((await get(d.port, '/moves/big.pack', h)).body.length, size); assert.equal(w.readyState, WebSocket.OPEN); w.close();
 });
