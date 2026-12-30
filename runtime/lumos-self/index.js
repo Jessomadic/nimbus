@@ -13,7 +13,7 @@ import {ownLife, createShare} from './oneself.js';
 import {createSelfReflection} from './self-reflection.js';
 import {createExamine} from './examine.js';
 import {createOverheard} from './overheard.js';
-import {createHike, goesOff} from './hike.js';
+import {createHike, goesOff, subject} from './hike.js';
 import {when, withNow} from './when.js';
 import {answerHimself, hisToAnswer, PATIENCE} from './answer.js';
 import {skyWords} from './inner.js';
@@ -92,7 +92,7 @@ export function createLife({db, life, body = {}, hands = null, web = null, anima
     lately: () => own('', 2200),
     forget: id => back.forget(id),
     // By voice: true when he really sets off.
-    hike: ({words, about} = {}) => { if (!enabled() || !hike) return null; return setOff({words, about}); },
+    hike: ({words, about} = {}) => { if (!enabled() || !hike) return null; return setOff({words, about: subject(words, about)}); },
     overheard: text => enabled() ? overheard.add(text) : null,
     answer: (id, word) => { if (!acting) throw new Error('he only thinks and writes'); return acting.answer(id, word); },
     set(on) { db.prepare("INSERT INTO lumos_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(KEY, on ? 'on' : 'off'); if (!on) { inner.look().catch(() => {}); act(); } return enabled(); },
