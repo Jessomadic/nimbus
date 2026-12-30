@@ -423,3 +423,9 @@ test('a conversation ends the download of this screen at once, and the next one 
   }
   assert.equal((await get(d.port, '/moves/big.pack', h)).body.length, size); assert.equal(w.readyState, WebSocket.OPEN); w.close();
 });
+
+test('an interrupted download goes on with the rest', async t => {
+  const dir = folder(t); fs.writeFileSync(nPath.join(dir, 'big.pack'), film('big', 300)); const x = await movesDoor(t, dir), all = fs.readFileSync(nPath.join(dir, 'big.pack')), ask2 = range => get(x.port, '/moves/big.pack', {headers: {...x.h.headers, range}});
+  const r = await ask2('bytes=4096-'); assert.equal(r.status, 206); assert.equal(r.headers['content-range'], `bytes 4096-${all.length - 1}/${all.length}`); assert.ok(r.body.equals(all.subarray(4096)));
+  for (const odd of ['bytes=0-', 'bytes=' + all.length + '-', 'bytes=5-9', 'bytes=-5', 'lines=3-', 'bytes=99999999999999-']) { const o = await ask2(odd); assert.equal(o.status, 200, odd); assert.equal(o.body.length, all.length); }
+});

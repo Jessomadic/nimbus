@@ -170,10 +170,12 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
     sendingMoves++;
     const mine = loading.get(screen.id) ?? new Set(); loading.set(screen.id, mine.add(res));
     try {
-      res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': info.size});
+      // A screen that was interrupted asks only for the rest; its hash at the end shows whether it is still the same file.
+      const part = /^bytes=(\d{1,12})-$/.exec(String(req.headers.range ?? '')), start = part && +part[1] < info.size ? +part[1] : 0;
+      res.writeHead(start ? 206 : 200, {'content-type': 'application/octet-stream', 'content-length': info.size - start, ...(start ? {'content-range': `bytes ${start}-${info.size - 1}/${info.size}`} : {})});
       // Step 26b as for /lumos.pack: a stalled download ends and frees its place.
       res.setTimeout(sendMs, () => res.destroy());
-      await pipeline(fs.createReadStream(info.file, {highWaterMark: 4096}), res);   // small pieces: the screen never waits long for the rest of one
+      await pipeline(fs.createReadStream(info.file, {highWaterMark: 4096, start}), res);   // small pieces: the screen never waits long for the rest of one
     } catch { /* only this connection ends */ }
     finally { sendingMoves--; mine.delete(res); if (!mine.size) loading.delete(screen.id); }
   }
