@@ -457,6 +457,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         })),
       };
     },
+    // For tests: the first screen that rests says this aloud (session.js, say). False: no screen, or he is busy.
+    say(sentences) { for (const e of sessions) if (!e.closed && e.session?.say?.(sentences)) return true; return false; },
     // The screens are made when they are first needed, also while voice is off.
     get screens() { return getScreens(); },
     // Step 18b: the screen controls of the owner. Errors of screens (unknown_code,

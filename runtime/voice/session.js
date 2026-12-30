@@ -624,9 +624,20 @@ export function createSession({connection, hear, speak, answer, codec,
     return true;
   }
 
+  // He says these sentences without a conversation: no model is asked and nothing is remembered. For testing sound and picture of a screen
+  // without anybody calling him (2026-12-29: the tests with a spoken question disturbed the owner and stood in his memory like real ones).
+  function say(sentences) {
+    if (stopped || state !== 'idle' || player || notice || !sentences.length) return false;
+    const mine = turn, p = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    player = p; for (const s of sentences) p.say(s); p.finish();
+    p.done.then(() => { if (player === p) player = null; if (mine === turn && !stopped) setState('idle'); });
+    return true;
+  }
+
   return {
     state: () => state,
     ring,
+    say,
     // Step 18c: stop() is final. After it the state stays idle, nothing is sent
     // and no timer is set, whatever the connection still sends.
     stop() {

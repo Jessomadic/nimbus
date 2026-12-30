@@ -967,3 +967,8 @@ test('he does not call himself: with his own name in his answer nobody listens f
   const p = fake(), y = setup({texts: ['Lumos, hello there'], wakeOver: p.wake}); y.msg(wake); await y.say(); await y.c.go(100); for (let i = 0; i < 5; i++) y.conn.emit('sound', QUIET); await y.c.go(3000);
   assert.equal(y.s.state(), 'listening'); assert.ok(p.all.at(-1).stopped >= 1, 'it is stopped when he has finished'); y.s.stop();
 });
+
+test('he can say something without a conversation: nobody is asked, and afterwards he rests', async () => {
+  const x = setup({}); assert.equal(x.s.say([]), false); assert.equal(x.s.say(['One sentence.', 'And another one.']), true); await x.c.go(100); assert.equal(x.s.state(), 'talking'); assert.equal(x.s.say(['No.']), false, 'one at a time');
+  await x.c.go(4000); assert.deepEqual(x.spoken, ['One sentence.', 'And another one.']); assert.equal(x.s.state(), 'idle'); assert.equal(x.asked.length, 0); assert.equal(x.heard.length, 0); x.s.stop(); assert.equal(x.s.say(['No.']), false);
+});

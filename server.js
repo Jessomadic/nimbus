@@ -1067,6 +1067,7 @@ async function startMonitor(){const v=config().voice;if(v.enabled!==true||!voice
 const voiceOwner=(req,res)=>adminAuth(req)||(OWNER_MODE?req.user?.username===OWNER_USERNAME:!ACCOUNTS)||(json(res,403,{error:'Only the owner may use the voice controls'}),false);
 const voiceScreenError=(error,res)=>json(res,error.code==='unknown_code'||error.code==='not_found'?404:400,{error:error.message});
 route('GET','/api/voice',async(req,res)=>{if(!voiceOwner(req,res))return;json(res,200,{...voice.status(),speech:await speech.ready(),screens:voice.screens.list(),waiting:voice.screens.waiting(),rights:config().voice.rights});});
+route('POST','/api/voice/say',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req),s=(Array.isArray(b.sentences)?b.sentences:[]).filter(x=>typeof x==='string'&&x.trim()).slice(0,40).map(x=>x.slice(0,300));json(res,200,{ok:voice.say(s)});});
 route('POST','/api/voice/approve',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.approveScreen(b.code,b.name));}catch(error){voiceScreenError(error,res);}});
 route('POST','/api/voice/refuse',async(req,res)=>{if(!voiceOwner(req,res))return;const b=await body(req);json(res,200,{ok:voice.screens.refuse(b.code)===true});});
 route('PATCH','/api/voice/screens/:id',async(req,res,p)=>{if(!voiceOwner(req,res))return;const b=await body(req);try{json(res,200,voice.updateScreen(Number(p.id),b));}catch(error){voiceScreenError(error,res);}});
