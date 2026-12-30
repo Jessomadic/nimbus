@@ -21,8 +21,10 @@ export class Maintenance {
     this.dir = path.join(this.data, 'updates'); this.requestRestart = requestRestart;
     this.busy = false;
   }
-  inventory() {
-    const files = {};
+  // quick: a file whose size and times are the ones of the last look is not read again. Only for questions about the state (status); before
+  // something is saved, tested or put live every file is read.
+  inventory({ quick = false } = {}) {
+    const files = {}, seen = this.seen ??= new Map();
     // Something deleted while the list is made (a test's temporary folder, an editor's file) is simply not in it.
     const unlessGone = (read, fallback) => { try { return read(); } catch (error) { if (error.code === 'ENOENT') return fallback; throw error; } };
     const walk = (dir, nested = false) => {
@@ -32,8 +34,10 @@ export class Maintenance {
         if (entry.isSymbolicLink()) throw new Error(`Source symlinks are not supported in updates: ${relative}`);
         if (entry.isDirectory()) { if (nested || folders.includes(entry.name)) walk(file, true); }
         else if (entry.isFile() && (nested || rootFiles.test(entry.name))) {
+          const stat = quick ? unlessGone(() => fs.statSync(file), null) : null, key = stat && `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`, known = key && seen.get(file);
+          if (known?.key === key && key) { files[relative] = known.hash; continue; }
           const content = unlessGone(() => fs.readFileSync(file), null);
-          if (content) files[relative] = digest(content);
+          if (content) { files[relative] = digest(content); if (key) seen.set(file, { key, hash: files[relative] }); }
         }
       }
     };
@@ -53,7 +57,7 @@ export class Maintenance {
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   }
   status(id) {
-    return { root: this.root, dataDir: this.data, sourceHash: this.inventory().hash,
+    return { root: this.root, dataDir: this.data, sourceHash: this.inventory({ quick: true }).hash,
       supervised: this.supervised(), pending: this.pending(), snapshot: id ? this.load(id) : null,
       workflow: 'snapshot before editing; edit source; validate; apply; inspect status after restart' };
   }

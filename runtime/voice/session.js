@@ -9,6 +9,7 @@ import {createPlayer} from './player.js';
 import {createSentences} from './sentences.js';
 
 const YES = 'Yes?';
+const AHEAD = 14; // so many pieces of 60 ms lie on the screen in advance: 0.84 s. With 8 every hiccup of half a second was heard (2026-12-29)
 const STILL = "I'm still working on it.";
 const PHONE = "This takes longer. I'll send it to your phone.";
 const FAILED = 'Something went wrong. Please try again.';
@@ -339,7 +340,7 @@ export function createSession({connection, hear, speak, answer, codec,
   // runs on, or idle when the question is over.
   function sayNotice(text, mine, after) {
     if (notice) notice.stop();
-    const p = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    const p = createPlayer({ahead: AHEAD, connection: proxy, speak, encode: codec.encode, now, later, cancel});
     notice = p;
     p.say(text);
     p.finish();
@@ -361,7 +362,7 @@ export function createSession({connection, hear, speak, answer, codec,
     controller = new AbortController();
     // Step 13b: the answer player reports its quiet, so he looks thoughtful
     // while nothing is heard, but only for this question and these two states.
-    player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel,
+    player = createPlayer({ahead: AHEAD, connection: proxy, speak, encode: codec.encode, now, later, cancel,
       onQuiet: quiet => {
         if (mine !== turn) return;
         if (state !== 'talking' && state !== 'thinking') return;
@@ -535,7 +536,7 @@ export function createSession({connection, hear, speak, answer, codec,
       deaf = 0;
       endTail(); // step 39: the tail does not wait for a new listening
       controller = new AbortController();
-      player = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+      player = createPlayer({ahead: AHEAD, connection: proxy, speak, encode: codec.encode, now, later, cancel});
       player.say(YES);
       player.finish();
       player.done.then(kind => {
@@ -618,7 +619,7 @@ export function createSession({connection, hear, speak, answer, codec,
     if (stopped || state !== 'idle' || player || notice) return false;
     let samples = null; try { samples = soundOf(word); } catch { /* without a sound */ }
     if (!samples?.length) return false;
-    const mine = turn, p = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    const mine = turn, p = createPlayer({ahead: AHEAD, connection: proxy, speak, encode: codec.encode, now, later, cancel});
     player = p; moodWord = word; p.effect(samples); p.finish(); // the first packet makes him talk, and showMood begins both together
     p.done.then(() => { if (player === p) player = null; if (mine === turn && !stopped) setState('idle'); });
     return true;
@@ -628,7 +629,7 @@ export function createSession({connection, hear, speak, answer, codec,
   // without anybody calling him (2026-12-29: the tests with a spoken question disturbed the owner and stood in his memory like real ones).
   function say(sentences) {
     if (stopped || state !== 'idle' || player || notice || !sentences.length) return false;
-    const mine = turn, p = createPlayer({connection: proxy, speak, encode: codec.encode, now, later, cancel});
+    const mine = turn, p = createPlayer({ahead: AHEAD, connection: proxy, speak, encode: codec.encode, now, later, cancel});
     player = p; for (const s of sentences) p.say(s); p.finish();
     p.done.then(() => { if (player === p) player = null; if (mine === turn && !stopped) setState('idle'); });
     return true;
