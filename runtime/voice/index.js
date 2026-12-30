@@ -13,6 +13,7 @@ import {createMoves, NAME} from './moves.js'; // step 53: the memory card of the
 import {createSession} from './session.js';
 import {createAnswers} from './answers.js';
 import {createQuick} from './quick.js';
+import {createRepairs} from './repairs.js';
 import {createWakeCheck} from './wake-check.js'; // step 45: the second check of the word "Lumos"
 import {createSky, momentOf, partsOf} from './sky.js';
 import {forSmallSpeaker} from './small-speaker.js'; // the real sky over the house
@@ -29,7 +30,7 @@ const opusUrl = new URL('../../node_modules/libopus-wasm/dist/index.js', import.
 // Step 17b: with rights 'answers' a hand-over of the quick model is refused here.
 const REFUSE = new Error('rights: only answers');
 
-export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', prepareModels = () => {}, movesMs = 20000, lifeMs = 60000,
+export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm, wakeCheck = createWakeCheck, ownLife = () => '', prepareModels = () => {}, repair = {}, movesMs = 20000, lifeMs = 60000,
   sky = createSky({place: () => getConfig().voice?.place ?? null}),
   character = createCharacter({file: path.join(dataDir, 'voice', 'character.json'), weather: () => momentOf(sky.scene())}), log = console}) {
   let gateway = null;
@@ -44,6 +45,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
   // after the gateway started and then every movesMs; a change tells every open
   // connection once. The card reports of the screens are kept with the connection.
   const moves = createMoves({dir: path.join(dataDir, 'voice', 'moves')});
+  const repairs = createRepairs({db, make: repair.make ?? null, may: repair.may ?? (() => true), log});
   let latelyOf = null; // runtime/lumos-self: what he looked up by himself
   let lastList = []; // the list of the last reading, with the "when" texts
   let lastSig = null; // names and hashes of that list, or null before the first reading
@@ -131,8 +133,16 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
       }
       lastSig = sig;
       applyMoves();
+      mend();
     } catch { /* an error of the list is ignored */ }
     finally { scanning = false; }
+  };
+
+  // What he had to leave out is put right: loaded next, loaded again or rendered (repairs.js).
+  const changed = () => { for (const e of [...sessions]) if (!e.closed) { try { e.conn.send?.({type: 'lumos', moves: 'changed'}); } catch { /* the connection is gone */ } } };
+  const mend = () => {
+    const cards = [...sessions].filter(e => !e.closed && e.card?.state === 'ok');
+    return repairs.tick({known: new Set(lastList.map(m => m.name)), card: cards.length ? new Set(cards.flatMap(e => e.card.moves)) : null}).catch(err => log.error?.('voice: repairs:', err?.message ?? err));
   };
 
   // Step 53: a card report of a screen, kept only when it makes sense: one of
@@ -280,6 +290,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
     // Step 53: the card listener is there from the beginning, also before the
     // codec loads; a report that makes sense is kept with the connection.
     conn.on('message', m => {
+      if (m?.type === 'lumos' && Array.isArray(m.missed) && repairs.missed(m.missed)) mend().then(changed);
       const card = parseCard(m);
       if (card) {
         const {from, more, ...part} = card;
@@ -362,7 +373,8 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         const {createGateway} = await import('./gateway.js');
         const gw = createGateway({screens: getScreens(), guard: createGuard(), tls, port: v.port, onConnect: connect,
           files: createFiles({dir: path.join(dataDir, 'voice')}), // step 33: the animations and the screen software
-          scene: () => scene, moves}); // step 51/53: the same list serves the download and the watching
+          scene: () => scene, moves, urgent: () => repairs.urgent(), broken: () => repairs.broken(),
+          dropped: names => { for (const n of names) repairs.loaded(n); setTimeout(changed, 5000).unref?.(); }}); // step 51/53: the same list serves the download and the watching
         await gw.start();
         gateway = gw;
         lastError = null;
@@ -434,6 +446,7 @@ export function createVoice({db, getConfig, dataDir, lumos, turns, speech, warm,
         mood: character.word(), // how he feels right now, one word
         wordCheck: word ? word.ready?.() === true : false, // step 45
         paces: paces.slice(-10),
+        repairs: repairs.list(20),
         // Step 53: all names of the list, and the card of every open connection
         // that reported one (moves there is the number of names).
         moves: lastList.map(m => m.name),

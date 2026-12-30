@@ -157,7 +157,8 @@ export function createMoves({dir}) {
 // A new card is filled for hours, one file after the other: first how he is all the time under the sky of now, then the same for all other skies, then
 // what he does under this sky, then the rest. (The first card was filled by the alphabet, and he stood before the wrong sky, 2026-12-29.)
 const ALWAYS = ['idle', 'talking', 'listening', 'thinking', 'asleep'];
-export function inOrder(list, scene = null) {
-  const rank = ({name}) => { const x = partsOf(name), k = ALWAYS.indexOf(x.base); return k >= 0 ? (x.scene === scene ? 0 : 100) + k : x.scene === scene ? 200 : /^idle_/.test(x.base) ? 300 : 400; };
+// urgent: what he has just missed comes before everything.
+export function inOrder(list, scene = null, urgent = null) {
+  const rank = ({name}) => { if (urgent?.has(name)) return -1; const x = partsOf(name), k = ALWAYS.indexOf(x.base); return k >= 0 ? (x.scene === scene ? 0 : 100) + k : x.scene === scene ? 200 : /^idle_/.test(x.base) ? 300 : 400; };
   return list.map((m, i) => [rank(m), i, m]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
 }

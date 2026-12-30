@@ -1024,7 +1024,15 @@ createGraphicsCard({dir:path.join(DATA_DIR,'graphics-card'),config}).start();
 const knownCloud=createKnown(()=>cloudStatus());
 // One and the same for the preparing (voice) and the using (turns): until 2026-12-29 the prepared client was never handed on.
 const voiceWarm=createWarm({create:()=>new CodexClient({cwd:voiceQuickDir})});
-const voice=createVoice({prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
+// A movement that is missing in a sky is rendered by the tool of the animations; it asks for the graphics card itself. Only when nobody needs this PC.
+const animationTool=(args,env={})=>new Promise((ok,no)=>execFile(process.execPath,['--no-warnings','make.mjs',...args],{cwd:path.join(DATA_DIR,'projects','lumos-display','animation'),windowsHide:true,maxBuffer:64*1024*1024,env:{...process.env,...env}},(e,out,err)=>e?no(new Error(String(err||e.message).trim().slice(-300))):ok(String(out))));
+const repair={
+  may:()=>!db.prepare("SELECT 1 FROM runs WHERE status IN ('running','routing','waiting_local','waiting_cloud','queued') LIMIT 1").get(),
+  make:async(name,scene)=>{
+    if(JSON.parse(await animationTool(['missing','--json'])).some(x=>x.name===name&&x.scene===scene))await animationTool(['scenes',name],{LUMOS_SCENES:scene});
+    await animationTool(['give',name]);return fs.existsSync(path.join(DATA_DIR,'voice','moves',`${name}_${scene}.pack`))?'made':'not here';
+  }};
+const voice=createVoice({repair,prepareModels:()=>knownCloud.prepare(),db,getConfig:config,dataDir:DATA_DIR,lumos:()=>lumos,ownLife:text=>life.own(text,6000),
   warm:voiceWarm,
   speech,
   turns:createTurns({warm:voiceWarm,getConfig:config,cwd:voiceQuickDir,codexTurn,claudeTurn,nodeChat,

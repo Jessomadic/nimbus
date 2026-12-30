@@ -36,7 +36,7 @@ export function isHome(address) {
   return low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
 }
 
-export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, moves = null, scene = () => null, sendMs = 30000} = {}) {
+export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onConnect, firmware = () => null, helloMs = 10000, pingMs = 20000, files = null, moves = null, scene = () => null, urgent = () => null, broken = () => null, dropped = () => {}, sendMs = 30000} = {}) {
   const clients = new Map(); // ws -> {conn, screen, alive, helloTimer}
   const active = new Map(); // screen id -> {ws, conn} (one connection per screen)
   const sockets = new Set();
@@ -153,7 +153,9 @@ export function createGateway({screens, guard, tls, host = '0.0.0.0', port, onCo
       const list = await moves.list().catch(() => null);
       if (!list) return json(res, 404, {error: 'not found'});
       // Only the three fields of step 51, never the path of this PC.
-      return json(res, 200, {moves: inOrder(list, scene()).map(({name, size, sha256}) => ({name, size, sha256}))});
+      // A file that is broken on the card is left out once: the screen throws it away, and with the next list it loads it again.
+      const bad = broken(), left = bad?.size ? list.filter(m => bad.has(m.name)).map(m => m.name) : []; if (left.length) { for (const n of left) list.splice(list.findIndex(m => m.name === n), 1); dropped(left); }
+      return json(res, 200, {moves: inOrder(list, scene(), urgent()).map(({name, size, sha256}) => ({name, size, sha256}))});
     }
     const name = raw.slice('/moves/'.length, -'.pack'.length);
     const info = await moves.one(name).catch(() => null);
