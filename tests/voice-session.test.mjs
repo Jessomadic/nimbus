@@ -48,6 +48,7 @@ function setup(o = {}) {
     now: c.now, later: c.later, cancel: c.cancel,
     shows: o.shows, // step 52: which words the screen can show
     wake: o.wake, // step 46: the second check of the word
+    wakeOver: o.wakeOver,
     onListen: o.onListen,
     codec: {
       // Step 13c: byte 2 is a quiet voice (500), any other nonzero byte is loud (6000).
@@ -944,4 +945,25 @@ test('said while he listens on, his name is known by its sound, also when there 
   for (const text of ['', 'Hmm.', 'The boss']) { const {x, said} = await go(text, true); assert.deepEqual(said, ['Yes?'], text); assert.equal(x.s.state(), 'listening'); x.s.stop(); }
   const no = await go('', false); assert.deepEqual(no.said, []); assert.equal(no.x.s.state(), 'listening', 'a noise: he listens on'); no.x.s.stop();
   const answer = await go('The mot.', false); assert.equal(answer.x.asked.at(-1).t, 'The mot.', 'the sound says it was not his name'); answer.x.s.stop();
+});
+
+test('"Lumos" while he talks interrupts him: he stops at once and listens', async () => {
+  const go = async text => {
+    const o = fake(), x = setup({texts: ['Lumos, tell me a story', text, 'what time is it'], wakeOver: o.wake, answer: async (t, a) => { const s = asks++ ? 'It is five.' : 'One long sentence here. Another long sentence here. And a third one.'; a.onText(s + ' '); return s; }});
+    let asks = 0; x.msg(wake); await x.say(); await x.c.go(300); assert.equal(x.s.state(), 'talking');
+    for (let i = 0; i < 40; i++) x.conn.emit('sound', QUIET); assert.equal(o.all.length, 1); assert.ok(o.all[0].fed >= 40 * 960, 'the sound is listened to');
+    for (let i = 0; i < 8; i++) x.conn.emit('sound', LOUD); o.all[0].say(true); await settle();
+    assert.equal(x.s.state(), 'listening'); assert.deepEqual(x.sent.filter(m => m.type === 'tts').at(-1), {type: 'tts', state: 'stop', now: true}); return {x, o};
+  };
+  const quiet = async x => { for (let i = 0; i < 14; i++) x.conn.emit('sound', QUIET); await settle(); await x.c.go(1500); };
+  let {x} = await go('light travels, Lumos?'); await quiet(x); assert.equal(x.spoken.at(-1), 'Yes?', 'only his name, his own words in front do not count'); assert.equal(x.s.state(), 'listening'); await x.say(); assert.equal(x.asked.at(-1).t, 'what time is it'); x.s.stop();
+  ({x} = await go('and the farther the light')); await quiet(x); assert.equal(x.spoken.at(-1), 'Yes?', 'no name in the text: his own words are never asked'); x.s.stop();
+  ({x} = await go('Lumos, stop.')); await quiet(x); assert.equal(x.s.state(), 'idle'); x.s.stop();
+});
+
+test('he does not call himself: with his own name in his answer nobody listens for it, and afterwards the check ends', async () => {
+  const o = fake(), x = setup({texts: ['Lumos, who are you'], wakeOver: o.wake, answer: async (t, a) => { a.onText('I am Lumos, your robot. Nice, is it? '); return 'I am Lumos, your robot. Nice, is it?'; }});
+  x.msg(wake); await x.say(); await x.c.go(100); for (let i = 0; i < 10; i++) x.conn.emit('sound', LOUD); assert.equal(o.all.filter(k => k.fed > 30 * 960).length, 0); x.s.stop();
+  const p = fake(), y = setup({texts: ['Lumos, hello there'], wakeOver: p.wake}); y.msg(wake); await y.say(); await y.c.go(100); for (let i = 0; i < 5; i++) y.conn.emit('sound', QUIET); await y.c.go(3000);
+  assert.equal(y.s.state(), 'listening'); assert.ok(p.all.at(-1).stopped >= 1, 'it is stopped when he has finished'); y.s.stop();
 });

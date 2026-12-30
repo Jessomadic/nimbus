@@ -93,7 +93,7 @@ export function createPlayer({connection, speak, encode, ahead = 8, onQuiet = ()
   function stopNow() {
     if (ended) return;
     abortAll();
-    if (started) connection.send({type: 'tts', state: 'stop'});
+    if (started) connection.send({type: 'tts', state: 'stop', now: true}); // now: what the screen still has is not played
     finishEnd('stopped');
   }
 

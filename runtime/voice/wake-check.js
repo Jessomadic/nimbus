@@ -75,7 +75,8 @@ export function createWakeCheck({python, model, threshold = 0.4, mostMs = 2800, 
 
   // One check of one piece of sound. Its result never rejects: true = his name,
   // false = not his name, null = nobody can say.
-  const makeCheck = () => {
+  // endless: listens until his name comes, for the time in which he talks himself; the result is true, or null when nobody can say.
+  const makeCheck = ({endless = false, least = threshold} = {}) => {
     const id = ++idSeq;
     let done = false, endedCalled = false, fedMs = 0, missing = 0, timer = null;
     let resolve;
@@ -114,8 +115,8 @@ export function createWakeCheck({python, model, threshold = 0.4, mostMs = 2800, 
       answer(best) {
         if (done) return;
         missing = Math.max(0, missing - 1);
-        if (Number.isFinite(best) && best >= threshold) { finish(true); return; }
-        if (missing <= 0 && (endedCalled || fedMs >= mostMs)) { finish(false); return; }
+        if (Number.isFinite(best) && best >= least) { finish(true); return; }
+        if (!endless && missing <= 0 && (endedCalled || fedMs >= mostMs)) { finish(false); return; }
         arm(); // the answer came: the timer waits anew for the rest
       },
     };
@@ -127,11 +128,11 @@ export function createWakeCheck({python, model, threshold = 0.4, mostMs = 2800, 
     start,
     stop,
     ready: () => ready,
-    open() {
+    open(how) {
       if (stopped) return null;
       if (!child) start(); // no program runs: one is started, but not again and again
       if (!ready) return null;
-      return makeCheck();
+      return makeCheck(how);
     },
   };
 }

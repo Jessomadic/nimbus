@@ -27,6 +27,7 @@ export function createSession({connection, hear, speak, answer, codec,
   onPace = () => {}, // how long the steps to his first word took, only numbers
   shows = () => true, // step 52: which words the screen can show
   soundOf = () => null, // the sound of a movement: 24,000 samples per second, or null
+  wakeOver = null, // the same check without an end, for the time in which he talks himself
   wake = null}) { // step 16b: called when the state changes to listening; step 46: the second check of the word
   let state = 'idle';
   let withWord = false; // the listening waits for his name
@@ -56,6 +57,24 @@ export function createSession({connection, hear, speak, answer, codec,
   let sure = false; // step 46: the check said it is surely his name
   let pace = null; // {from, heard, word, sentence, sound} of the question that is being answered
   const passed = name => { if (pace && !(name in pace)) pace[name] = Math.round(now() - pace.from); };
+  // Whoever says his name while he thinks or talks interrupts him (the owner, 2026-12-29). The screen sends its sound all the time, without
+  // his own voice in it; here only his name is looked for, on this PC, and nothing of it is kept but the last 1.5 seconds.
+  let over1 = null, lately = [], names = false, broke = false;
+  function stopOver() { const k = over1; over1 = null; lately = []; if (k) { try { k.stop(); } catch {} } }
+  function hearOver(samples) {
+    if (!wakeOver || names) return; // he says his own name right now
+    lately.push(samples); while (lately.length > 25) lately.shift();
+    if (!over1) {
+      let k = null; try { k = wakeOver(); } catch { k = null; } if (!k?.result) return; over1 = k;
+      k.result.then(v => { if (over1 !== k) return; over1 = null; if (v === true && !stopped && (state === 'talking' || state === 'thinking')) calledOver(); }, () => { if (over1 === k) over1 = null; });
+    }
+    try { over1.feed(samples); } catch { /* ignored */ }
+  }
+  function calledOver() {
+    const kept = lately; interrupt('interrupted'); deaf = 0; startListening(false); withWord = true; sure = true; broke = true;
+    let result = null; for (const p of kept) { pieces.push(p); result = endpoint.feed(p); }
+    if (result === 'end') evaluateNow();
+  }
   let deaf = 0; // so many times in a row something was loud without a word in it
   let pendEnd = null; // step 46: the endpoint taken out while the result is open
   let pendNoTail = false; // step 46: the waiting evaluate gets no tail (listen stop)
@@ -71,6 +90,7 @@ export function createSession({connection, hear, speak, answer, codec,
     // Step 46: force sends the state once more although it did not change.
     if (stopped || (state === next && !force)) return; // step 18c: a stopped session sends nothing
     state = next;
+    if (next !== 'talking' && next !== 'thinking') stopOver();
     connection.send({type: 'llm', emotion: next});
     // Step 44: the kept feeling goes right after the talking state was sent.
     if (next === 'talking' && moodWord) { const w = moodWord; moodWord = null; showMood(w); }
@@ -167,6 +187,7 @@ export function createSession({connection, hear, speak, answer, codec,
   }
 
   function startListening(checkWord) {
+    broke = false;
     withWord = checkWord;
     endpoint = createEndpoint({mostMs: 60000}); // step 38: up to 60 s of listening
 
@@ -250,6 +271,7 @@ export function createSession({connection, hear, speak, answer, codec,
   // A sound packet: kept and fed while listening, thrown away in other states.
   function onSound(packet) {
     if (stopped) return; // step 18c: a stopped session hears nothing
+    if (state === 'talking' || (state === 'thinking' && (!tail || tailDone))) { if (wakeOver) hearOver(codec.decode(packet)); return; }
     // Step 39: while he thinks, the tail of an order hears the sound on; the
     // state stays thinking and nothing is sent.
     if (state === 'thinking' && tail && !tailDone) {
@@ -333,6 +355,7 @@ export function createSession({connection, hear, speak, answer, codec,
     connection.send({type: 'stt', text});
     given = false;
     ackOnly = false; // step 13b: the first words may be marked as no answer
+    names = false;
     over = false;
     moodWord = null; moodTaken = false; // step 44: a new question has no feeling yet
     controller = new AbortController();
@@ -352,7 +375,7 @@ export function createSession({connection, hear, speak, answer, codec,
     const sentences = createSentences({
       // Step 13b: marked text (the first words of a long task) is spoken but
       // does not count as given; the hints keep their time.
-      onSentence: t => { if (!ackOnly) { given = true; passed('sentence'); } player.say(t); },
+      onSentence: t => { if (/\blum[oi]s/i.test(t)) names = true; if (!ackOnly) { given = true; passed('sentence'); } player.say(t); },
     });
     // The done of the answer player: 'played' leads on, 'silent' is idle,
     // 'stopped' means an interruption and does nothing.
@@ -494,7 +517,8 @@ export function createSession({connection, hear, speak, answer, codec,
     // 8th word (the screen sends the 1.5 s before it); without, as before.
     // Step 46 rule 6: with a sure check the text decides as well, but a text
     // without his name counts as woken all the same.
-    const woken = !withWord ? afterWake(text) : (sure ? wakeSure(text) : findWake(text));
+    // After an interruption his own last words can stand in front; without his name in the text it was only his name.
+    const woken = broke ? {woken: true, rest: findWake(text).woken ? findWake(text).rest : ''} : !withWord ? afterWake(text) : (sure ? wakeSure(text) : findWake(text));
     let rest = woken.rest; // a name at the beginning is left out in both ways
     if (withWord && !woken.woken) { endTail(); setState('idle'); return; } // a false alarm
     // Step 38: cut off with his name: the sound was heard, but the request is
