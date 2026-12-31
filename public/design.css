@@ -1,0 +1,119 @@
+/* The look of Nimbus: type, depth, motion, and how the sidebar, chats and windows use them.
+   Adapted from Nimbus by Brandon-Rios (MIT, see vendor/nimbus-upstream-LICENSE.txt), version 2.11.1.
+   Loaded after styles.css and before mobile.css. Rules that a retro skin (skins.css) replaces stand behind
+   :where(html:not([data-skin])), which adds no weight: the phone rules in mobile.css still win. */
+@font-face { font-family: 'Inter'; src: url('/fonts/InterVariable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url('/fonts/JetBrainsMono-Medium.woff2') format('woff2'); font-weight: 500 700; font-display: swap; }
+
+:root {
+  /* type: 12 label, 13 small, 14 body, 16 heading, 20 title, 28 display */
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 28px;
+  /* space: 4px grid */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
+  --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-xl: 20px;
+  /* depth: page < card < raised (menus) < overlay (windows) */
+  --sh-1: 0 1px 0 rgba(255,255,255,.03) inset, 0 1px 2px rgba(0,0,0,.25);
+  --sh-2: 0 1px 0 rgba(255,255,255,.05) inset, 0 8px 24px rgba(0,0,0,.35), 0 2px 6px rgba(0,0,0,.2);
+  --sh-3: 0 1px 0 rgba(255,255,255,.06) inset, 0 24px 64px rgba(0,0,0,.5), 0 4px 16px rgba(0,0,0,.25);
+  /* motion: one curve, two speeds */
+  --ease: cubic-bezier(.22, 1, .36, 1); --fast: .15s; --med: .26s;
+  /* dividers are a faint wash, not a hard rule */
+  --hair: color-mix(in srgb, var(--line) 45%, transparent);
+  /* code colours */
+  --tk-kw: #c678dd; --tk-str: #98c379; --tk-num: #d19a66; --tk-com: #7f848e; --tk-fn: #61afef; --tk-key: #e06c75; --tk-tag: #e06c75; --tk-var: #56b6c2; --tk-add: #7ee787; --tk-del: #ff7b72;
+}
+:root[data-theme="light"] {
+  --sh-1: 0 1px 2px rgba(20,20,15,.06), 0 0 0 1px rgba(20,20,15,.02);
+  --sh-2: 0 8px 24px rgba(20,20,15,.10), 0 2px 6px rgba(20,20,15,.06);
+  --sh-3: 0 24px 64px rgba(20,20,15,.16), 0 4px 16px rgba(20,20,15,.08);
+  --hair: color-mix(in srgb, var(--line) 80%, transparent);
+  --tk-kw: #a626a4; --tk-str: #3d7f3c; --tk-num: #985801; --tk-com: #6f767f; --tk-fn: #2f63d8; --tk-key: #b93a3a; --tk-tag: #b93a3a; --tk-var: #01708f; --tk-add: #22863a; --tk-del: #cb2431;
+}
+
+/* ---------- Type ---------- */
+:where(html:not([data-skin])) body { font-feature-settings: 'cv11', 'ss01', 'ss03'; letter-spacing: -.003em; text-rendering: optimizeLegibility; }
+:where(html:not([data-skin])) .modal h2 { font-size: var(--fs-xl); letter-spacing: -.015em; }
+:where(html:not([data-skin])) .modal h3 { letter-spacing: -.01em; }
+:where(html:not([data-skin])) :is(.time, .assignment-stats, .pop-state) { font-variant-numeric: tabular-nums; }
+:where(html:not([data-skin])) .side-item .name { letter-spacing: -.005em; }
+:where(html:not([data-skin])) .side-item .sub { font-size: var(--fs-sm); }
+:where(html:not([data-skin])) .side-item .time { font-size: var(--fs-xs); }
+
+/* ---------- Surfaces ---------- */
+:where(html:not([data-skin], [data-look])) .side { background: color-mix(in srgb, var(--side) 98%, var(--accent)); }
+:where(html:not([data-skin], [data-look])) .side-orchestrator { background: color-mix(in srgb, var(--side) 98%, var(--accent)); }
+:where(html:not([data-skin])) :is(.side, .head, .side-foot, .side-hits, .aside, .aside-head, .market-top, .pop-hint, .side-orchestrator, .side-group-children, .side-orchestrator-branch) { border-color: var(--hair); }
+:where(html:not([data-skin])) :is(.popover, .slash-hint) { box-shadow: var(--sh-2); border-radius: var(--r-md); }
+:where(html:not([data-skin])) .scrim > .modal { box-shadow: var(--sh-3); border-radius: var(--r-xl); }
+:where(html:not([data-skin])) .scrim { background: rgba(5,5,8,.5); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+:where(html:not([data-skin])) .btn.primary { box-shadow: 0 1px 0 rgba(255,255,255,.25) inset, 0 1px 2px rgba(0,0,0,.3); }
+:is(.composer, .search, .home-ask) :is(textarea, input):focus-visible { outline: none; } /* their box shows the focus */
+/* The active row is marked by its tint and weight; a coloured bar beside it would say the same twice. */
+:where(html:not([data-skin])) .side-item::before { display: none; }
+/* The sidebar's scrollbar shows while the pointer is over the list. */
+:where(html:not([data-skin])) .side-list:not(:hover, :focus-within)::-webkit-scrollbar-thumb { background: transparent; }
+
+/* ---------- Chat: the reply is the page, not a box on it ---------- */
+:where(html:not([data-skin])) .msg.bot:not(.error) > .bubble.md { background: transparent; padding: 2px; border-radius: 0; }
+:where(html:not([data-skin])) .msg.bot:has(> .bubble.md) { max-width: 100%; }
+:where(html:not([data-skin])) .msg.user .bubble { border-radius: 18px 18px 6px 18px; padding: 10px 14px; box-shadow: var(--sh-1); }
+:where(html:not([data-skin])) .speaker { font-size: var(--fs-sm); margin-top: var(--s4); }
+:where(html:not([data-skin])) .msg.user { margin-top: var(--s4); }
+:where(html:not([data-skin])) .msg.user + .msg.bot { margin-top: var(--s4); }
+:where(html:not([data-skin])) .msg-actions { margin-left: -6px; }
+:where(html:not([data-skin])) .msg.user .msg-actions { margin-left: 0; }
+/* Work in progress keeps its card. Finished work steps back to a quiet line above the answer. */
+:where(html:not([data-skin])) .trace { border: 1px solid var(--hair); box-shadow: var(--sh-1); }
+:where(html:not([data-skin])) .trace:not(.live) { background: transparent; border-color: transparent; box-shadow: none; padding: 2px; }
+:where(html:not([data-skin])) .trace:not(.live) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+:where(html:not([data-skin])) .trace:not(.live) .progress-heading strong { font-size: var(--fs-sm); font-weight: 550; color: var(--muted); }
+:where(html:not([data-skin])) .trace:not(.live) .assignment-stats { margin: 0; flex: 0 1 auto; }
+:where(html:not([data-skin])) .trace:not(.live) .trace-toggle { margin: 0; font-size: 12px; font-weight: 500; }
+:where(html:not([data-skin])) .trace:not(.live) :is(.assignment-meter, .milestones, .trace-history) { flex: 1 0 100%; min-width: 0; }
+:where(html:not([data-skin])) .trace:not(.live) .assignment-percent { margin-left: 0; font-weight: 550; color: var(--muted); }
+:where(html:not([data-skin])) .trace:not(.live) .trace-pages { background: var(--bg); }
+:where(html:not([data-skin])) .approval { box-shadow: var(--sh-1); }
+:where(html:not([data-skin])) .approval:not(.decided) { background: color-mix(in srgb, var(--panel) 94%, var(--warn) 6%); }
+:where(html:not([data-skin])) .composer form { border-radius: 24px; box-shadow: var(--sh-2); border-color: var(--line-strong); transition: border-color var(--fast), box-shadow var(--med) var(--ease); }
+:where(html:not([data-skin])) .composer form:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong)); box-shadow: var(--sh-2), 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); }
+:where(html:not([data-skin])) .effort-btn { border-color: var(--line); color: var(--muted); }
+:where(html:not([data-skin])) .effort-btn:hover { color: var(--text); }
+@media (min-width: 761px) {
+  :where(html:not([data-skin])) .msg.bot:not(.error) > .bubble.md { font-size: 15px; line-height: 1.65; }
+}
+
+/* ---------- Code, tables and paths in a reply ---------- */
+.codeblk { margin: 8px 0; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: color-mix(in srgb, var(--bg) 60%, var(--panel)); max-width: 100%; }
+.codeblk pre { margin: 0; border: 0; border-radius: 0; background: none; }
+.cb-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-family: var(--mono); font-size: 11.5px; letter-spacing: .02em; color: var(--muted); border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--text) 4%, transparent); }
+.cb-copy { font-family: var(--sans); font-size: 11.5px; padding: 3px 9px; border-radius: 6px; color: var(--muted); }
+.cb-copy:hover { background: var(--hover); color: var(--text); }
+.cb-copy.done { color: var(--ok); }
+code.hl { font-family: var(--mono); font-size: 12.5px; line-height: 1.55; }
+.tk-kw { color: var(--tk-kw); } .tk-str { color: var(--tk-str); } .tk-num, .tk-lit { color: var(--tk-num); }
+.tk-com { color: var(--tk-com); font-style: italic; } .tk-fn, .tk-meta { color: var(--tk-fn); } .tk-key, .tk-attr { color: var(--tk-key); }
+.tk-tag { color: var(--tk-tag); } .tk-var, .tk-flag { color: var(--tk-var); }
+.tk-add, .tk-del { display: inline-block; width: 100%; }
+.tk-add { color: var(--tk-add); background: color-mix(in srgb, var(--tk-add) 12%, transparent); }
+.tk-del { color: var(--tk-del); background: color-mix(in srgb, var(--tk-del) 12%, transparent); }
+.md code.path { color: var(--tk-fn); cursor: copy; }
+.md .md-table { overflow-x: auto; margin: 6px 0 12px; max-width: 100%; }
+.md .md-table:last-child { margin-bottom: 0; }
+.md .md-table table { display: table; border-collapse: collapse; font-size: 13.5px; line-height: 1.5; overflow: visible; }
+.md .md-table :is(th, td) { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.md .md-table th { font-weight: 600; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.md .md-table tr:last-child td { border-bottom: 0; }
+.md :is(h3, h4) { margin: 16px 0 6px; font-size: 15.5px; font-weight: 650; letter-spacing: -.01em; line-height: 1.35; }
+.md h4 { font-size: 14.5px; }
+.md :is(h3, h4):first-child { margin-top: 0; }
+.md ol { margin: 4px 0 8px; padding-left: 24px; }
+.md :is(ul, ol) li + li { margin-top: 3px; }
+
+.toggle-row .m-text span { white-space: normal; }
+
+/* ---------- Motion ---------- */
+.home-grid > * { animation: rise .42s var(--ease) both; }
+.home-grid > :nth-child(2) { animation-delay: .04s; } .home-grid > :nth-child(3) { animation-delay: .08s; } .home-grid > :nth-child(n+4) { animation-delay: .12s; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .home-grid > * { animation: none; } }

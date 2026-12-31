@@ -29,7 +29,7 @@ test('context settings are visible, editable and persisted through the actual se
   const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(5000);
   await page.route(/https:\/\/fonts\.(?:googleapis|gstatic)\.com\//,route=>route.abort());
   const ticket=await api('/api/admin/login-ticket','POST',{});await page.goto(ticket.value.url);
-  await page.locator('[data-act="user-menu"]').click();await page.locator('[data-act="server"]').click();
+  await page.locator('[data-act="settings"]').click();await page.locator('[data-set="context"]').click();
   await page.getByRole('heading',{name:'Context and memory'}).waitFor();
   await page.locator('#rt-context-auto').uncheck();await page.locator('#rt-context-history').fill('96000');await page.locator('#rt-context-tool').fill('2048');
   await page.getByRole('button',{name:'Save changes',exact:true}).click();await page.getByText('Nimbus settings saved',{exact:true}).waitFor();

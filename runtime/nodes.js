@@ -29,9 +29,12 @@ export function nodeConfig(c,n){
   return {...c,local:{...c.local,node:n,nodes:[],baseUrl:nodeUrl(n)+'/v1',healthUrl:nodeUrl(n)+'/health',model:n.model,approvedModels:[n.model],contextTokens:n.contextTokens,
     external:true,serverIdleMinutes:undefined,nodeIdleMinutes:c.local.serverIdleMinutes??5,serverName:n.name,tokenEnv:'',tokenDpapiFile:keyFile(n.id)}};
 }
+// The owner can switch every computer off by itself: the main one with local.mainEnabled, the further ones with their own enabled.
+export const mainOn=c=>c.local.mainEnabled!==false;
 export function nodeList(c){
-  return [{id:MAIN,name:c.local.serverName||'This PC',c},...(c.local.nodes||[]).filter(n=>n.enabled).map(n=>({id:n.id,name:n.name,c:nodeConfig(c,n)}))];
+  return [...(mainOn(c)?[{id:MAIN,name:c.local.serverName||'This PC',c}]:[]),...(c.local.nodes||[]).filter(n=>n.enabled).map(n=>({id:n.id,name:n.name,c:nodeConfig(c,n)}))];
 }
+export const anyNode=c=>c.local.enabled!==false&&nodeList(c).length>0;
 
 const bound=new Map(); // task -> the node that has read its prompt
 const down=new Map();  // node -> {until, reason}
@@ -116,6 +119,7 @@ export async function nodeChat(messages,{c,session=null,main=false,priority=fals
   const without=new Set();
   for(;;){
     const node=chooseNode(c,{session,main,priority,without});
+    if(!node)throw localError('local_disabled','Every local model is switched off');
     if(session)bound.set(session,node.id);
     try{
       const answer=await chat(messages,{...options,thinkingTokens:thinkingFor(node.id,thinkingTokens),c:node.c,session,signal,priority,slots:turnAt(node,{c,session,main,priority,without},every),onProgress:onProgress&&(value=>onProgress({...value,node:node.name}))});

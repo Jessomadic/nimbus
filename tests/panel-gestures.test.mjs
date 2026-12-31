@@ -51,7 +51,7 @@ for(const [name,engine] of Object.entries({chromium,webkit})) test(name+' panel 
  await drag(160,y,-90,0);assert.equal(await isOpen('#side'),false,'ordinary panel closes '+width+'/'+y);
  const b=await page.locator('[data-phone=settings]').boundingBox();
  await page.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);
- await page.waitForSelector('body>.popover');await page.keyboard.press('Escape');
+ await page.waitForSelector('.set-modal .set-nav');await page.keyboard.press('Escape');await page.waitForSelector('.set-modal',{state:'detached'});
  await drag(width-36,y,-90,0);assert.equal(await isOpen('#aside'),true,'right zone opens');
  await drag(width-160,y,90,0);assert.equal(await isOpen('#aside'),false,'activity closes');
  }
@@ -132,9 +132,17 @@ for(const [name,engine] of Object.entries({chromium,webkit})) test(name+' panel 
  if(cdp)assert.ok(await page.locator('#horizontal').evaluate(e=>e.scrollLeft)>20,'native PRE scroll');
  await drag(36,250,0,-100);
  if(cdp)assert.ok(await page.locator('.thread').evaluate(e=>e.scrollTop)>20,'native vertical scroll');
- await page.locator('[data-phone=settings]').click();await page.locator('body>.popover [data-act=server]').click();
+ // Settings is a page on a phone: a section has a way back to the list, and neither is swiped away.
+ await page.locator('[data-phone=settings]').click();await page.locator('[data-set=context]').click();
  await page.waitForSelector('#rt-context-auto');await page.waitForTimeout(300);
- const bodyField=await page.locator('#rt-url').boundingBox();
+ const pageHead=await page.locator('.set-phone-head b').boundingBox();
+ await drag(pageHead.x+pageHead.width/2,pageHead.y+pageHead.height/2,0,90);
+ assert.equal(await page.locator('.set-modal').count(),1,'the settings page is not a sheet');
+ await page.locator('[data-set-back]').click();assert.equal(await page.locator('.set-nav').isVisible(),true,'back to the list');
+ await page.locator('.set-phone-head [data-set-close]').click();await page.waitForSelector('.set-modal',{state:'detached'});
+ // A window over the chat stays a sheet.
+ await page.locator('.head [data-act=edit-bot]').click();await page.waitForSelector('#f-name');await page.waitForTimeout(350);
+ const bodyField=await page.locator('#f-preview').boundingBox();
  await drag(bodyField.x+bodyField.width/2,bodyField.y+bodyField.height/2,0,90);
  assert.equal(await page.locator('.modal').count(),1,'sheet body does not dismiss');
  const h=await page.locator('.modal-head').boundingBox();
@@ -142,7 +150,8 @@ for(const [name,engine] of Object.entries({chromium,webkit})) test(name+' panel 
  assert.equal(await page.locator('.modal').count(),0,'normal sheet header dismisses');
  await page.goto('http://nimbus.test/#bot:1');await waitForGestureReady();
  await page.locator('#msg').focus();
- await drag(36,724,90,0);assert.equal(await isOpen('#side'),false,'focused editor');
+ const editor=await page.locator('#msg').boundingBox();
+ await drag(36,editor.y+editor.height/2,90,0);assert.equal(await isOpen('#side'),false,'focused editor');
  await page.locator('#msg').blur();
  if(cdp){
  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:36,y:200}]});

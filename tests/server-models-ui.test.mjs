@@ -20,7 +20,7 @@ async function open(t) {
   const server = await harness.startServer(); t.after(() => server.stop());
   try { app = await harness.openApp(server); } catch (error) { t.skip('Chromium unavailable: ' + error.message); return null; }
   t.after(() => app.browser.close());
-  await harness.seedBot(server);
+  const agent = await harness.seedBot(server);
   const call = async (path, method, body) => {
     const r = await fetch(server.base + path, {method, headers: {'content-type': 'application/json', 'x-nimbus-admin': server.adminToken}, body: JSON.stringify(body)});
     assert.equal(r.status, 200, path + ' ' + await r.clone().text()); return r.json();
@@ -28,7 +28,7 @@ async function open(t) {
   const config = await call('/api/runtime/config', 'PUT', {local: {enabled: true, external: true, serverName: 'Big-PC', baseUrl: `http://127.0.0.1:${port}/v1`, healthUrl: `http://127.0.0.1:${port}/api/health`,
     model: MAIN, contextTokens: 65536, managed: {enabled: false, autoStart: false}, fast: {enabled: true, port: helperPort, model: HELPER, contextTokens: 32768}}});
   assert.equal(config.local.serverIdleMinutes, undefined, 'the private Nimbus must not manage real models');
-  return {server, requests, ...app};
+  return {server, requests, agent, ...app};
 }
 const menuItem = async (page, label) => { await page.click('[data-act="user-menu"]'); await page.locator('.popover button, .popover [role="menuitem"]', {hasText: label}).last().click(); };
 const openAgent = async page => { await page.locator('.side-list [data-key^="bot:"]').first().click(); await page.click('[data-act="edit-bot"]'); };
@@ -37,10 +37,10 @@ const appErrors = errors => errors.filter(e => !/favicon|manifest|ERR_|Failed to
 
 test('settings, team overview and model order show the models on another computer, ready and asleep', async t => {
   const ctx = await open(t); if (!ctx) return;
-  const {page, errors, server, requests} = ctx;
-  await page.goto(server.base + '/'); await page.waitForSelector('header.head');
+  const {page, errors, server, requests, agent} = ctx;
+  await page.goto(server.base + '/#bot:' + agent.id); await page.waitForSelector('header.head');
 
-  await menuItem(page, 'Server settings'); await pill(page, 'No API key');
+  await page.click('[data-act="settings"]'); await page.click('[data-set="local"]'); await pill(page, 'No API key');
   assert.match(await page.textContent('[data-svc-detail="local"]'), /under Connection/);
   await page.click('.server-connection summary'); await page.fill('#rt-local-key', 'sk-unsloth-TESTTESTTESTTESTTEST'); await page.click('[data-local-key-save]');
   await pill(page, 'Ready'); await page.click('.server-connection summary');
@@ -53,7 +53,15 @@ test('settings, team overview and model order show the models on another compute
   await page.click('.server-connection summary');
   assert.equal(await page.locator('#rt-url').isVisible(), true);
   assert.match(await page.textContent('.server-connection'), /Create a key in Unsloth Studio on Big-PC/);
-  await page.click('.modal-foot [data-close]');
+  // Every model has a switch of its own; it stores at once, and the row stays when it is off.
+  const use = name => page.getByRole('switch', {name: 'Use ' + name}), local = async () => (await (await fetch(server.base + '/api/runtime/config', {headers: {'x-nimbus-admin': server.adminToken}})).json()).local;
+  assert.equal(await use('Small-3B').isChecked(), true); await use('Small-3B').click(); await page.getByText('Small-3B is not used any more.', {exact: false}).waitFor();
+  assert.equal((await local()).fast.enabled, false); assert.equal((await local()).fast.model, HELPER, 'nothing else of it is lost'); assert.equal(await use('Small-3B').isChecked(), false); assert.match(await rows.nth(1).textContent(), /Off$/);
+  await use('Main-35B-Q5').click(); await page.getByText('No large model is left on', {exact: false}).waitFor(); assert.equal((await local()).mainEnabled, false); await pill(page, 'Off');
+  await use('Main-35B-Q5').click(); await page.getByText('Main-35B-Q5 is used from the next step on.').waitFor(); await use('Small-3B').click(); await page.getByText('Small-3B is used from the next step on.').waitFor();
+  assert.deepEqual([(await local()).mainEnabled, (await local()).fast.enabled], [true, true]); await pill(page, 'Ready');
+  await page.click('#rt-local-enabled'); await page.getByText('Local models off.').waitFor(); assert.equal(await use('Main-35B-Q5').isDisabled(), true, 'all of them are off'); await page.click('#rt-local-enabled'); await page.getByText('Local models on.').waitFor(); assert.equal(await use('Main-35B-Q5').isDisabled(), false);
+  await page.click('.set-close');
 
   // The overview names the server and does not pass this PC's memory off as the server's.
   await page.click('[data-act="team"]');
@@ -77,7 +85,7 @@ test('settings, team overview and model order show the models on another compute
   await page.route('**/api/services/status', route => route.fulfill({json: {services: [asleep]}}));
   await page.route('**/api/runtime', route => route.fulfill({json: {...runtime, local: down, server: {...asleep, name: 'Big-PC'}}}));
   await page.setViewportSize({width: 360, height: 740}); await page.reload();
-  await page.click('[data-phone="settings"]'); await page.locator('.popover button', {hasText: 'Server settings'}).click(); await pill(page, 'Asleep');
+  await page.click('[data-phone="settings"]'); await page.click('[data-set="local"]'); await pill(page, 'Asleep');
   assert.match(await page.textContent('[data-svc-detail="local"]'), /Nimbus wakes them on Big-PC when a task needs them\./);
   assert.deepEqual(await page.locator('[data-server-models] .svc-status').allTextContents(), ['Asleep', 'Asleep']);
   await page.waitForFunction(() => /appears when the main model is awake/.test(document.querySelector('[data-local-models]').textContent));
@@ -85,7 +93,7 @@ test('settings, team overview and model order show the models on another compute
   const fits = () => page.evaluate(() => { const m = document.querySelector('.modal'); return m.scrollWidth <= m.clientWidth && document.documentElement.scrollWidth <= innerWidth; });
   assert.equal(await fits(), true, 'settings fit a 360 px phone');
   await page.fill('#rt-server-idle', '30'); await page.click('[data-save]');
-  await page.waitForFunction(() => !document.querySelector('#rt-server-idle'));
+  await page.getByText('Nimbus settings saved', {exact: true}).waitFor(); await page.click('.set-phone-head [data-set-close]'); await page.waitForFunction(() => !document.querySelector('.set-modal'));
   assert.deepEqual(puts[0].local, {baseUrl: config.local.baseUrl, model: MAIN, serverIdleMinutes: 30});
   await page.click('[data-phone="team"]'); await page.locator('.runtime-resources .server-model').first().waitFor();
   assert.match(await page.locator('.runtime-resources section').first().textContent(), /Local models on Big-PC\s*Asleep/);

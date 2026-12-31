@@ -333,11 +333,6 @@ body.reordering-group .side-group-root-drop { display:block; }
 .seg button { height: 30px; padding: 0 14px; border-radius: 8px; font-size: 13px; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--active); color: var(--text); }
 .toggle-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--panel); cursor: pointer; }
-.switch { appearance: none; width: 36px; height: 22px; border-radius: 11px; background: var(--line-strong); position: relative; flex-shrink: 0; cursor: pointer; transition: background .15s; }
-.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
-.switch:checked { background: var(--ok); }
-.switch:checked::after { transform: translateX(14px); }
-
 /* Marketplace */
 .modal.market { width: min(820px, 100%); height: min(760px, calc(100dvh - 32px)); padding: 0; gap: 0; overflow: hidden; }
 .market-top { display: flex; align-items: center; gap: 10px; padding: 14px 16px 14px 28px; border-bottom: 1px solid var(--line); }

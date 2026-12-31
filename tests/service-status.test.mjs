@@ -54,6 +54,14 @@ test('models on another computer show where they run, both states, sleep and a f
   assert.equal(localService({c: far, key, catalog: {ok: false, code: 'local_auth', error: 'no'}}).label, 'Key rejected');
   const one = localService({c: c({external: true, serverName: 'Big-PC', model: 'gemma'}), key, catalog: {ok: true, models: [{id: 'gemma', loaded: true}]}}); assert.equal(one.detail, 'Running on Big-PC.'); assert.equal(one.models.length, 1);
 });
+test('a model that is switched off stays in the list and says so; the others decide what is ready', () => {
+  const local = {external: true, serverName: 'Big-PC', serverIdleMinutes: 20, model: 'Main-35B', contextTokens: 65536, fast: {enabled: false, port: 1, model: 'Small-3B', contextTokens: 32768}}, up = {ok: true, models: [{id: 'Main-35B', loaded: true}]};
+  const helper = localService({c: c(local), key, catalog: up, fast: false}); assert.deepEqual([helper.label, helper.detail], ['Ready', 'Running on Big-PC. The model sleeps after 20 idle minutes and wakes when Nimbus needs it.']); assert.deepEqual(helper.models.map(m => [m.role, m.state, m.enabled]), [['main', 'ready', undefined], ['helper', 'off', false]]);
+  const node = (state, x = {}) => ({id: 'pc', role: 'node', name: 'Q', place: 'My-PC', contextTokens: 65536, enabled: true, state, ...x}), without = nodes => localService({c: c({...local, mainEnabled: false}), key, catalog: up, fast: false, nodes});
+  assert.deepEqual([without([node('ready')]).label, without([node('ready')]).detail], ['Ready', 'Running on My-PC.']); assert.equal(without([node('ready')]).models[0].enabled, false);
+  assert.deepEqual([without([node('asleep')]).state, without([node('asleep')]).label], ['off', 'Asleep']); assert.equal(without([node('waking')]).label, 'Waking up'); assert.equal(without([node('off', {reason: 'Paused: rendering'})]).detail, 'Paused: rendering');
+  for (const nodes of [[], [node('off', {enabled: false})]]) assert.deepEqual([without(nodes).label, without(nodes).detail], ['Off', 'Every model is switched off. Agents use ChatGPT and Claude.']);
+});
 test('the settings window lists the models on the server and escapes their names', async () => {
   const {serverModelRows} = await import('../public/runtime.js'), rows = serverModelRows([{role: 'main', name: '<b>', contextTokens: 65536, state: 'ready'}, {role: 'helper', name: 'Small', state: 'asleep'}], x => String(x).replaceAll('<', '&lt;'));
   assert.match(rows, /&lt;b>.*Main model.*64K context.*connected.*Ready.*Small.*Helper.*Asleep/s); assert.equal(serverModelRows(undefined), '');

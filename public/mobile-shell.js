@@ -51,7 +51,8 @@ export function installMobileShell() {
     }
     document.querySelectorAll('[data-phone]').forEach(button => {
       const expanded = (button.dataset.phone === 'activity' && panel === aside);
-      button.removeAttribute('aria-current');
+      if (button.dataset.phone === 'home' && document.getElementById('home') && !expanded) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
       if (button.dataset.phone === 'activity') { button.setAttribute('aria-expanded',String(expanded)); button.setAttribute('aria-controls','aside'); }
     });
   };
@@ -75,7 +76,7 @@ export function installMobileShell() {
   const dock = document.createElement('nav');
   dock.className = 'phone-dock';
   dock.setAttribute('aria-label', 'Phone navigation');
-  dock.innerHTML = '<button type="button" data-phone="team"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Team</button><button type="button" data-phone="activity"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Activity</button><button type="button" data-phone="settings"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg>Settings</button>';
+  dock.innerHTML = '<button type="button" data-phone="home"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></svg>Home</button><button type="button" data-phone="team"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Team</button><button type="button" data-phone="activity"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Activity</button><button type="button" data-phone="settings"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg>Settings</button>';
   // Header actions live in exactly one place: inline on desktop, inside the
   // "Conversation actions" menu on phones. Placement is derived from the same
   // media query as the CSS (PHONE_QUERY) each time this runs, so a stale menu
@@ -152,7 +153,7 @@ export function installMobileShell() {
   document.addEventListener('keydown',event => {
     if (!overlay || !narrow.matches) return;
     if (event.key === 'Escape') {
-      const closeButton = overlay.querySelector('[data-close]');
+      const closeButton = overlay.querySelector('[data-set-close]') || overlay.querySelector('[data-close]');
       if (closeButton) closeButton.click();
       else overlay.remove();
       event.preventDefault();

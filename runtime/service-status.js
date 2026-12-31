@@ -12,8 +12,12 @@ function serverModels({ c, catalog, availability, pool = {}, fast, nodes = [] })
   const state = catalog?.ok && main?.loaded && !catalog.loadInFlight ? 'ready' : pool.waking ? 'waking' : other ? 'off' : catalog?.ok ? 'loading'
     : !slow && (pool.asleep || availability?.startable && !pool.failure) ? 'asleep' : 'off';
   const reason = other ? `${place} runs ${modelName(other.id)} instead of the model chosen under Connection.` : pool.failure || (slow ? `${place} did not answer in time.` : availability?.available && catalog?.error || `${place} did not answer.`);
-  const models = [{ role: 'main', name: modelName(c.local.model), contextTokens: c.local.contextTokens, state }];
+  const further = nodes || [], mainOff = c.local.mainEnabled === false;
+  const models = [{ role: 'main', name: modelName(c.local.model), contextTokens: c.local.contextTokens, state: mainOff ? 'off' : state, ...(mainOff ? { enabled: false } : {}) }];
   if (c.local.fast?.enabled) models.push({ role: 'helper', name: modelName(c.local.fast.model), contextTokens: c.local.fast.contextTokens, state: fast ? 'ready' : state !== 'ready' ? state : pool.waking ? 'waking' : 'off' });
+  // A model that is switched off stays in the list, so that it can be switched on again.
+  const rows = [...models, ...(c.local.fast?.model && !c.local.fast.enabled ? [{ role: 'helper', name: modelName(c.local.fast.model), contextTokens: c.local.fast.contextTokens, state: 'off', enabled: false }] : []), ...further];
+  if (mainOff) return { ...withoutMain(further), server: place, models: rows };
   const both = models.length > 1 ? 'The models' : 'The model', rest = idle ? ` ${both} sleep${models.length > 1 ? '' : 's'} after ${minutes(idle)} and wake${models.length > 1 ? '' : 's'} when Nimbus needs ${models.length > 1 ? 'them' : 'it'}.` : '';
   const view = {
     ready: fast || models.length === 1 ? ['connected', 'Ready', `Running on ${place}.${rest}`] : ['warning', 'Helper is off', `The main model runs on ${place}, but the helper model does not answer. ${pool.failure || (idle ? 'Nimbus tries to start it with the next local task.' : 'Nimbus works without it.')}`],
@@ -22,7 +26,16 @@ function serverModels({ c, catalog, availability, pool = {}, fast, nodes = [] })
     off: ['error', other ? 'Different model' : 'Not connected', reason],
   }[state === 'ready' && models[1]?.state === 'waking' ? 'waking' : state];
   // Further computers with a model of their own (nodes.js). They work at the same time as the main one.
-  return { state: view[0], label: view[1], detail: view[2], server: place, models: [...models, ...(nodes || [])] };
+  return { state: view[0], label: view[1], detail: view[2], server: place, models: rows };
+}
+// The main computer is switched off: what the others do is what counts.
+function withoutMain(nodes) {
+  const on = nodes.filter(n => n.enabled !== false), names = list => list.map(n => n.place).join(' and '), of = (...states) => on.filter(n => states.includes(n.state));
+  if (!on.length) return { state: 'off', label: 'Off', detail: 'Every model is switched off. Agents use ChatGPT and Claude.' };
+  if (of('ready').length) return { state: 'connected', label: 'Ready', detail: `Running on ${names(of('ready'))}.` };
+  if (of('waking', 'loading').length) return { state: 'warning', label: 'Waking up', detail: `Starting on ${names(of('waking', 'loading'))}.` };
+  if (of('asleep').length) return { state: 'off', label: 'Asleep', detail: `Nimbus wakes it on ${names(of('asleep'))} when a task needs it.` };
+  return { state: 'error', label: 'Not connected', detail: on.find(n => n.reason)?.reason || `${names(on)} did not answer.` };
 }
 
 export function localService({ c, catalog, availability, key, pool, fast, nodes }) {

@@ -13,7 +13,9 @@
 <script src="/passkeys.js" type="module"></script>
 <script src="/pwa.js" type="module"></script>
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/design.css">
 <link rel="stylesheet" href="/mobile.css">
+<link rel="stylesheet" href="/parts.css">
 <style>
 body { display: grid; place-items: center; min-height: 100dvh; padding: 16px; }
 .box { width: min(360px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px; background: var(--side); display: flex; flex-direction: column; gap: 16px; }
@@ -31,7 +33,7 @@ body { display: grid; place-items: center; min-height: 100dvh; padding: 16px; }
 </head>
 <body>
 <form class="box" id="f" data-nimbus-login>
-  <img src="/nimbus.webp" alt="Nimbus" width="200" height="200" style="align-self:center;width:200px;height:200px;border-radius:14px;image-rendering:pixelated">
+  <img src="/nimbus.webp" alt="Nimbus" width="132" height="132" style="align-self:center;width:132px;height:132px;border-radius:24px;image-rendering:pixelated">
   <div><h1>Sign in to Nimbus</h1><p class="hint-text" id="signin-help">Loading sign-in methods…</p></div>
   <div id="origin-notice" class="stack" hidden><p class="hint-text">Passkeys work at the Nimbus sign-in address. Open it to continue:</p><a class="linkish" id="origin-link" hidden></a></div>
   <div id="passkeysignin" hidden class="stack">

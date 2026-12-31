@@ -188,6 +188,8 @@ export async function localCatalog(c = config()) {
 // `available` means a local request can be attempted now, including by starting Unsloth on demand.
 export async function localAvailability(c = config(), { fresh = false } = {}) {
   if (!c.local.enabled) return { available: false, reason: 'Local inference is disabled', code: 'local_disabled' };
+  // The main computer is switched off by itself: the others count, and nobody asks or wakes this one.
+  if (c.local.mainEnabled === false && !c.local.node) return (c.local.nodes || []).some(n => n.enabled) ? { available: true, reason: 'Another computer runs the model' } : { available: false, reason: 'Every local model is switched off', code: 'local_disabled' };
   const key = c.local.baseUrl + '|' + c.local.model;
   if (!fresh && availability?.key === key && Date.now() - availability.at < AVAILABILITY_TTL_MS) return availability.value;
   let value;

@@ -1,15 +1,4 @@
 .runtime-resources { display:grid;grid-template-columns:1fr 1fr;gap:30px;margin:8px 0 28px; }
-/* Local inference switch: keep the native checkbox and its enclosing label. */
-.toggle-row:has(> #rt-local-enabled[role="switch"]) { min-height:52px;justify-content:space-between; }
-.toggle-row:has(> #rt-local-enabled:disabled) { cursor:wait; }
-#rt-local-enabled[role="switch"] { -webkit-appearance:none;appearance:none;position:relative;flex:0 0 51px;box-sizing:border-box;width:51px;height:31px;min-height:31px;margin:0;padding:0;border:1px solid var(--line-strong);border-radius:999px;background:var(--muted);cursor:pointer;transition:background-color 160ms ease; }
-#rt-local-enabled[role="switch"]::before { content:'';position:absolute;top:2px;left:2px;width:25px;height:25px;border-radius:50%;background:var(--primary);box-shadow:0 1px 3px #0003;transition:transform 160ms ease; }
-#rt-local-enabled[role="switch"]:checked { background:var(--accent);border-color:var(--accent); }
-#rt-local-enabled[role="switch"]:checked::before { transform:translateX(20px); }
-#rt-local-enabled[role="switch"]:focus-visible { outline:3px solid var(--accent);outline-offset:4px; }
-#rt-local-enabled[role="switch"]:disabled { opacity:.5;cursor:wait; }
-@media(prefers-reduced-motion:reduce) { #rt-local-enabled[role="switch"],#rt-local-enabled[role="switch"]::before { transition:none; } }
-@media(forced-colors:active) { #rt-local-enabled[role="switch"] { appearance:auto;-webkit-appearance:auto; } #rt-local-enabled[role="switch"]::before { display:none; } }
 .runtime-resources section { min-width:0; }
 .runtime-resources h3,.runtime-resources p { margin:8px 0; }
 .runtime-resources b,.runtime-models span { overflow-wrap:anywhere; }

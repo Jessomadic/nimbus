@@ -18,7 +18,7 @@ folder before replacing their inference history with the bounded view. It does n
 run a model, reset the chat, delete messages, change durable MEMORY.md, resume work
 or interrupt an active task. Retrying the same HTTP request ID cannot compact twice.
 
-Server settings → Context and memory controls automatic compression, the maximum
+Settings → Context and memory controls automatic compression, the maximum
 history character budget, and tool-result preview size. Loaded local context,
 instruction/tool overhead and output reserve can lower the configured budget.
 Disabling automatic compression keeps `/compact` available. If protected user text

@@ -81,6 +81,9 @@ node bin/ui-password.mjs
 
 ## Using Nimbus
 
+- **Start on Home.** It shows what needs you (questions and approvals), what is running, the last 24 hours and the next routines, and has a box to hand out a task.
+- **Ctrl+K** jumps to an agent, a chat, a setting or an action. From two letters on it also searches the messages.
+- **Settings** (the gear at the bottom left, or the bar on a phone) holds everything in one window, with a search box.
 - **Talk to the Orchestrator** for anything that needs several agents. It assigns the work and collects verified results.
 - **Talk to an agent directly** for a focused job. Messages default to **Add context**, which feeds into the agent's running task. **New task** starts a separate one.
 - **Create a project** with **New → New project**. Pick its agents and a lead; the project appears as a folder in the sidebar.
@@ -96,7 +99,7 @@ Each agent has an ordered list of model sources, its **waterfall**. By default t
 
 A task starts at the first available source. If that source fails (an outage, a usage limit, a context limit or a missing model), Nimbus moves to the next one and posts the actual reason in the chat. Sources you've switched off in settings, or that your plan doesn't include, are skipped silently.
 
-**Paid usage is off by default.** Nimbus will not use Claude extra usage or purchased ChatGPT credits unless you allow it, either for everyone (**Server settings → Paid usage**) or for a single agent (**Allow paid usage for this agent** in its settings). Only the signed-in owner can change these switches. Agents and local admin scripts can't.
+**Paid usage is off by default.** Nimbus will not use Claude extra usage or purchased ChatGPT credits unless you allow it, either for everyone (**Settings → Paid usage**) or for a single agent (**Allow paid usage for this agent** in its settings). Only the signed-in owner can change these switches. Agents and local admin scripts can't.
 
 Long tasks keep their full history on disk. What's sent to the model is trimmed automatically when it gets too long: older completed tool results are summarised, and your own messages are always kept word for word. You can also run `/compact`. See [context](docs/CONTEXT.md).
 
@@ -125,15 +128,15 @@ Never expose Nimbus to a network before sign-in and a passkey are set up. Read [
 
 ## Configuration
 
-Settings you change often are in the app: **Server settings** for models, local models, permissions and billing, and each agent's **Settings**. The full configuration is in `nimbus.config.json` (copied from `nimbus.config.example.json`). Key sections:
+Settings you change often are in the app: **Settings** for models, local models, permissions and billing, and each agent's **Settings**. The full configuration is in `nimbus.config.json` (copied from `nimbus.config.example.json`). Key sections:
 
 | Section | What it controls |
 | --- | --- |
 | `cloud` | ChatGPT/Codex: on/off, model mapping (`auto` picks the newest model your account offers), concurrency. |
 | `claude` | Claude subscription: on/off and model mapping. |
-| `local` | Unsloth: on/off, address, model, idle unload, and the API key (stored encrypted with Windows DPAPI; enter it in **Server settings → Local models**). |
+| `local` | Unsloth: on/off, address, model, idle unload, and the API key (stored encrypted with Windows DPAPI; enter it in **Settings → Local models**). |
 | `routing` | Role rankings (`providerRanking`) and fallback tiers. |
-| `billing` | `allowPaidUsage` (default `false`), also in **Server settings → Paid usage**. |
+| `billing` | `allowPaidUsage` (default `false`), also in **Settings → Paid usage**. |
 | `workers` | Concurrency, step limits, timeouts, and `permissionMode` (`rules` or `all`). |
 | `context` | Automatic history trimming and its size limits. |
 | `browser` | Headless mode and tab limits for agent browsers. |
@@ -164,7 +167,7 @@ node --env-file-if-exists=.env bin/nimbus.mjs GET /api/runs/1/events
 node --env-file-if-exists=.env bin/backup.mjs
 ```
 
-This saves everything needed to run Nimbus on another PC: the whole Nimbus folder, the Lumos folder, the programs and sign-ins they use, and the Windows tasks, services, firewall rules and search path. [restic](https://restic.net) stores it encrypted in the backup folder chosen in Server settings, for example a network share, and saves only what changed. Put `restic.exe` in `data/tools/restic/`.
+This saves everything needed to run Nimbus on another PC: the whole Nimbus folder, the Lumos folder, the programs and sign-ins they use, and the Windows tasks, services, firewall rules and search path. [restic](https://restic.net) stores it encrypted in the backup folder chosen in **Settings → Backups**, for example a network share, and saves only what changed. Put `restic.exe` in `data/tools/restic/`.
 
 Nimbus does this every night at 03:15 and catches up after a missed night. It checks every backup, tries a restore, and keeps good backups for 14 days, 8 weeks and 12 months (`backup.keep` in `nimbus.config.json`). A backup counts as good only when nothing is missing; otherwise the result names what is missing.
 
@@ -174,7 +177,7 @@ Keep the recovery key in a private place, away from this PC and the backup folde
 node --env-file-if-exists=.env bin/backup.mjs --export-key D:\Private\nimbus-recovery-key.txt
 ```
 
-- **On this PC:** choose a backup in Server settings and select **Restore**. Nimbus saves its current state, goes back to the backup and restarts. This covers the Nimbus folder.
+- **On this PC:** choose a backup in **Settings → Backups** and select **Restore**. Nimbus saves its current state, goes back to the backup and restarts. This covers the Nimbus folder.
 - **On a new PC:** open the `restore` folder inside the backup folder and run `Restore-Nimbus.cmd`. It needs the recovery key and administrator rights, and installs nothing else first.
 
 `bin/backup.mjs` also has `--list`, `--check` (reads every stored part back), `--delete` and `--restore`. Old `.nbak` files open with `--restore-old <file> <empty folder> <key file>`.
@@ -226,4 +229,4 @@ Changes go in on feature branches through pull requests, one area per pull reque
 
 ## Credits
 
-Nimbus for Windows is a fork of [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history is preserved.
+Nimbus for Windows is a fork of [Brandon-Rios/nimbus](https://github.com/Brandon-Rios/nimbus). The original Git history is preserved. The look, the themes, the code colours, Home, Ctrl+K, the Settings window and the usage strip follow its version 2.11.1, used under the [MIT licence](public/vendor/nimbus-upstream-LICENSE.txt).

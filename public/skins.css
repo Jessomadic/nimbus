@@ -1,0 +1,229 @@
+/* Retro skins and the Liquid Glass look. themes.js sets data-skin or data-look; without them nothing here applies.
+   From Nimbus by Brandon-Rios (MIT, see vendor/nimbus-upstream-LICENSE.txt), version 2.11.1. The last part fits them to the
+   parts of the sidebar that only this Nimbus has. */
+
+/* Windows 95: square, grey bevels, navy title bars */
+[data-skin="win95"] { --sans: 'MS Sans Serif', 'Microsoft Sans Serif', Tahoma, Geneva, sans-serif; }
+[data-skin="win95"] * { border-radius: 0 !important; }
+[data-skin="win95"] .side, [data-skin="win95"] .modal, [data-skin="win95"] .popover, [data-skin="win95"] .composer, [data-skin="win95"] .btn, [data-skin="win95"] .icon-btn, [data-skin="win95"] .foot-item {
+  border: 0 !important; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf !important; background-color: #c0c0c0; }
+[data-skin="win95"] .btn:active, [data-skin="win95"] .icon-btn:active { box-shadow: inset 1px 1px #0a0a0a, inset -1px -1px #ffffff, inset 2px 2px #808080 !important; }
+[data-skin="win95"] .composer [contenteditable], [data-skin="win95"] input, [data-skin="win95"] textarea { background: #fff; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff; }
+[data-skin="win95"] .head, [data-skin="win95"] .modal-head { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; }
+[data-skin="win95"] .head *, [data-skin="win95"] .modal-head * { color: #fff; }
+[data-skin="win95"] .side-item.active, [data-skin="win95"] .side-item.active * { color: #fff !important; }
+[data-skin="win95"] .bubble { border: 1px solid #808080; }
+
+/* Windows XP (Luna): blue title bars, Tahoma, rounded green "start" buttons */
+[data-skin="xp"] { --sans: Tahoma, 'Trebuchet MS', Verdana, sans-serif; }
+[data-skin="xp"] .head, [data-skin="xp"] .modal-head { background: linear-gradient(180deg, #0997ff 0%, #0053ee 8%, #0050ee 40%, #06f 88%, #003dd7 100%); color: #fff; }
+[data-skin="xp"] .head *, [data-skin="xp"] .modal-head * { color: #fff; text-shadow: 1px 1px #0f1089; }
+[data-skin="xp"] .modal { border: 3px solid #0831d9; border-radius: 8px 8px 0 0; overflow: hidden; }
+[data-skin="xp"] .side { background: linear-gradient(180deg, #7ba2e7, #6375d6); }
+[data-skin="xp"] .side-item .name, [data-skin="xp"] .side-group-head { color: #fff; }
+[data-skin="xp"] .side-item .sub, [data-skin="xp"] .side-item .time { color: #dfe8ff; }
+[data-skin="xp"] .side-item.active .name { color: #fff; }
+[data-skin="xp"] .side-foot { background: linear-gradient(180deg, #3c81f3, #245edb); }
+[data-skin="xp"] .foot-item, [data-skin="xp"] .foot-item * { color: #fff; }
+[data-skin="xp"] .btn { border: 1px solid #003c74; border-radius: 3px; background: linear-gradient(180deg, #fff, #ece9d8); }
+[data-skin="xp"] .btn.primary, [data-skin="xp"] .composer .send { background: linear-gradient(180deg, #5eac56, #3c9a32 50%, #2f8a26); color: #fff; border-radius: 6px; }
+
+/* Windows Vista: dark Aero glass */
+[data-skin="vista"] { --sans: 'Segoe UI', Tahoma, sans-serif; }
+[data-skin="vista"] .head, [data-skin="vista"] .modal-head, [data-skin="vista"] .side-foot { background: linear-gradient(180deg, rgba(255,255,255,.18), rgba(255,255,255,.04) 50%, rgba(0,0,0,.25) 51%, rgba(0,0,0,.1)); backdrop-filter: blur(12px); }
+[data-skin="vista"] .side { background: linear-gradient(180deg, #1f3a52, #0d1822 60%); }
+[data-skin="vista"] .modal, [data-skin="vista"] .popover { background: rgba(20,38,54,.82); backdrop-filter: blur(16px); border: 1px solid rgba(160,210,255,.35); box-shadow: 0 0 0 1px #000, 0 10px 40px rgba(0,0,0,.6); }
+[data-skin="vista"] .btn, [data-skin="vista"] .composer .send { background: linear-gradient(180deg, #4a6f8f, #23415c 50%, #12304a 51%, #2a5478); border: 1px solid #0a1a28; color: #fff; }
+[data-skin="vista"] .bubble { background: linear-gradient(180deg, #24384d, #1a2b3a); }
+
+/* Windows 7: light Aero glass */
+[data-skin="win7"] { --sans: 'Segoe UI', Tahoma, sans-serif; }
+[data-skin="win7"] .head, [data-skin="win7"] .modal-head { background: linear-gradient(180deg, rgba(220,234,250,.95), rgba(185,209,234,.9)); }
+[data-skin="win7"] .side { background: linear-gradient(180deg, #dce9f8, #c9dcf2); }
+[data-skin="win7"] .side-foot { background: linear-gradient(180deg, rgba(30,60,100,.85), rgba(10,30,60,.92)); }
+[data-skin="win7"] .foot-item, [data-skin="win7"] .foot-item * { color: #fff; }
+[data-skin="win7"] .side-item.active { background: linear-gradient(180deg, #e5f1fb, #c4e0fa); box-shadow: inset 0 0 0 1px #7da2ce; }
+[data-skin="win7"] .modal { border: 1px solid #6b8fb6; box-shadow: 0 0 0 6px rgba(160,195,235,.55), 0 12px 40px rgba(0,0,0,.35); }
+[data-skin="win7"] .btn { background: linear-gradient(180deg, #f2f2f2, #ebebeb 50%, #dddddd 51%, #cfcfcf); border: 1px solid #707070; border-radius: 3px; }
+[data-skin="win7"] .btn.primary, [data-skin="win7"] .composer .send { background: linear-gradient(180deg, #5aa8ef, #2b74c7 50%, #1c5fae 51%, #3a8ae0); color: #fff; border-color: #1b4f8a; }
+
+/* Linux */
+[data-skin="ubuntu"] { --sans: Ubuntu, 'Ubuntu Sans', Cantarell, sans-serif; }
+[data-skin="ubuntu"] .head { background: #2c001e; border-bottom: 2px solid #e95420; }
+[data-skin="gnome"] { --sans: Cantarell, 'Adwaita Sans', Inter, sans-serif; }
+[data-skin="gnome"] .head { background: #ebebeb; border-bottom: 1px solid #d8d4d0; }
+[data-skin="gnome"] .modal { border-radius: 14px; }
+[data-skin="breeze"] { --sans: 'Noto Sans', 'Oxygen', sans-serif; }
+[data-skin="breeze"] .side-item.active { box-shadow: inset 0 0 0 1px #3daee9; }
+[data-skin="breeze"] .btn:hover { box-shadow: inset 0 0 0 1px #3daee9; }
+[data-skin="mint"] { --sans: Ubuntu, 'Noto Sans', sans-serif; }
+[data-skin="mint"] .side { border-right: 3px solid #8bb158; }
+[data-skin="term"] { --sans: var(--mono); }
+[data-skin="term"] * { border-radius: 0 !important; }
+[data-skin="term"] body, [data-skin="term"] .bubble { text-shadow: 0 0 4px rgba(51,255,102,.55); }
+[data-skin="term"] .bubble, [data-skin="term"] .composer, [data-skin="term"] .modal { border: 1px solid #1d5c1d; }
+
+/* Copland OS Enterprise (Serial Experiments Lain, Tachibana Lab): deep navy, blue glow, cyan hairlines,
+   thin serif type, the eye logo, soft CRT lines */
+[data-skin="copland"] { --sans: 'Times New Roman', 'Liberation Serif', Georgia, serif; }
+[data-skin="copland"] * { border-radius: 2px !important; }
+[data-skin="copland"] body { background: radial-gradient(ellipse at 55% 45%, #0d2a8a 0%, #061566 35%, #030a35 75%, #020620 100%) fixed; }
+[data-skin="copland"] .main, [data-skin="copland"] .thread { background: transparent; }
+[data-skin="copland"] .thread { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' fill='none' stroke='%2346b8ff' stroke-width='9' opacity='.16'%3E%3Cpath d='M25 100c20-45 50-62 75-62s55 17 75 62' stroke-linecap='round' opacity='.6'/%3E%3Cpath d='M25 100c20 45 50 62 75 62' stroke-linecap='round' opacity='.6'/%3E%3Ccircle cx='100' cy='100' r='42'/%3E%3Ccircle cx='100' cy='100' r='26'/%3E%3Ccircle cx='100' cy='100' r='12' fill='%2346b8ff'/%3E%3Cpath d='M86 140v28M114 140v28' /%3E%3Ccircle cx='72' cy='45' r='18' fill='%232a5cff' stroke='none'/%3E%3Ccircle cx='160' cy='105' r='14' fill='%232a5cff' stroke='none'/%3E%3Ccircle cx='80' cy='148' r='16' fill='%232a5cff' stroke='none'/%3E%3C/svg%3E") center 45% / min(46vh, 380px) no-repeat; }
+[data-skin="copland"] .thread-inner { position: relative; }
+[data-skin="copland"] body::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 9999;
+  background: repeating-linear-gradient(0deg, rgba(120,180,255,.035) 0 1px, transparent 1px 3px); }
+[data-skin="copland"] .side { background: linear-gradient(180deg, #050c33, #030826) !important; border-right: 1px solid #5fd0ff44; }
+[data-skin="copland"] .main { position: relative; }
+[data-skin="copland"] .main::before { content: 'Copland OS Enterprise'; position: absolute; left: 14px; bottom: 110px; writing-mode: vertical-rl; transform: rotate(180deg);
+  font: 26px 'Times New Roman', serif; color: #8fc4ff; opacity: .3; pointer-events: none; border-right: 1px solid #5fd0ff55; padding-right: 0; }
+[data-skin="copland"] .modal, [data-skin="copland"] .popover, [data-skin="copland"] .composer { background: #061450e6 !important; border: 1px solid #5fd0ff55 !important; box-shadow: 0 0 22px #1f6bff40 !important; }
+[data-skin="copland"] .bubble { background: #0a1a6066; border: 1px solid #5fd0ff33; }
+[data-skin="copland"] .head, [data-skin="copland"] .modal-head { background: transparent; border-bottom: 1px solid #5fd0ff55; font-style: italic; }
+[data-skin="copland"] .head::after { content: 'Product by Tachibana Lab'; margin-left: 14px; font: italic 12px 'Times New Roman', serif; color: #8fc4ff; opacity: .55; white-space: nowrap; }
+[data-skin="copland"] h1, [data-skin="copland"] h2, [data-skin="copland"] h3 { font-weight: 400; font-style: italic; text-shadow: 0 0 8px #4fb4ff88; }
+[data-skin="copland"] .btn:hover, [data-skin="copland"] .icon-btn:hover { box-shadow: 0 0 10px #4fb4ff88; }
+[data-skin="copland"] .side-item.active { box-shadow: inset 2px 0 #5fd0ff, 0 0 12px #2f6fe055; }
+[data-skin="copland"] ::selection { background: #5fd0ff; color: #020620; }
+@media (max-width: 900px) { [data-skin="copland"] .head::after, [data-skin="copland"] .main::before { display: none; } }
+
+/* Mac OS 9 (Platinum): pinstripe title bars, soft grey bevels, Charcoal-ish type */
+[data-skin="macos9"] { --sans: Charcoal, 'Chicago', 'Geneva', 'Lucida Grande', 'Helvetica Neue', sans-serif; }
+[data-skin="macos9"] * { border-radius: 2px !important; }
+[data-skin="macos9"] .head, [data-skin="macos9"] .modal-head { background: repeating-linear-gradient(180deg, #e8e8e8 0 1px, #c8c8c8 1px 2px); border-bottom: 1px solid #888; }
+[data-skin="macos9"] .head b, [data-skin="macos9"] .modal-head h2 { background: #dddddd; padding: 0 8px; }
+[data-skin="macos9"] .modal, [data-skin="macos9"] .popover, [data-skin="macos9"] .composer, [data-skin="macos9"] .bubble { border: 1px solid #555 !important; box-shadow: 2px 2px 0 #00000040, inset 1px 1px #fff !important; }
+[data-skin="macos9"] .btn, [data-skin="macos9"] .icon-btn { background: linear-gradient(#f4f4f4, #d6d6d6); border: 1px solid #777 !important; box-shadow: inset 1px 1px #fff; }
+[data-skin="macos9"] .btn.primary { outline: 2px solid #000; outline-offset: 1px; }
+[data-skin="macos9"] .side { border-right: 1px solid #888; }
+
+/* BeOS: blue desktop, yellow window tabs, crisp grey panels */
+[data-skin="beos"] { --sans: 'Swis721 BT', 'Noto Sans', 'DejaVu Sans', Verdana, sans-serif; }
+[data-skin="beos"] * { border-radius: 0 !important; }
+[data-skin="beos"] .head, [data-skin="beos"] .modal-head { background: #e0e0e0; border-bottom: 1px solid #8a8a8a; }
+[data-skin="beos"] .head > b, [data-skin="beos"] .head .home-title, [data-skin="beos"] .modal-head h2 { background: linear-gradient(#ffe36a, #ffcb00); color: #000; padding: 3px 12px; border: 1px solid #b38f00; box-shadow: inset 1px 1px #fff4b0; }
+[data-skin="beos"] .side, [data-skin="beos"] .modal, [data-skin="beos"] .popover, [data-skin="beos"] .composer, [data-skin="beos"] .bubble, [data-skin="beos"] .home-card { border: 1px solid #6e6e6e !important; box-shadow: inset 1px 1px #fff, inset -1px -1px #9a9a9a !important; }
+[data-skin="beos"] .btn, [data-skin="beos"] .icon-btn { border: 1px solid #6e6e6e !important; background: linear-gradient(#fafafa, #dcdcdc); }
+
+/* NeXTSTEP: grey bevelled panels, black title bars, white highlights */
+[data-skin="next"] { --sans: Helvetica, 'Helvetica Neue', Arial, sans-serif; }
+[data-skin="next"] * { border-radius: 0 !important; }
+[data-skin="next"] .head, [data-skin="next"] .modal-head { background: #000; color: #fff; border-bottom: 1px solid #000; }
+[data-skin="next"] .head *, [data-skin="next"] .modal-head * { color: #fff; }
+[data-skin="next"] .head .btn, [data-skin="next"] .head .effort-btn { background: #555; }
+[data-skin="next"] .side, [data-skin="next"] .modal, [data-skin="next"] .popover, [data-skin="next"] .composer, [data-skin="next"] .bubble, [data-skin="next"] .home-card, [data-skin="next"] .btn, [data-skin="next"] .icon-btn {
+  border: 0 !important; box-shadow: inset 1px 1px #fff, inset -1px -1px #000, inset -2px -2px #555 !important; }
+[data-skin="next"] .side-item.active, [data-skin="next"] .side-sub-item.active { background: #fff !important; }
+[data-skin="next"] .thread { background: #aaaaaa; }
+
+/* Amiga Workbench 1.3: blue screen, white and orange, Topaz-style type, square gadgets */
+[data-skin="amiga"] { --sans: 'Topaz', 'Topaz New', 'Courier New', ui-monospace, monospace; --mono: 'Topaz', 'Courier New', monospace; }
+[data-skin="amiga"] * { border-radius: 0 !important; }
+[data-skin="amiga"] .head, [data-skin="amiga"] .modal-head { background: repeating-linear-gradient(180deg, #ffffff 0 2px, #0055aa 2px 4px); border-bottom: 2px solid #fff; }
+[data-skin="amiga"] .head > *, [data-skin="amiga"] .modal-head h2 { background: #0055aa; }
+[data-skin="amiga"] .head > b, [data-skin="amiga"] .head .home-title, [data-skin="amiga"] .modal-head h2 { padding: 0 8px; }
+[data-skin="amiga"] .side, [data-skin="amiga"] .modal, [data-skin="amiga"] .popover, [data-skin="amiga"] .composer, [data-skin="amiga"] .bubble, [data-skin="amiga"] .home-card { border: 2px solid #fff !important; box-shadow: 3px 3px 0 #000 !important; }
+[data-skin="amiga"] .btn, [data-skin="amiga"] .icon-btn { border: 2px solid #fff !important; box-shadow: inset -2px -2px #000 !important; }
+[data-skin="amiga"] ::selection { background: #ff8800; color: #000; }
+
+[data-skin="win95"] { --tk-kw: #000080; --tk-str: #008000; --tk-num: #800080; --tk-com: #808080; --tk-fn: #0000ff; --tk-key: #800000; --tk-tag: #800000; --tk-var: #008080; --tk-add: #008000; --tk-del: #c00000; }
+
+/* Liquid Glass theme (themes.js "glass" sets data-look="glass" and the palette).
+   Rules: glass only on chrome that floats over content (sidebar, header, composer, tab bar)
+   and on overlays (windows, menus, palette). Content cards stay flat and quiet. Never glass
+   inside glass. One light source (top), one rim, text on solid-enough fills for 4.5:1. */
+
+html[data-look="glass"] {
+  --g-fill: rgba(28, 28, 32, .55);
+  --g-fill-strong: rgba(24, 24, 28, .82);
+  --g-rim: rgba(255, 255, 255, .10);
+  --g-hi: rgba(255, 255, 255, .14);
+  --g-blur: blur(24px) saturate(160%);
+}
+html[data-look="glass"] body {
+  background: radial-gradient(900px 600px at 15% -10%, rgba(120, 140, 255, .10), transparent 70%),
+              radial-gradient(800px 600px at 100% 110%, rgba(255, 255, 255, .05), transparent 70%), #000 !important;
+  background-attachment: fixed !important;
+}
+html[data-look="glass"] :is(.app, .main, .panes) { background: transparent !important; }
+
+/* Chrome: sidebar, header, composer box, phone tab bar */
+html[data-look="glass"] :is(.side, .head, .composer form, .phone-dock) {
+  background: var(--g-fill) !important;
+  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+  border: 1px solid var(--g-rim) !important;
+  box-shadow: inset 0 1px 0 var(--g-hi), 0 8px 30px rgba(0, 0, 0, .45) !important;
+}
+html[data-look="glass"] .composer { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+@media (min-width: 761px) {
+  html[data-look="glass"] .side { margin: 10px 0 10px 10px; border-radius: 18px; height: calc(100vh - 20px); }
+  html[data-look="glass"] .head { margin: 10px 10px 0; border-radius: 14px; }
+}
+html[data-look="glass"] .composer form { border-radius: 24px; }
+
+/* Overlays: more solid so text stays readable over anything */
+html[data-look="glass"] :is(.scrim > .modal, .popover, .pal) {
+  background: var(--g-fill-strong) !important;
+  backdrop-filter: blur(30px) saturate(170%); -webkit-backdrop-filter: blur(30px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, .12) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 24px 60px rgba(0, 0, 0, .6) !important;
+  border-radius: 18px !important;
+}
+html[data-look="glass"] .scrim { background: rgba(0, 0, 0, .55) !important; }
+/* Anything inside an overlay is flat: no glass in glass */
+html[data-look="glass"] :is(.scrim > .modal, .popover, .pal) :is(.modal, .home-card, .card, section) {
+  background: rgba(255, 255, 255, .03) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  box-shadow: none !important; border-color: rgba(255, 255, 255, .07) !important;
+}
+
+/* Content cards: flat, quiet surface with a hairline */
+html[data-look="glass"] :is(.home-card, .home-ask) {
+  background: rgba(255, 255, 255, .04) !important;
+  border: 1px solid rgba(255, 255, 255, .08) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05) !important;
+  border-radius: 18px !important;
+}
+
+/* Selected row and small controls: tint, not glass */
+html[data-look="glass"] .side-item.active, html[data-look="glass"] .side-sub-item.active { background: rgba(255, 255, 255, .09) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
+html[data-look="glass"] .side input, html[data-look="glass"] #home-q { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+html[data-look="glass"] #home-q::placeholder { color: rgba(255, 255, 255, .55); }
+html[data-look="glass"] .btn:not(.primary) { background: rgba(255, 255, 255, .06) !important; border: 1px solid rgba(255, 255, 255, .10) !important; }
+html[data-look="glass"] .btn:not(.primary):hover { background: rgba(255, 255, 255, .11) !important; }
+html[data-look="glass"] :is(.btn.primary, button.primary, .composer .send) { background: #f2f2f4 !important; color: #000 !important; border: 0 !important; }
+html[data-look="glass"] :focus-visible { outline: 2px solid #8fa8ff; outline-offset: 2px; }
+
+/* Phones: lighter blur; sidebar drawer keeps its own placement */
+@media (max-width: 760px) {
+  html[data-look="glass"] :is(.side, .head, .composer form, .phone-dock, .scrim > .modal, .popover, .pal) { backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%); }
+  html[data-look="glass"] .side { background: var(--g-fill-strong) !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-look="glass"] * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  html[data-look="glass"] :is(.side, .head, .composer form, .phone-dock, .scrim > .modal, .popover, .pal) { background: #161618 !important; }
+}
+
+/* Work-step timeline: the rail hides behind each mark, so marks need an opaque fill
+   (the theme's --panel is see-through, which let the line run through the checks) */
+html[data-look="glass"] .trace { background: #111114 !important; }
+html[data-look="glass"] .trace .step .mark { background: #111114 !important; }
+
+/* ---------- What only this Nimbus has, in every skin ---------- */
+/* Some skins use the colour of their desktop as the page colour; code and message boxes take the card colour instead. */
+[data-skin] :is(.codeblk, .home-ask) { background: var(--card); }
+[data-skin] .cb-head { background: none; }
+:root:is([data-skin="win95"], [data-skin="next"], [data-skin="macos9"], [data-skin="beos"]) { --warn: #7a4700; --ok: #0a6a3c; }
+:is([data-skin="win95"], [data-skin="beos"], [data-skin="macos9"]) .btn.primary { color: #000; }
+:is([data-skin="win95"], [data-skin="xp"]) .head .btn, :is([data-skin="win95"], [data-skin="xp"]) .head .btn * { color: #000; text-shadow: none; }
+[data-skin="win95"] .head .icon-btn:not(.menu-btn), [data-skin="win95"] .head .icon-btn:not(.menu-btn) svg { color: #000; }
+[data-skin="win95"] .ws-link[aria-current] { background: #000080; }
+[data-skin="win95"] .ws-link[aria-current] * { color: #fff; }
+[data-skin="xp"] .side-orchestrator { background: #6f8fdc; }
+[data-skin="xp"] :is(.ws-link, .ws-link svg, .ws-label, .side-mark-read, .side-group-heading, .side-group-label, .side-group-count, .side-orchestrator-toggle, .side-orchestrator-contact, .side-projects-head, .side-project-open, .side-unassigned-head, .side-hint, .connection-status) { color: #fff; }
+[data-skin="xp"] .side-group-badge { color: #ffe9a8 !important; }
+[data-skin="xp"] .ws-link[aria-current] { background: #316ac5; }
+[data-skin="win7"] .side-orchestrator { background: #d6e4f5; }
+[data-skin="win7"] .connection-status { color: #fff; }
+[data-skin="vista"] .side-orchestrator { background: #1b3145; }
+html[data-look="glass"] .side-orchestrator { background: #17171a; }
+html[data-look="glass"] :is(.composer, .search, .home-ask) :is(textarea, input):focus-visible { outline: none; }

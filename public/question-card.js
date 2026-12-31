@@ -81,5 +81,5 @@ export function renderQuestionCard(question,{messageId,draft,sending=false}={}){
       ${q.answerActor?.kind==='human'?`<p class="question-status">${escape(title)}</p>`:''}
       ${summaries}${coordination}</details>`;
   }
-  return `<div class="approval${pending?'':' decided'} question-card" data-question-id="${Number(q.questionId||q.id)}" data-question-version="${Number(q.version||1)}"><b class="question-status">${escape(title)}</b>${host?`<p class="question-autonomy">Automatic recovery requested. You do not need to answer.${q.hostRecovery?.runId?` Recovery task #${Number(q.hostRecovery.runId)} is working on it.`:''} If it can’t be resolved, the waiting task stops and reports why.</p>`:''}${humanForm||summaries}${override}${coordination}</div>`;
+  return `<div class="approval${pending?'':' decided'} question-card${human?' for-you':''}" data-question-id="${Number(q.questionId||q.id)}" data-question-version="${Number(q.version||1)}"><b class="question-status">${escape(title)}</b>${host?`<p class="question-autonomy">Automatic recovery requested. You do not need to answer.${q.hostRecovery?.runId?` Recovery task #${Number(q.hostRecovery.runId)} is working on it.`:''} If it can’t be resolved, the waiting task stops and reports why.</p>`:''}${humanForm||summaries}${override}${coordination}</div>`;
 }

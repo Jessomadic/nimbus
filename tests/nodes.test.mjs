@@ -163,10 +163,22 @@ test('the settings accept only complete entries',()=>{
   for(const bad of [{id:'main'},{id:'A b'},{port:18888},{port:18890},{port:80},{file:'a.gguf'},{file:'C:\\m\\a.exe'},{images:'x'},{contextTokens:10},{enabled:'yes'},{name:''},{start:'x'},{start:'there'},{start:'there',url:'file:///c'},{start:'there',url:'http://u:p@h'},{draftTokens:9}])assert.throws(()=>ok([{...good,...bad}]),/local\.nodes/,JSON.stringify(bad));
   assert.throws(()=>ok([good,good]),/own short id/);assert.throws(()=>ok([good,{...good,id:'b'}]),/already used/);
 });
+test('every computer can be switched off by itself: it gets no work, and the others go on',async()=>{
+  N.forgetNodes();const off=conf([node('pc')],{mainEnabled:false}),used=[],chat=async(m,o)=>{used.push(o.c.local.serverName);return{message:{content:'ok'},tokensPerSecond:30};};
+  assert.deepEqual(N.nodeList(off).map(n=>n.id),['pc']);assert.equal(N.anyNode(off),true);
+  await N.nodeChat([],{c:off,session:'run:1',main:true},{chat});await N.nodeChat([],{c:off,session:'run:1',priority:true},{chat});assert.deepEqual([...new Set(used)],['PC'],'also what prefers the main computer');
+  // Switched off in the middle of a task: the next step goes to another computer.
+  N.forgetNodes();used.length=0;await N.nodeChat([],{c:conf([node('pc',{enabled:false})]),session:'run:2'},{chat});await N.nodeChat([],{c:off,session:'run:2'},{chat});assert.equal(used.length,2);assert.equal(used[1],'PC');assert.notEqual(used[0],'PC');
+  const none=conf([node('pc',{enabled:false})],{mainEnabled:false});assert.equal(N.anyNode(none),false);await assert.rejects(N.nodeChat([],{c:none,session:'run:3'},{chat}),{code:'local_disabled'});
+  const {localAvailability}=await import('../runtime/local.js'),on=x=>({...x,local:{enabled:true,...x.local}});
+  assert.equal((await localAvailability(on(off))).available,true,'the other computer counts, the main one is not asked');assert.deepEqual([(await localAvailability(on(none))).available,(await localAvailability(on(none))).code],[false,'local_disabled']);
+});
 test('the settings window lists every computer with its state',()=>{
   const c=conf([node('pc')],{external:true,serverIdleMinutes:5,model:'Main-Q5'}),s=localService({c,key:{configured:true,valid:true},catalog:{ok:true,models:[{id:'Main-Q5',loaded:true}]},fast:true,nodes:[{id:'pc',role:'node',name:'Qwen4',place:'Jesse-PC',contextTokens:65536,state:'asleep'}]});
   assert.equal(s.state,'connected');const html=serverModelRows(s.models);assert.match(html,/Main model · /);assert.match(html,/Works at the same time on Jesse-PC · 64K context/);assert.match(html,/Asleep/);
   assert.match(serverModelRows([{role:'main',name:'M',state:'ready'}]),/Main model for all agents/);
+  // Lent to Blender: the switch is on, and the state says paused, not off. Without switches (team overview) there is nothing to press.
+  const lent={id:'pc',role:'node',name:'Q',place:'PC',enabled:true,state:'off',reason:'Paused: the graphics card is used for Blender'},row=serverModelRows([lent],String,{switches:true});assert.match(row,/>Paused</);assert.match(row,/data-model-switch="pc"[^>]* checked/);assert.doesNotMatch(serverModelRows([lent]),/<input/);
 });
 test('a fast computer may think longer before the thought is ended; a slow one keeps the limit',async()=>{
   const c=conf([node('pc')]),given=[];const chat=async(m,o)=>{given.push([o.c.local.serverName,o.thinkingTokens]);return{message:{},tokensPerSecond:o.c.local.serverName==='PC'?80:24};};

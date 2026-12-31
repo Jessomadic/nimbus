@@ -14,7 +14,7 @@ The public deployment accepts two sign-in paths: **the owner username (`NIMBUS_U
 
 ## HTTP boundary
 
-**Server settings → Permissions → All permissions** disables per-action approval prompts for every worker's enabled native and connector tools. The setting is saved as `workers.permissionMode: "all"`; new installations default to `"rules"`. Enabling it also approves pending permission requests for active waiting tasks, retaining each decision in the approval record and task events. Saved worker rules remain intact for switching back. Authentication, enabled-tool restrictions, resource limits, and review of uncertain execution outcomes still apply.
+**Settings → Workers and permissions → All permissions** disables per-action approval prompts for every worker's enabled native and connector tools. The setting is saved as `workers.permissionMode: "all"`; new installations default to `"rules"`. Enabling it also approves pending permission requests for active waiting tasks, retaining each decision in the approval record and task events. Saved worker rules remain intact for switching back. Authentication, enabled-tool restrictions, resource limits, and review of uncertain execution outcomes still apply.
 
 Forwarded non-HTTPS requests are refused. Proxy protocol and client IP information are trusted only over loopback. Requests carrying forwarding headers cannot use `data/admin.token` or redeem localhost sign-in tickets. Cross-origin writes are rejected; no cross-origin API access is enabled.
 

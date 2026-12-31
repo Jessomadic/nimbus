@@ -18,12 +18,12 @@ const menuItem = async (page, label) => {
 };
 const appErrors = errors => errors.filter(e => !/favicon|manifest|ERR_|Failed to load resource/.test(e));
 
-test('Server settings shows the Unsloth key status and saves and removes a key', async t => {
+test('Settings shows the Unsloth key status and saves and removes a key', async t => {
   const ctx = await open(t); if (!ctx) return;
   const {page, errors, server} = ctx;
   await page.goto(server.base + '/');
   await page.waitForSelector('header.head');
-  await menuItem(page, 'Server settings');
+  await page.click('[data-act="settings"]'); await page.click('[data-set="local"]');
   await page.waitForSelector('[data-local-key-status]');
   assert.match(await page.textContent('h3:has-text("Local models (Unsloth)")'), /Local models \(Unsloth\)/);
   assert.ok(await page.locator('label.field:has-text("Unsloth API address")').count());

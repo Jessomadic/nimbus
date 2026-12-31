@@ -41,7 +41,7 @@ import {validateWaterfall,customWaterfall,effectiveWaterfall} from './runtime/pr
 import {waterfallStatus} from './runtime/waterfall.js';
 import {openaiCatalogTiers} from './runtime/plan-models.js';
 import { cloudStatus, CodexClient, codexTurn } from './runtime/codex.js';
-import {nodeChat,restNode} from './runtime/nodes.js';
+import {nodeChat,restNode,mainOn,anyNode} from './runtime/nodes.js';
 import {createGraphicsCard} from './runtime/graphics-card.js';
 import {resolveCloudModel} from './runtime/model-selection.js';
 import {createVoice} from './runtime/voice/index.js';
@@ -925,6 +925,8 @@ route('GET', '/api/search', (req, res, _p, url) => {
 route('GET', '/api/activity', (req, res, _p, url) => {
   const days = Math.min(90, Number(url.searchParams.get('days') || 7));
   const since = Math.floor(Date.now() / 1000) - days * 86400;
+  // Home asks for this often: only the numbers, from the index, without walking the large task rows.
+  if (url.searchParams.get('summary') === '1') return json(res, 200, { counts: q('SELECT bot_id, status, COUNT(*) AS n FROM runs WHERE started_at >= ? GROUP BY bot_id, status').all(since) });
   const runs = q(`SELECT id, bot_id, thread, status, started_at, ended_at, cost_usd, effort, parent_run, actual_model, requested_model, route_reason, fallback_reason, backend, input_tokens, output_tokens, last_error, substr(prompt, 1, 160) AS prompt
     FROM runs WHERE started_at >= ? ORDER BY id DESC LIMIT 400`).all(since);
   const approvals = q(`SELECT id, run_id, bot_id, tool, status, note, created_at, decided_at, substr(input, 1, 300) AS input
@@ -971,7 +973,7 @@ route('POST', '/api/transcribe', async (req, res) => {
 });
 
 // ---------- server ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2' };
 
 // ---------- login ----------
 // The app is meant to be reachable from the internet, so some login method is required:
@@ -1045,7 +1047,7 @@ const lumos=createLumos({oneChatContextHost:lumosContext.host,db,getConfig:confi
   planTiers:async()=>{const [openai,claude]=await Promise.all([cloudStatus(),claudeStatus()]);return [...(openai.subscription?openaiCatalogTiers(openai,config()):[]),...(claude.ok?claude.allowedTiers||[]:[])];},
   classify:async(system,prompt)=>{
     const c=config();
-    if(c.local.enabled)return (await localChat([{role:'system',content:system},{role:'user',content:prompt}],{c})).message.content;
+    if(anyNode(c))return (await (mainOn(c)?localChat:nodeChat)([{role:'system',content:system},{role:'user',content:prompt}],{c})).message.content;
     if((await claudeStatus()).ok)return claudeQuick({system,prompt,c});
     throw new Error('No topic classifier is available');
   },voiceReply:x=>voice.voiceReply(x)});
@@ -1575,7 +1577,7 @@ function adminAuth(req) {
     && directLocal(req);
 }
 
-const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/login/options','/api/passkeys/login/verify','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', '/mobile.css', WBA_DIRECTORY, '/agent', '/agent/check']);
+const OPEN_PATHS = new Set(['/health', '/local-login', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/auth-methods', '/api/passkeys/authentication/options','/api/passkeys/login/options','/api/passkeys/login/verify','/api/passkeys/authentication/verify','/api/passkeys/registration/options','/api/passkeys/registration/verify','/vendor/simplewebauthn-browser.js','/passkeys.js','/icon.svg', '/icon-192.png','/icon-512.png','/apple-touch-icon.png','/offline.html','/sw.js','/pwa.js','/manifest.webmanifest', '/styles.css', '/design.css', '/parts.css', '/mobile.css', '/fonts/InterVariable.woff2', '/fonts/JetBrainsMono-Regular.woff2', '/fonts/JetBrainsMono-Medium.woff2', WBA_DIRECTORY, '/agent', '/agent/check']);
 function checkAuth(req, res, url) {
   if(!AUTH_ON&&!directLocal(req)){json(res,503,{error:'Authentication must be configured before remote access'});return false;}
   if(!directLocal(req)&&!secureRequest(req)){json(res,403,{error:'HTTPS is required'});return false;}
@@ -1602,7 +1604,7 @@ async function handle(req, res) {
     res.setHeader('x-frame-options','DENY');res.setHeader('x-content-type-options','nosniff');res.setHeader('referrer-policy','same-origin');
     res.setHeader('permissions-policy','camera=(), geolocation=(), microphone=(self)');
     res.setHeader('cache-control','no-store');
-    res.setHeader('content-security-policy',`default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
+    res.setHeader('content-security-policy',`default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
     if(secureRequest(req))res.setHeader('strict-transport-security','max-age=31536000');
     const url = new URL(req.url, 'http://x');
     if (!checkAuth(req, res, url)) return;

@@ -19,6 +19,11 @@ import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
 import { startRecording, stopRecording, cancelRecording, isRecording, browserDictation } from './dictation.js';
 import { passkeyRequest, performPasskey, passkeyError, canonicalPasskeyOrigin } from './passkeys.js';
+import {md, plain} from './markdown.js';
+import {createHome} from './home.js';
+import {createPalette} from './palette.js';
+import {createSettingsWindow, PHONE} from './settings-window.js';
+import {createUsageStrip} from './usage-strip.js';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
@@ -44,7 +49,17 @@ const ICON = {
   chevron: svg('<path d="m9 6 6 6-6 6"/>', 14),
   mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'),
   clip: svg('<path d="m20 11.5-8.3 8.3a5 5 0 0 1-7-7l8.8-8.8a3.3 3.3 0 0 1 4.7 4.7l-8.8 8.8a1.7 1.7 0 0 1-2.4-2.4l8.1-8.1"/>'),
-  monitor: svg('<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>')
+  monitor: svg('<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>'),
+  home: svg('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>'),
+  team: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>'),
+  back: svg('<path d="m15 18-6-6 6-6"/>'),
+  chat: svg('<path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z"/>'),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>'),
+  coin: svg('<circle cx="12" cy="12" r="8.5"/><path d="M14.5 9.2c-.5-.8-1.4-1.2-2.5-1.2-1.500 0-2.500.8-2.500 1.900 0 2.700 5.200 1.400 5.200 4.200 0 1.100-1.100 1.900-2.700 1.900-1.200 0-2.200-.5-2.700-1.400M12 6.500v11"/>'),
+  globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
+  box: svg('<path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/>'),
+  heart: svg('<path d="M12 20s-7.500-4.700-7.500-10.200A4.300 4.300 0 0 1 12 7.200a4.300 4.300 0 0 1 7.500 2.600C19.500 15.300 12 20 12 20z"/>'),
+  key: svg('<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l3 3"/>')
 };
 
 const S = { data: null, current: null, messages: [], loadingThread: false, market: null };
@@ -239,25 +254,6 @@ function whenNext(ms) {
   if (d.toDateString() === tmr.toDateString()) return 'Tmr ' + t;
   return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + t;
 }
-function md(src) {
-  const blocks = String(src ?? '').split(/```/);
-  return blocks.map((part, i) => {
-    if (i % 2) return `<pre><code>${esc(part.replace(/^\w*\n/, ''))}</code></pre>`;
-    return part.trim().split(/\n{2,}/).map((para) => {
-      let h = esc(para)
-        .replace(/\[([^\]]+)\]\((\/api\/(?:bots\/\d+\/download|documents\/[a-f0-9-]+\/export)(?:\?[^\s"'<>)]*)?)\)/g, '<a href="$2" download>$1</a>')
-        .replace(/`([^`]+)`/g, '<code>$1</code>')
-        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-        .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
-        .replace(/(^|\s)@([A-Z][\w]*(?: [A-Z][\w]*)?)/g, '$1<strong class="mention">@$2</strong>');
-      if (/^\s*[-*] /m.test(para) && para.split('\n').every((l) => /^\s*[-*] /.test(l) || !l.trim())) {
-        return '<ul>' + h.split('\n').filter((l) => l.trim()).map((l) => `<li>${l.replace(/^\s*[-*] /, '')}</li>`).join('') + '</ul>';
-      }
-      return `<p>${h.replace(/\n/g, '<br>')}</p>`;
-    }).join('');
-  }).join('');
-}
 function userName() {
   const e = S.data?.user?.email || '';
   const n = e.split('@')[0] || 'You';
@@ -314,10 +310,10 @@ function revealSidebarThread(key){
   else if(row.bottom>bounds.bottom)list.scrollTop+=row.bottom-bounds.bottom+4;
 }
 function sidebarItems(){
-  const d=S.data,merged=new Set(d.rooms.map(r=>ownChatAgent(r)?.id).filter(Boolean));
+  const d=S.data,preview=key=>d.last[key]&&{...d.last[key],text:plain(d.last[key].text)},merged=new Set(d.rooms.map(r=>ownChatAgent(r)?.id).filter(Boolean));
   const items = [
-    ...d.bots.filter((b) => !merged.has(b.id)).map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),state:b.status?.state||'idle',last:d.last['bot:'+b.id],fallback:b.role,created:b.created_at })),
-    ...d.rooms.map((r) => { const own=ownChatAgent(r);return { key:'room:'+r.id,agent:!!own,parent:own?.parent_bot_id?'bot:'+own.parent_bot_id:null,project:own?.project_id||null,group:own?(own.project_id?'project:'+own.project_id:displayGroup(own)):'rooms',name:r.name,av:roomAvatar(r,38),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.working?'working':'idle',last:d.last['room:'+r.id],fallback:own?own.role:`${r.members.length} agents`,created:r.created_at };})
+    ...d.bots.filter((b) => !merged.has(b.id)).map((b) => ({ key:'bot:'+b.id,parent:b.parent_bot_id?'bot:'+b.parent_bot_id:null,project:b.project_id||null,group:isRootOrchestrator(b)?null:b.project_id?'project:'+b.project_id:displayGroup(b),rootCandidate:isRootOrchestrator(b),name:b.name,av:avatar(b,38),pic:size=>avatar(b,size),state:b.status?.state||'idle',last:preview('bot:'+b.id),fallback:b.role,created:b.created_at })),
+    ...d.rooms.map((r) => { const own=ownChatAgent(r);return { key:'room:'+r.id,agent:!!own,parent:own?.parent_bot_id?'bot:'+own.parent_bot_id:null,project:own?.project_id||null,group:own?(own.project_id?'project:'+own.project_id:displayGroup(own)):'rooms',name:r.name,av:roomAvatar(r,38),pic:size=>roomAvatar(r,size),state:d.approvals.some(a=>a.thread==='room:'+r.id)?'waiting':r.working?'working':'idle',last:preview('room:'+r.id),fallback:own?own.role:`${r.members.length} agents`,created:r.created_at };})
   ].sort((a,b)=>(b.last?.at||b.created||0)-(a.last?.at||a.created||0));
   // Your own order (from dragging) wins; chats not placed yet stay on top, newest first.
   if(Array.isArray(d.sideOrder)){const pos=new Map(d.sideOrder.map((key,index)=>[key,index]));items.sort((a,b)=>(pos.has(a.key)?pos.get(a.key):-1)-(pos.has(b.key)?pos.get(b.key):-1));}
@@ -401,16 +397,21 @@ function renderSide() {
       <label class="search">${ICON.search}<input id="side-search" placeholder="Search" value="${esc(sideQuery)}" autocomplete="off"></label>
       <button class="icon-btn" data-act="new-menu" aria-label="New">${ICON.plus}</button>
     </div>
-    <div class="side-actions"><button type="button" class="side-mark-read" data-act="mark-all-read" ${items.some(item=>unreadThread(item.key))?'':'disabled'}>${ICON.check}<span>Mark all as read</span></button></div>
     <div class="side-list">
+    <div class="ws-nav" role="group" aria-label="Workspace">
+      <button type="button" class="ws-link" data-act="home" ${S.current?'':'aria-current="page"'}>${ICON.home}<span>Home</span></button>
+      <button type="button" class="ws-link" data-act="team">${ICON.team}<span>Team overview</span></button>
+      <button type="button" class="ws-link" data-act="panel">${ICON.bell}<span>Activity</span>${pending?`<small aria-label="${pending} waiting for approval">${pending}</small>`:''}</button>
+      <button type="button" class="ws-link" data-act="market">${ICON.grid}<span>Marketplace</span></button>
+    </div>
+    <div class="ws-chats"><span class="ws-label">Chats</span><button type="button" class="side-mark-read" data-act="mark-all-read" ${items.some(item=>unreadThread(item.key))?'':'disabled'}>${ICON.check}<span>Mark all as read</span></button></div>
       ${sidebarBody}<div class="sr" id="sidebar-move-status" role="status" aria-live="polite"></div>
     </div>
     ${sideQuery.length >= 2 ? `<div class="side-hits" id="side-hits"><div class="side-empty">Searching messages…</div></div>` : ''}
-    <div class="side-foot"><button class="foot-item" data-act="team">${ICON.monitor}<span>Team overview</span></button>
+    <div class="side-foot">
       <small id="connection-status" class="connection-status" role="status">${esc(connectionState)}</small>
-      ${pending ? `<button class="foot-item" data-act="panel">${ICON.bell}<span>Approvals</span><span class="badge">${pending}</span></button>` : ''}
-      <button class="foot-item" data-act="market">${ICON.grid}<span>Marketplace</span></button>
-      <button class="foot-item user" data-act="user-menu"><span class="initial">${esc(userName()[0])}</span><span>${esc(userName())}</span></button>
+      <div class="foot-row"><button class="foot-item user" data-act="user-menu" aria-haspopup="menu"><span class="initial">${esc(userName()[0])}</span><span>${esc(userName())}</span></button>
+        <button class="foot-item foot-settings" data-act="settings">${ICON.gear}<span>Settings</span></button></div>
     </div>`;
   $('.side-list').scrollTop=scroll;
   if(focusRoot)document.querySelector('[data-orchestrator-toggle]')?.focus({preventScroll:true});
@@ -474,8 +475,24 @@ async function loadPlanUsage() {
   if (Date.now() - planAt < 60_000) return;
   planAt = Date.now();
   try { planLast = await api('/api/plan-usage'); } catch { planLast = { ok: false }; }
-  drawPlanUsage(planLast);
+  drawPlanUsage(planLast); drawStrip();
 }
+// The strip along the bottom of the window. Phones have no room for it; their Activity page shows the same numbers.
+let claudeLast = null, claudeAt = 0;
+const strip = createUsageStrip({open: () => $('#aside').classList.toggle('open'), state: () => {
+  const first = S.current ? currentAgent()?.waterfall_effective?.[0] : null;
+  return {plan: planLast, claude: claudeLast, model: first ? (TIER_NAME[first] || first) + (first === 'local' ? ' · uses no plan' : '') : ''};
+}});
+function drawStrip() { if (strip() && S.current) revealSidebarThread(threadKey()); }
+async function loadStrip() {
+  if (document.hidden || matchMedia(PHONE).matches) return;
+  loadPlanUsage();
+  if (Date.now() - claudeAt < 5 * 60_000) return;
+  claudeAt = Date.now();
+  claudeLast = await api('/api/claude/status').catch(() => null);
+  drawStrip();
+}
+setInterval(() => { if (S.data) loadStrip(); }, 60_000);
 function resetsIn(iso) {
   const m = Math.max(0, Math.round((new Date(iso) - Date.now()) / 60000));
   if (m < 60) return `${m}m`;
@@ -504,19 +521,12 @@ const liveAnswers = createLiveAnswers({
 });
 function renderMain() {
   threadScroll?.disconnect();
+  home.keep(); drawStrip();
   if (renderedThread && $('#msg')) { sessionDraft.set(renderedThread, $('#msg').value); sessionModes.set(renderedThread, $('#message-mode')?.value || 'context'); }
   renderedThread = threadKey();
   const main = $('#main');
   if (!S.current) {
-    const none = !S.data.bots.length;
-    main.innerHTML = `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button></header>
-      <div class="thread"><div class="empty">
-        <img class="logo-art" src="/nimbus.webp" alt="Nimbus" width="160" height="160">
-        <h2>${none ? 'Build your team' : 'Pick a bot to talk to'}</h2>
-        <p>${none ? 'Workers share local inference and use your OpenAI subscription when the task needs it. Each has its own workspace and browser group.' : 'Hand off a task. You’ll see each step, and it’ll check with you before sending, paying, deleting or merging.'}</p>
-        ${!none ? `<div class="row"><button class="btn primary" data-act="menu">${ICON.menu} Open conversations</button></div>` : ''}
-        ${none ? `<div class="row"><button class="btn primary" data-act="market">${ICON.grid} Browse Marketplace</button><button class="btn" data-act="new-bot">${ICON.plus} New bot</button></div>` : ''}
-      </div></div>`;
+    main.innerHTML = home.html(); home.shown();
     return;
   }
   const isBot = S.current.type === 'bot';
@@ -682,7 +692,7 @@ function fmtSize(n) { return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 
 // ---------- right-click (or long-press) a message: redact ----------
 document.addEventListener('contextmenu', (e) => {
   const msg = e.target.closest('#thread .msg[data-mid], #thread .note[data-mid]');
-  if (!msg || drag) return;
+  if (!msg || sidebarDrag?.active) return;
   const bubble = msg.querySelector('.bubble, .approval, .trace') || msg;
   const sel = String(getSelection() || '').trim();
   const inside = sel && getSelection().anchorNode && bubble.contains(getSelection().anchorNode);
@@ -1186,10 +1196,21 @@ function renderApproval(m, b, prev) {
 }
 
 // ---------- navigation ----------
-async function openThread(key) {
-  const [type, id] = key.split(':');
+function leaveThread() {
   const prev = threadKey();
   if (prev) { sessionDraft.set(prev, $('#msg')?.value || ''); sessionModes.set(prev, $('#message-mode')?.value || 'context'); sessionFiles.set(prev, attachments); }
+}
+function openHome() {
+  leaveThread();
+  attachments = []; threadLoadSeq++; // an answer still on its way belongs to the chat that was left
+  S.current = null; S.messages = []; S.loadingThread = false; sideQuery = '';
+  history.replaceState(null, '', '#home');
+  $('#side').classList.remove('open'); $('#aside').classList.remove('open');
+  renderSide(); renderMain();
+}
+async function openThread(key) {
+  const [type, id] = key.split(':');
+  leaveThread();
   attachments = sessionFiles.get(key) || [];
   S.current = { type, id: Number(id) };
   sidebarPreferences();sideQuery='';const target=currentAgent();if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'&&!target?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
@@ -1218,7 +1239,8 @@ async function loadState() {
   const data = await api('/api/state');
   S.data = data;
   const focused = document.activeElement?.id === 'side-search';
-  renderSide(); renderAside();
+  renderSide(); renderAside(); drawStrip();
+  if (!S.current) { home.update(); home.load(); }
   if (focused) { const i = $('#side-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 
@@ -1286,7 +1308,7 @@ function connect() {
   });
   es.addEventListener('trace_live', (e) => showLiveWork(JSON.parse(e.data)));
   let pending;
-  const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
+  const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
   es.onerror = () => { connectionStatus(navigator.onLine?'Reconnecting…':'Offline — instructions stay on this device');fetch('/api/session').then((r) => { if (r.status === 401) location.href = '/login'; }).catch(() => {}); };
   es.onopen = () => connectionStatus('Live · connected');
@@ -1378,8 +1400,8 @@ function signinState(pk, mfa) {
 }
 // One entry for everything about signing in. Two-factor only exists for email accounts,
 // and passkeys only for the owner login, so each row appears only where it applies.
-async function signinModal() {
-  const [pk, mfa] = await readSigninState();
+async function signinModal(state = null) {
+  const [pk, mfa] = state || await readSigninState();
   const hasPk = !!pk?.available, hasMfa = !!mfa?.available;
   if (hasPk && !hasMfa) return passkeysModal();
   if (hasMfa && !hasPk) return mfaModal();
@@ -1422,17 +1444,24 @@ function popover(anchor, items) {
 function closePopover() { document.querySelector('.popover')?.remove(); }
 
 // ---------- modals ----------
-function modal(html, { wide = false, cls = '', sticky = false } = {}) {
+function modal(html, { wide = false, cls = '', sticky = false, label = '', focus = true } = {}) {
   closePopover();
-  const root = $('#modal-root');
-  root.innerHTML = `<div class="scrim"><div class="modal ${wide ? 'wide' : ''} ${sticky ? 'sticky' : ''} ${cls}" role="dialog" aria-modal="true" ${sticky ? '' : 'data-swipe-dismissible'}>${html}</div></div>`;
+  const section = settingsWindow.host(); // Settings is open: its sections draw inside it
+  if (section) {
+    section.innerHTML = `<div class="modal embedded ${sticky ? 'sticky' : ''} ${cls}">${html}</div>`;
+    return section.firstElementChild;
+  }
+  const root = $('#modal-root'), page = cls === 'set-modal'; // on a phone Settings is a page, not a sheet to swipe away
+  root.innerHTML = `<div class="scrim"><div class="modal ${wide ? 'wide' : ''} ${sticky ? 'sticky' : ''} ${cls}" role="dialog" aria-modal="true" ${label ? `aria-label="${esc(label)}"` : ''} ${sticky || page ? '' : 'data-swipe-dismissible'}>${html}</div></div>`;
   const scrim = $('.scrim', root);
-  if (!sticky) scrim.addEventListener('mousedown', (e) => { if (e.target === scrim) closeModal(); });
-  if (matchMedia('(pointer: fine)').matches) setTimeout(() => $('input:not([type=checkbox]):not([type=color]), textarea', root)?.focus(), 30);
+  if (!sticky) scrim.addEventListener('mousedown', (e) => { if (e.target === scrim && !$('.modal.sticky', root)) closeModal(true); });
+  if (focus && matchMedia('(pointer: fine)').matches) setTimeout(() => $('input:not([type=checkbox]):not([type=color]), textarea', root)?.focus(), 30);
   return $('.modal', root);
 }
 // Plays the close animation, unless another modal replaced this one meanwhile.
-function closeModal() {
+// Inside Settings, Done, Cancel and Save end the section's work, not Settings; closeModal(true) closes everything.
+function closeModal(all = false) {
+  if (all !== true && settingsWindow.host()) return settingsWindow.again();
   const root = $('#modal-root'), scrim = $('.scrim', root);
   if (!scrim || scrim.classList.contains('closing')) return;
   scrim.classList.add('closing');
@@ -1440,7 +1469,7 @@ function closeModal() {
   scrim.style.pointerEvents = 'none';
   setTimeout(() => { if (root.contains(scrim)) root.innerHTML = ''; }, 160);
 }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('.modal.sticky')) closeModal(); closePopover(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('.modal.sticky')) closeModal(true); closePopover(); } });
 
 function botModal(b, opts = {}) {
   const isNew = !b;
@@ -1886,12 +1915,11 @@ async function activityLogModal() {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.close !== undefined) return closeModal();
     if (t.dataset.days) { el.querySelectorAll('[data-days]').forEach((x) => x.setAttribute('aria-pressed', x === t)); load(Number(t.dataset.days)); }
-    if (t.dataset.open) { closeModal(); openThread(t.dataset.open); }
+    if (t.dataset.open) { closeModal(true); openThread(t.dataset.open); }
   });
 }
 
 // ---------- server settings ----------
-async function serverModal() { return runtimeUI.settings(); }
 async function computerModal(b) { return runtimeUI.group(b.id); }
 
 async function passkeysModal() {
@@ -1997,7 +2025,8 @@ function loadQrLib() {
   });
 }
 async function mfaModal() {
-  const st = await api('/api/mfa');
+  const section = settingsWindow.host(), st = await api('/api/mfa');
+  if (settingsWindow.host() !== section) return; // another section was opened meanwhile
   const head = `<div class="modal-head"><h2>Two-factor authentication</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>`;
   if (!st.available) {
     const el = modal(`${head}<p>You’re signed in with the shared password. Authenticator codes are for email + password accounts (set NIMBUS_ALLOWED_EMAILS).</p><div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
@@ -2021,6 +2050,7 @@ async function mfaModal() {
     });
   }
   const setup = await api('/api/mfa/setup', { method: 'POST' });
+  if (settingsWindow.host() !== section) return;
   const el = modal(`${head}
     <p>1. Scan this with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…).</p>
     <div class="qr-wrap"><div id="mf-qr"></div></div>
@@ -2060,6 +2090,67 @@ async function decide(id, decision, extra = {}) {
   catch (e) { toast(e.message); }
 }
 
+// ---------- Settings, Home and Ctrl+K ----------
+const settingsGroups = () => {
+  const server = part => ({form: part, load: () => runtimeUI.loadSettings(), open: loaded => runtimeUI.settings({loaded})});
+  const [pk, mfa] = signinState_ || [];
+  return [
+    {title: 'Personal', items: [
+      {key: 'appearance', label: 'Appearance', icon: ICON.sun, words: 'theme color dark light accent', open: () => appearanceModal()},
+      {key: 'notify', label: 'Notifications', icon: ICON.bell, state: NOTIFY_LABEL[notifyState()], open: () => notifyModal()},
+      {key: 'signin', label: 'Sign-in & security', icon: ICON.lock, state: signinState(pk, mfa), words: 'passkey password two-factor 2fa', load: readSigninState, open: state => signinModal(state)}]},
+    {title: 'Models', items: [
+      {key: 'local', label: 'Local models', icon: ICON.monitor, words: 'unsloth server pc api key sleep', ...server('local')},
+      {key: 'openai', label: 'ChatGPT', icon: ICON.plug, words: 'openai codex subscription', ...server('openai')},
+      {key: 'claude', label: 'Claude', icon: ICON.plug, words: 'anthropic token subscription', ...server('claude')},
+      {key: 'paid', label: 'Paid usage', icon: ICON.coin, words: 'money credit extra billing', ...server('paid')}]},
+    {title: 'Agents', items: [
+      {key: 'workers', label: 'Workers and permissions', icon: ICON.team, words: 'approval simultaneous', ...server('workers')},
+      {key: 'context', label: 'Context and memory', icon: ICON.book, words: 'compress history', ...server('context')},
+      {key: 'browser', label: 'Browser', icon: ICON.globe, words: 'tabs headless background', ...server('browser')}]},
+    {title: 'Lumos', items: [
+      {key: 'lumos-screen', label: 'Screen and voice', icon: ICON.mic, words: 'display lumos speaker', ...server('lumos-screen')},
+      {key: 'lumos-life', label: 'His life', icon: ICON.heart, words: 'diary wishes mind lumos study', ...server('lumos-life')}]},
+    {title: 'Nimbus', items: [
+      {key: 'backups', label: 'Backups', icon: ICON.box, words: 'restore save', ...server('backups')},
+      {key: 'log', label: 'Activity log', icon: ICON.clock, words: 'history runs', open: () => activityLogModal()}]}
+  ];
+};
+const settingsWindow = createSettingsWindow({esc, $, ICON, modal, close: closeModal, logout: () => logout(), groups: settingsGroups});
+async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
+const home = createHome({S, api, esc, $, ICON, avatar, bot, items: sidebarItems, unread: unreadThread, describeTool, stamp, timeAgo, whenNext, userName, openThread, popover, toast,
+  start: area => { attachAutocorrect(area); autosize(area); if (matchMedia('(min-width: 761px) and (pointer: fine)').matches) area.focus(); }});
+// Does what a button with this data-act does, wherever it is asked for.
+function act(name) { const b = document.createElement('button'); b.dataset.act = name; b.hidden = true; document.body.append(b); b.click(); b.remove(); }
+const palette = createPalette({api, esc, plain, $, ICON, modal, closeModal,
+  threadName: thread => { const [type, id] = String(thread).split(':'); return (type === 'bot' ? bot(id) : room(id))?.name || ''; },
+  entries: () => {
+    const agent = currentAgent(), to = (key, label, icon, hint = '') => ({act: key, label, icon, hint, group: 'Go to'}), make = (key, label, icon) => ({act: key, label, icon, group: 'Actions'});
+    return [
+      to('home', 'Home', ICON.home), to('team', 'Team overview', ICON.team), to('panel', 'Activity', ICON.bell, S.data.approvals.length ? S.data.approvals.length + ' waiting' : ''), to('market', 'Marketplace', ICON.grid),
+      ...(agent ? [make('routines', agent.name + ': routines', ICON.clock), make('memory', agent.name + ': memory', ICON.book), make('plugins', agent.name + ': connectors', ICON.plug), make('edit-bot', agent.name + ': settings', ICON.gear)] : []),
+      ...sidebarItems().map(item => ({act: 'open:' + item.key, label: item.name, icon: item.pic(20), hint: item.agent || item.key.startsWith('bot:') ? '' : 'Group chat', group: 'Chats'})),
+      make('new-bot', 'New bot', ICON.plus), make('new-project', 'New project', ICON.plus), make('new-room', 'New group chat', ICON.plus), make('mark-all-read', 'Mark all as read', ICON.check), make('mind', 'Look into Lumos’s mind', ICON.heart),
+      ...settingsGroups().flatMap(g => g.items.map(i => ({act: 'set:' + i.key, label: i.label, icon: i.icon, hint: g.title, group: 'Settings'})))
+    ];
+  },
+  run: name => {
+    if (name.startsWith('open:')) return openThread(name.slice(5));
+    if (name.startsWith('set:')) return settingsWindow.open(name.slice(4));
+    if (name.startsWith('message:')) { const [, type, id, message] = name.split(':'); return openThread(type + ':' + id).then(() => flashMessage(Number(message))); }
+    if (name === 'mind') { location.href = '/mind.html'; return; }
+    act(name);
+  }});
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'k' || !S.data) return;
+  e.preventDefault();
+  if (!$('.modal.sticky')) { closePopover(); palette.toggle(); }
+});
+document.addEventListener('click', e => {
+  const path = e.target.closest?.('[data-copy-path]'); if (!path || String(getSelection() || '')) return;
+  navigator.clipboard?.writeText(path.textContent).then(() => toast('Copied'), () => {});
+});
+
 // ---------- events ----------
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('button, [data-open]');
@@ -2082,6 +2173,11 @@ document.addEventListener('click', async (e) => {
   }
   if (t.dataset.open) return openThread(t.dataset.open);
   if (t.dataset.computer) { const cb = bot(t.dataset.computer); if (cb) return computerModal(cb); }
+  if (t.hasAttribute('data-copy-code')) {
+    const text = t.closest('.codeblk').querySelector('code').textContent;
+    try { await navigator.clipboard.writeText(text); t.textContent = 'Copied'; t.classList.add('done'); setTimeout(() => { t.textContent = 'Copy'; t.classList.remove('done'); }, 1600); } catch { toast('Copy failed. Select the text instead.'); }
+    return;
+  }
   if (t.dataset.copy) { const m = S.messages.find((x) => x.id === Number(t.dataset.copy)); await navigator.clipboard?.writeText(m?.body || '').catch(() => {}); buzz(6); return toast('Copied'); }
   if (t.dataset.edit) { const m = S.messages.find((x) => x.id === Number(t.dataset.edit)); const ta = $('#msg'); if (ta && m) { ta.value = m.body; autosize(ta); ta.focus(); } return; }
   if (t.dataset.retry) { const m = S.messages.find((x) => x.id === Number(t.dataset.retry)); if (m) await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text: m.body } }); return; }
@@ -2094,10 +2190,14 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.stop) { e.preventDefault(); return api(`/api/runs/${t.dataset.stop}/stop`, { method: 'POST' }); }
   if (t.dataset.unattach) { attachments = attachments.filter((a) => a.key !== t.dataset.unattach); return drawAttachments(); }
   // Share the action dispatcher without duplicating desktop data-act selectors.
-  const act = ({team:'team', activity:'panel', settings:'user-menu'})[t.dataset.phone] || t.dataset.act;
+  const act = ({home:'home', team:'team', activity:'panel', settings:'settings'})[t.dataset.phone] || t.dataset.act;
   if (act) closePopover();
   if (act && projectsUI.action(act)) return;
   switch (act) {
+    case 'home': return openHome();
+    case 'home-agent': e.stopPropagation(); return home.pickAgent(t);
+    case 'palette': return palette.open();
+    case 'settings': case 'server': $('#side').classList.remove('open'); return settingsWindow.open();
     case 'mark-all-read': return markAllThreadsRead();
     case 'team': return runtimeUI.overview();
     case 'new-menu': e.stopPropagation(); return popover(t, [['new-bot', 'New bot', ICON.plus], ['new-project', 'New project', ICON.grid], ['new-room', 'New group chat', ICON.compose], ['market', 'Browse Marketplace', ICON.grid]]);
@@ -2107,7 +2207,7 @@ document.addEventListener('click', async (e) => {
       // startup) and refreshes it for next time; only the very first open waits. Failures omit the count.
       const fresh = readSigninState();
       const [pk, mfa] = signinState_ || await fresh;
-      return popover(t, [['appearance', 'Appearance', ICON.gear, themeLabel()], ['server', 'Server settings', ICON.monitor], ['log', 'Activity log', ICON.clock], ...(pk?.available || mfa?.available ? [['signin', 'Sign-in & security', ICON.lock, signinState(pk, mfa)]] : []), ['notify', 'Notifications', ICON.bell, NOTIFY_LABEL[notifyState()]], ...(window.NimbusApp ? [['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
+      return popover(t, [['settings', 'Settings', ICON.gear], ['appearance', 'Appearance', ICON.sun, themeLabel()], ['log', 'Activity log', ICON.clock], ...(pk?.available || mfa?.available ? [['signin', 'Sign-in & security', ICON.lock, signinState(pk, mfa)]] : []), ['notify', 'Notifications', ICON.bell, NOTIFY_LABEL[notifyState()]], ...(window.NimbusApp ? [['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
     }
     case 'new-bot': return botModal();
     case 'edit-bot': return botModal(cur);
@@ -2117,14 +2217,13 @@ document.addEventListener('click', async (e) => {
     case 'memory': return memoryModal(cur);
     case 'plugins': return botPluginsModal(cur);
     case 'market': $('#side').classList.remove('open'); return marketModal();
-    case 'appearance': return appearanceModal();
+    case 'appearance': return settingsWindow.open('appearance');
     case 'attach': return $('#file-pick').click();
     case 'dictate': return toggleDictation(t);
-    case 'signin': return signinModal();
+    case 'signin': return settingsWindow.open('signin');
     case 'mfa': return mfaModal();
     case 'passkeys': return passkeysModal();
-    case 'server': return serverModal();
-    case 'log': return activityLogModal();
+    case 'log': return settingsWindow.open('log');
     case 'app-server': return window.NimbusApp?.changeServer();
     case 'computer': return computerModal(cur);
     case 'reset': return newChat(cur);
@@ -2149,8 +2248,8 @@ document.addEventListener('click', async (e) => {
     }
     case 'menu': e.stopPropagation(); {const open=$('#side').classList.toggle('open');if(open&&threadKey())revealSidebarThread(threadKey());return open;}
     case 'panel': e.stopPropagation(); $('#side').classList.remove('open'); return $('#aside').classList.toggle('open');
-    case 'logout': await api('/api/logout', { method: 'POST' }); location.href = '/login'; return;
-    case 'notify': return notifyModal();
+    case 'logout': return logout();
+    case 'notify': return settingsWindow.open('notify');
   }
 });
 document.addEventListener('change', async (e) => {
@@ -2161,6 +2260,7 @@ document.addEventListener('toggle', (e) => {
   if(e.target.matches?.('details[data-capability-history]')){const key=threadKey()+':'+e.target.dataset.capabilityHistory;e.target.open?openCapabilityHistories.add(key):openCapabilityHistories.delete(key);}
 }, true);
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'home-q') autosize(e.target);
   if (e.target.id === 'msg') { autosize(e.target); slashHint(e.target.value); }
   if (e.target.id === 'side-search') { sideQuery = e.target.value.trim().toLowerCase(); refreshSideOnly(); }
 });
@@ -2186,12 +2286,14 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 'msg' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) {
     e.preventDefault(); $('#composer').requestSubmit();
   }
+  if (e.target.id === 'home-q' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('#home-ask').requestSubmit(); }
 });
 document.addEventListener('submit', async (e) => {
   if(e.target.matches('[data-question-form]')){
     e.preventDefault();
     return sendQuestionAnswer(e.target);
   }
+  if (e.target.id === 'home-ask') { e.preventDefault(); return home.ask(); }
   if (e.target.id !== 'composer') return;
   e.preventDefault();
   const ta = $('#msg'); const text = ta.value.trim();
@@ -2254,6 +2356,7 @@ window.addEventListener('hashchange', () => {
   if(!S.data)return;
   const h = location.hash.slice(1);
   if (/^(bot|room):\d+$/.test(h) && h !== threadKey()) openThread(h);
+  else if (h === 'home' && S.current) openHome();
 });
 
 // ---------- boot ----------
@@ -2265,14 +2368,11 @@ applyTheme();
   // startup must not read the workspace before the first state has arrived.
   if(!S.data){S.data=await api('/api/state');renderSide();renderAside();}
   const hash = location.hash.slice(1);
-  const root=rootOrchestrator(),candidates=orchestratorAgents(),first=Object.entries(S.data.last).filter(([key])=>{const[type,id]=key.split(':');return type==='bot'?!!bot(id):type==='room'?!!room(id):false;}).sort((a,b)=>b[1].at-a[1].at)[0]?.[0];
   if (/^(bot|room):\d+$/.test(hash)) openThread(hash);
-  else if(matchMedia('(min-width:761px)').matches&&root)openThread('bot:'+root.id);
-  else if(candidates.length===0&&matchMedia('(min-width:761px)').matches&&(first||S.data.bots[0]))openThread(first||'bot:'+S.data.bots[0].id);
-  else renderMain();
+  else { renderSide(); renderMain(); } // Home
   connect();
   // Warm the account menu's sign-in state after the workspace is up, off the page-load path.
-  setTimeout(() => { readSigninState().catch(() => {}); }, 3000);
+  setTimeout(() => { readSigninState().catch(() => {}); loadStrip(); }, 3000);
 })().catch(error => {
   console.error('Nimbus workspace startup failed:',error);
   if(location.pathname==='/login')return;

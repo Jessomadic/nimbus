@@ -121,6 +121,7 @@ export function validateConfig(c) {
   if(c.workers.strictChecks!=null && typeof c.workers.strictChecks!=='boolean')throw new Error('Invalid strict check setting');
   if(c.workers.autoResolveBlockers!=null && typeof c.workers.autoResolveBlockers!=='boolean')throw new Error('Invalid blocker recovery setting');
   if(c.local.external && (c.local.managed.enabled || c.local.managed.autoStart))throw new Error('An external inference server cannot auto-start on this PC');
+  if(c.local.mainEnabled!=null && typeof c.local.mainEnabled!=='boolean')throw new Error('local.mainEnabled must be true or false');
   const fast=c.local.fast;
   if(fast!=null && (typeof fast.enabled!=='boolean'||fast.enabled&&(!Number.isInteger(fast.port)||fast.port<1024||fast.port>65535||
      typeof fast.model!=='string'||!fast.model.trim()||Number(new URL(c.local.baseUrl).port)===fast.port)))throw new Error('Invalid fast model endpoint');

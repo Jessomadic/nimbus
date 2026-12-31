@@ -35,7 +35,7 @@ const copyServer = (data) => new Promise((resolve) => {
 });
 export async function backupSetup({ root, data, home = os.homedir(), onProgress, signal }) {
   const dbFile = path.join(data, 'nimbus.db'), target = backupTarget(dbFile), settings = config().backup;
-  if (!target) throw new Error('No backup folder is set. Choose one in Server settings.');
+  if (!target) throw new Error('No backup folder is set. Choose one in Settings, under Backups.');
   const exe = path.join(data, 'tools', 'restic', 'restic.exe');
   if (!fs.existsSync(exe)) throw new Error('The backup program restic is missing. Put restic.exe in ' + path.dirname(exe) + '.');
   const repo = path.join(target, 'repo'), keyFile = path.join(data, 'recovery-key.dpapi');

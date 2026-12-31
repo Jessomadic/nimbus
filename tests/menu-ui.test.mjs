@@ -48,9 +48,9 @@ test('header actions stay reachable at every width and after resizes', async t =
   t.after(() => server.stop());
   try { app = await harness.openApp(server); } catch (error) { return t.skip('Chromium unavailable: ' + error.message); }
   t.after(() => app.browser.close());
-  await harness.seedBot(server);
+  const agent = await harness.seedBot(server);
   const {page} = app;
-  await page.goto(server.base + '/');
+  await page.goto(server.base + '/#bot:' + agent.id);
   await page.waitForSelector('header.head');
   const acts = ['routines', 'plugins', 'memory', 'reset', 'panel', 'edit-bot'];
   const reachable = async () => {

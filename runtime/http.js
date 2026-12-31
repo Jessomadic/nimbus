@@ -112,7 +112,7 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   // server's own Claude Code login. The token wins when both exist. The token is
   // never returned by any endpoint.
   // The UI polls this; it shares the 30-second status cache instead of starting a process each time.
-  route('GET','/api/claude/status',async(req,res)=>{const s=await claudeStatus();json(res,200,{ok:s.ok,enabled:s.enabled,mode:s.mode,plan:s.plan,tokenAt:s.tokenAt,limited:s.limited,models:s.models,allowedTiers:s.allowedTiers,excludedTiers:s.excludedTiers,error:s.error});});
+  route('GET','/api/claude/status',async(req,res)=>{const s=await claudeStatus();json(res,200,{ok:s.ok,enabled:s.enabled,mode:s.mode,plan:s.plan,tokenAt:s.tokenAt,limited:s.limited,limitedUntil:s.limitedUntil,models:s.models,allowedTiers:s.allowedTiers,excludedTiers:s.excludedTiers,error:s.error});});
   route('POST','/api/claude/token',async(req,res)=>{forgetStatus();
     const {token}=await body(req);
     try{await setClaudeToken(token);}catch(error){return json(res,400,{error:error.message});}
