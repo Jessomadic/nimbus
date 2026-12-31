@@ -87,6 +87,8 @@ node bin/ui-password.mjs
 - **Talk to the Orchestrator** for anything that needs several agents. It assigns the work and collects verified results.
 - **Talk to an agent directly** for a focused job. Messages default to **Add context**, which feeds into the agent's running task. **New task** starts a separate one.
 - **Threads** keep topics apart. The pencil in a chat, or `/new`, starts another chat with the same agent. It remembers its facts (memory) everywhere, but not what was said in the other threads. The button with the thread's name switches, renames, archives and deletes.
+- **Files** in the sidebar lists the documents, pictures and films of all agents and projects, and what you sent. It knows what agents wrote with their file tools and which files they named in their answers. Open a file there, go to the chat it came from, or put an earlier version back (kept for 30 days).
+- **Undo file changes.** The card of a finished task says how many files it changed. Open it to see every change line by line, undo single files or all of them, and bring a change back. Changes an agent made with a command in a terminal are not covered.
 - **Create a project** with **New → New project**. A name is enough: Nimbus makes the team and a folder. A click on the project opens its page, where you start threads and see what is going on, the notes and the files. Tasks of the project work in its folder. Every new thread knows the notes, but not what was said in the other threads.
 - **Approvals** appear in the chat and the bell menu. Agents can also ask you questions mid-task.
 - **Chat commands** in an agent's chat include `/model`, `/effort`, `/providers`, `/usage`, `/context`, `/compact`, `/stop` and `/rename`.

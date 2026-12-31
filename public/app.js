@@ -16,6 +16,9 @@ import {SIDEBAR_GROUPS,normalizeSidebarLayout,sidebarGroupAncestors} from './sid
 import {installSidebarDrag} from './sidebar-drag.js';
 import {createThreadsUI} from './threads-ui.js';
 import {createProjectPage} from './project-page.js';
+import {createChangesUI} from './changes-ui.js';
+import {createFileView} from './file-view.js';
+import {createFilesPage} from './files-page.js';
 import {createProjectsUI} from './projects-ui.js';
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
@@ -413,6 +416,7 @@ function renderSide() {
       <button type="button" class="ws-link" data-act="home" ${S.current||S.page?'':'aria-current="page"'}>${ICON.home}<span>Home</span></button>
       <button type="button" class="ws-link" data-act="team">${ICON.team}<span>Team overview</span></button>
       <button type="button" class="ws-link" data-act="panel">${ICON.bell}<span>Activity</span>${pending?`<small aria-label="${pending} waiting for approval">${pending}</small>`:''}</button>
+      <button type="button" class="ws-link" data-act="files" ${S.page?.files?'aria-current="page"':''}>${ICON.doc}<span>Files</span></button>
       <button type="button" class="ws-link" data-act="market">${ICON.grid}<span>Marketplace</span></button>
     </div>
     <div class="ws-chats"><span class="ws-label">Chats</span><button type="button" class="side-mark-read" data-act="mark-all-read" ${items.some(item=>unreadThread(item.key)||threadsUI.unreadIn(item))?'':'disabled'}>${ICON.check}<span>Mark all as read</span></button></div>
@@ -538,8 +542,8 @@ function renderMain() {
   renderedThread = threadKey();
   const main = $('#main');
   if (!S.current) {
-    if (S.page && !projectPage.project()) S.page = null; // deleted on another device
-    const page = S.page ? projectPage : home;
+    if (S.page?.project && !projectPage.project()) S.page = null; // deleted on another device
+    const page = openPage();
     main.innerHTML = page.html(); page.shown();
     return;
   }
@@ -935,7 +939,7 @@ function traceStats(t) {
   if (t.tokens && Number.isFinite(t.tokens.tps)) bits.push(`<span title="Speed of the latest local model step. Writing the answer and reading new input are measured separately.">${t.tokens.tps} tok/s written${Number.isFinite(t.tokens.readTps)?` · ${t.tokens.readTps} tok/s read`:''}</span>`);
   if (t.context && t.contextWindow) {
     const win = t.contextWindow, pc = Math.min(100, Math.round((t.context / win) * 100));
-    bits.push(`<span class="ctx ${pc >= 80 ? 'hot' : pc >= 60 ? 'warm' : ''}" title="Context in use: ${t.context.toLocaleString()} of ${win.toLocaleString()} tokens. Near full, start a New chat (memory is kept).">ctx ${pc}%</span>`);
+    bits.push(`<span class="ctx ${pc >= 80 ? 'hot' : pc >= 60 ? 'warm' : ''}" title="Context in use: ${t.context.toLocaleString()} of ${win.toLocaleString()} tokens. Near full, start a new thread.">ctx ${pc}%</span>`);
   }
   const five = planLast?.ok && planLast.windows.find((w) => w.label === '5-hour limit');
   if (five && t.status !== 'running') bits.push(`<span title="OpenAI subscription: 5-hour limit left right now">${Math.max(0, Math.round(100 - five.used))}% left</span>`);
@@ -1067,7 +1071,7 @@ function renderTrace(m, prev) {
       </div>
       ${assignmentStats(t, running ? liveWork.get(m.id) : null)}
       ${milestones ? `<ul class="milestones" aria-label="Milestones">${milestones}</ul>` : ''}
-      <button class="trace-toggle" data-trace-toggle aria-expanded="${open}" ${open ? `aria-controls="history-${m.id}"` : ''}>Details ${ICON.chevron}</button>
+      <button class="trace-toggle" data-trace-toggle aria-expanded="${open}" ${open ? `aria-controls="history-${m.id}"` : ''}>Details ${ICON.chevron}</button>${!running && t.files ? `<button type="button" class="trace-files" data-files-of="${m.run_id}">${ICON.doc}<span>${t.files} ${t.files === 1 ? 'file' : 'files'} changed</span></button>` : ''}
       ${open ? renderTraceDetails(m,t) : ''}
     </section></div>`;
 }
@@ -1234,6 +1238,14 @@ function openProject(id) {
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
   renderSide(); renderMain();
 }
+function openFiles() {
+  leaveThread();
+  attachments = []; threadLoadSeq++;
+  S.current = null; S.page = { files: true }; S.messages = []; S.loadingThread = false; sideQuery = '';
+  history.replaceState(null, '', '#files');
+  $('#side').classList.remove('open'); $('#aside').classList.remove('open');
+  renderSide(); renderMain();
+}
 async function openThread(key) {
   const thread = key.startsWith('t:') ? threadsUI.find(key) : null;
   if (key.startsWith('t:') && !thread) { toast('This thread does not exist any more'); return S.current ? undefined : openHome(); }
@@ -1268,7 +1280,7 @@ async function loadState() {
   S.data = data;
   const focused = document.activeElement?.id === 'side-search';
   renderSide(); renderAside(); drawStrip();
-  if (!S.current) { const page = S.page ? projectPage : home; if (S.page && !projectPage.project()) return openHome(); page.update(); page.load(); }
+  if (!S.current) { const page = openPage(); if (S.page?.project && !projectPage.project()) return openHome(); page.update(); page.load(); }
   if (focused) { const i = $('#side-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 
@@ -1484,7 +1496,8 @@ function modal(html, { wide = false, cls = '', sticky = false, label = '', focus
   root.innerHTML = `<div class="scrim"><div class="modal ${wide ? 'wide' : ''} ${sticky ? 'sticky' : ''} ${cls}" role="dialog" aria-modal="true" ${label ? `aria-label="${esc(label)}"` : ''} ${sticky || page ? '' : 'data-swipe-dismissible'}>${html}</div></div>`;
   const scrim = $('.scrim', root);
   if (!sticky) scrim.addEventListener('mousedown', (e) => { if (e.target === scrim && !$('.modal.sticky', root)) closeModal(true); });
-  if (focus && matchMedia('(pointer: fine)').matches) setTimeout(() => $('input:not([type=checkbox]):not([type=color]), textarea', root)?.focus(), 30);
+  // Not when somebody is quicker and already types in another field of the window.
+  if (focus && matchMedia('(pointer: fine)').matches) setTimeout(() => { if (!document.activeElement?.closest('#modal-root :is(input, textarea, select)')) $('input:not([type=checkbox]):not([type=color]), textarea', root)?.focus(); }, 30);
   return $('.modal', root);
 }
 // Plays the close animation, unless another modal replaced this one meanwhile.
@@ -2147,7 +2160,12 @@ const settingsGroups = () => {
 };
 const settingsWindow = createSettingsWindow({esc, $, ICON, modal, close: closeModal, logout: () => logout(), groups: settingsGroups});
 async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
-const projectPage = createProjectPage({S, api, esc, $, ICON, avatar, bot, md, plain, describeTool, stamp, timeAgo, popover, closePopover, modal, closeModal, toast, refreshState, openThread, find: id => projectsUI.find(id), colorOf: p => projectsUI.colorOf(p),
+const changesUI = createChangesUI({api, esc, ICON, modal, closeModal, toast, bot, stamp});
+const fileView = createFileView({api, esc, ICON, md, modal, closeModal, toast, bot, stamp, openThread, flash: id => flashMessage(id)});
+const filesPage = createFilesPage({S, api, esc, $, ICON, bot, stamp, toast, project: id => projectsUI.find(id), projects: () => (S.data.projects || []).filter(p => !p.archived_at), show: f => fileView.open(f)});
+// Home, the page of a project or the files: what stands in the middle when no chat is open.
+const openPage = () => S.page?.files ? filesPage : S.page?.project ? projectPage : home;
+const projectPage = createProjectPage({showFile: f => fileView.open(f), S, api, esc, $, ICON, avatar, bot, md, plain, describeTool, stamp, timeAgo, popover, closePopover, modal, closeModal, toast, refreshState, openThread, find: id => projectsUI.find(id), colorOf: p => projectsUI.colorOf(p),
   chats: (p, options) => threadsUI.byNeed(threadsUI.inProject(p, options)), dot: key => threadsUI.dot(key), view: id => openProject(id),
   start: area => { attachAutocorrect(area); autosize(area); if (matchMedia('(min-width: 761px) and (pointer: fine)').matches) area.focus(); }});
 // The projects as Home lists them.
@@ -2161,7 +2179,7 @@ const palette = createPalette({api, esc, plain, $, ICON, modal, closeModal,
   entries: () => {
     const agent = currentAgent(), to = (key, label, icon, hint = '') => ({act: key, label, icon, hint, group: 'Go to'}), make = (key, label, icon) => ({act: key, label, icon, group: 'Actions'});
     return [
-      to('home', 'Home', ICON.home), to('team', 'Team overview', ICON.team), to('panel', 'Activity', ICON.bell, S.data.approvals.length ? S.data.approvals.length + ' waiting' : ''), to('market', 'Marketplace', ICON.grid),
+      to('home', 'Home', ICON.home), to('team', 'Team overview', ICON.team), to('panel', 'Activity', ICON.bell, S.data.approvals.length ? S.data.approvals.length + ' waiting' : ''), to('files', 'Files', ICON.doc), to('market', 'Marketplace', ICON.grid),
       ...(agent ? [make('routines', agent.name + ': routines', ICON.clock), make('memory', agent.name + ': memory', ICON.book), make('plugins', agent.name + ': connectors', ICON.plug), make('edit-bot', agent.name + ': settings', ICON.gear)] : []),
       ...sidebarItems().map(item => ({act: 'open:' + item.key, label: item.name, icon: item.pic(20), hint: item.agent || item.key.startsWith('bot:') ? '' : 'Group chat', group: 'Chats'})),
       ...(S.data.projects || []).filter(p => !p.archived_at).map(p => ({act: 'project:' + p.id, label: p.name, icon: ICON.grid, hint: 'Project', group: 'Projects'})),
@@ -2221,6 +2239,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.retry) { const m = S.messages.find((x) => x.id === Number(t.dataset.retry)); if (m) await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text: m.body } }); return; }
   if (t.dataset.continue) { await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text: t.textContent === 'Try again' ? 'That failed. Please try again.' : 'Continue.' } }); return; }
   if (t.dataset.speak) return speak(t);
+  if (t.dataset.filesOf) return changesUI.open(Number(t.dataset.filesOf));
   if (t.dataset.hit) return openThread(t.dataset.hitThread).then(() => flashMessage(Number(t.dataset.hit)));
   if (t.dataset.approve || t.dataset.reject) buzz(12);
   if (t.dataset.approve) return decide(t.dataset.approve, 'approve', { remember: document.querySelector(`[data-remember="${t.dataset.approve}"]`)?.value || '' });
@@ -2234,6 +2253,7 @@ document.addEventListener('click', async (e) => {
   if (act && threadsUI.action(act, t, e)) return;
   switch (act) {
     case 'home': return openHome();
+    case 'files': return openFiles();
     case 'home-agent': e.stopPropagation(); return home.pickAgent(t);
     case 'palette': return palette.open();
     case 'settings': case 'server': $('#side').classList.remove('open'); return settingsWindow.open();
@@ -2397,6 +2417,7 @@ window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (CHAT_KEY.test(h) && h !== threadKey()) openThread(h);
   else if (/^project:\d+$/.test(h) && Number(h.slice(8)) !== S.page?.project) openProject(Number(h.slice(8)));
+  else if (h === 'files' && !S.page?.files) openFiles();
   else if (h === 'home' && (S.current || S.page)) openHome();
 });
 
@@ -2411,6 +2432,7 @@ applyTheme();
   const hash = location.hash.slice(1);
   if (CHAT_KEY.test(hash)) openThread(hash).then(() => { if (!S.current) openHome(); });
   else if (/^project:\d+$/.test(hash) && projectsUI.find(hash.slice(8))) openProject(Number(hash.slice(8)));
+  else if (hash === 'files') openFiles();
   else { renderSide(); renderMain(); } // Home
   connect();
   // Warm the account menu's sign-in state after the workspace is up, off the page-load path.

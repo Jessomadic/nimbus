@@ -78,7 +78,7 @@ test('real browser sidebar supports cross-group agents, nested groups, keyboard 
     assert.equal(await agent(bots.github.id,mobile).evaluate(element=>element.closest('[data-display-section]').dataset.displaySection),'');
     const source=agent(bots.architect.id,mobile);await source.scrollIntoViewIfNeeded();const s=await source.boundingBox(),session=await mobileContext.newCDPSession(mobile);
     await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:s.x+60,y:s.y+s.height/2}]});await mobile.locator('body.reordering').waitFor();
-    await heading('operations',mobile).scrollIntoViewIfNeeded();const d=await heading('operations',mobile).boundingBox();await session.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:d.x+65,y:d.y+d.height/2}]});
+    /* not at the edge, where the list scrolls along with the finger */await heading('operations',mobile).evaluate(element=>element.scrollIntoView({block:'center'}));const d=await heading('operations',mobile).boundingBox();await session.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:d.x+65,y:d.y+d.height/2}]});
     const response=mobile.waitForResponse(r=>r.url().endsWith('/api/sidebar/move')&&r.request().method()==='POST');await session.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});assert.equal((await response).status(),200);await idle(mobile);
     assert.equal((await state()).bots.find(bot=>bot.id===bots.architect.id).display_group,'operations');await mobile.screenshot({path:path.join(artifacts,'nested-groups-mobile.png')});await mobileContext.close();assert.deepEqual(snapshot(),baseline);
   });

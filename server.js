@@ -63,6 +63,8 @@ import { watchPool } from './runtime/server-pool.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
 import {isChatKey,chatOwner,threadRow,listThreads,openChats,createThread,changeThread,deleteThread,nameThread,redactTitles} from './runtime/threads.js';
+import {changesOf,diffFile,undoFile,tidyCopies,versionsOf,versionBytes,restoreVersion} from './runtime/file-undo.js';
+import {listFiles,knownFile,sendFile,knowSent,fillLibrary} from './runtime/library.js';
 import {addAgent,forgetAgent} from './runtime/project-team.js';
 import {readNotes,writeNotes,notesKey,projectFiles,NOTES_MAX} from './runtime/project-context.js';
 import {getProject,completeProjects,listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
@@ -194,6 +196,7 @@ function postToThread(thread, text, files = [], mode='context') {
     return message;
   }
   const msg = addMessage(thread, 'user', 'text', text, null, files);
+  if(files.length)knowSent(msg,files,uploadPath);
   if(row){nameThread(thread,msg.body||files[0]?.name);if(row.archived_at)changeThread(row.id,{archived:false});}
   // Attachments are shared host paths available through Nimbus tools.
   if (files.length) text = `${text || 'See the attached files.'}\n\nAttached files (use view_image for pixels; read_file or shell for other formats):\n` + files.map((f) => `- ${uploadPath(f)} (${f.type || 'file'}, ${f.size} bytes)`).join('\n');
@@ -523,7 +526,7 @@ route('GET','/api/projects/:id/files',async(req,res,p)=>{const project=getProjec
 route('GET','/api/projects/:id/file',(req,res,p,url)=>{
   const project=getProject(p.id),file=project.working_dir&&workspaceDownload(project.working_dir,url.searchParams.get('path')||'');
   if(!file)return json(res,404,{error:'not found'});
-  sendDownload(res,file);
+  sendFile(req,res,file,{view:url.searchParams.get('view')==='1'});
 });
 route('POST','/api/projects/:id/members',async(req,res,p)=>{const project=addMembers(p.id,(await body(req)).bot_ids);broadcast('state_changed',{});json(res,200,project);});
 route('DELETE','/api/projects/:id/members/:botId',(req,res,p)=>{const project=removeMember(p.id,p.botId);broadcast('state_changed',{});json(res,200,project);});
@@ -712,6 +715,37 @@ route('POST','/api/tool-requests/:id/review-source',async(req,res,p)=>{
     json(res,200,await (input.action==='initiate_source_review'?toolDevelopment.initiateSourceReview(p.id,input):toolDevelopment.reviewSource(p.id,input)));
   } catch(error){json(res,400,{error:redact(error.message)});}
 });
+// ---------- what a task changed in files, and undo (runtime/file-undo.js) ----------
+const ranTask=id=>q('SELECT id,bot_id,thread FROM runs WHERE id=?').get(Number(id));
+route('GET','/api/runs/:id/changes',(req,res,p)=>ranTask(p.id)?json(res,200,changesOf(p.id)):json(res,404,{error:'Task not found'}));
+route('GET','/api/runs/:id/changes/diff',(req,res,p,url)=>json(res,200,diffFile(p.id,url.searchParams.get('path')||'')));
+route('POST','/api/runs/:id/changes/:what',async(req,res,p)=>{
+  const run=ranTask(p.id),redo=p.what==='redo',{paths,sure=false}=await body(req);
+  if(!run||!['undo','redo'].includes(p.what))return json(res,404,{error:'not found'});
+  if(!Array.isArray(paths)||!paths.length||paths.length>500||paths.some(x=>typeof x!=='string'))return json(res,400,{error:'Choose the files'});
+  const files=paths.map(file=>{const name=path.basename(file);try{return undoFile(run.id,file,{redo,sure:sure===true});}catch(error){if(!error.statusCode)console.error('Undo failed:',redact(error.message));return {path:file,name,error:error.statusCode?error.message:'Nimbus could not write '+name,code:error.code};}}),done=files.filter(f=>!f.error);
+  if(done.length){
+    const names=done.map(f=>f.name),list=names.length>1?names.slice(0,-1).join(', ')+' and '+names.at(-1):names[0];
+    const note=addMessage(run.thread,'system','note',redo?`You brought the changes to ${list} back.`:`You undid the changes to ${list}.`,run.id);
+    // The agent must not go on as if its change were still there: a task that runs in this chat hears it now, otherwise the next one does.
+    const text=`Nimbus note: The owner ${redo?'brought back':'undid'} your changes to ${done.map(f=>f.path).join(', ')} from task #${run.id}. Read a file again before you rely on what is in it.`,next=contextTarget(run.bot_id,run.thread);
+    const told=next?queueRunContext(next.id,note.id,text):q('SELECT messages FROM worker_history WHERE bot_id=? AND thread=?').get(run.bot_id,run.thread);
+    if(told){const messages=JSON.parse(told.messages);messages.push({role:'user',content:text});q('UPDATE worker_history SET messages=? WHERE bot_id=? AND thread=?').run(JSON.stringify(messages),run.bot_id,run.thread);}
+  }
+  json(res,200,{files});
+});
+// ---------- the Files page (runtime/library.js) ----------
+route('GET','/api/library',(req,res,p,url)=>{const at=name=>url.searchParams.get(name);json(res,200,listFiles({kind:at('kind')||'document',text:at('q')||'',project:Number(at('project'))||null,bot:Number(at('bot'))||null,offset:at('offset')}));});
+const libraryFile=(res,p)=>{const file=knownFile(p.id);if(!file)json(res,404,{error:'This file is not there any more'});return file;};
+route('GET','/api/library/:id/file',(req,res,p,url)=>{const f=libraryFile(res,p);if(f)sendFile(req,res,f.path,{name:f.name,view:url.searchParams.get('view')==='1'});});
+route('GET','/api/library/:id/versions',(req,res,p)=>{const f=libraryFile(res,p);if(f)json(res,200,{versions:versionsOf(f.path)});});
+route('GET','/api/library/:id/versions/:change',(req,res,p)=>{
+  const f=libraryFile(res,p);if(!f)return;const bytes=versionBytes(f.path,p.change);
+  res.writeHead(200,{'content-type':'application/octet-stream','content-length':bytes.length,'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(f.name),'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"});res.end(bytes);
+});
+route('POST','/api/library/:id/versions/:change/restore',(req,res,p)=>{const f=libraryFile(res,p);if(!f)return;restoreVersion(f.path,p.change);json(res,200,{versions:versionsOf(f.path)});});
+setTimeout(()=>fillLibrary({pathOf:uploadPath}).then(n=>{if(n)console.info('Files page: looked through',n,'earlier results');},error=>console.error('Files page could not be filled:',error.message)),20000).unref();
+setTimeout(tidyCopies,120000).unref();setInterval(tidyCopies,86400000).unref();
 route('POST','/api/runs/:id/resume',async(req,res,p)=>{
   try{json(res,200,{runId:resumeRun(p.id,await body(req))});}
   catch(error){json(res,400,{error:redact(error.message)});}

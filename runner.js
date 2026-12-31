@@ -6,6 +6,8 @@ import {assertSchedulerDispatch} from './scheduler-fence.mjs';
 const schedulerAcks=new WeakMap();
 import {insertQueuedRun} from './runtime/run-create.js';
 import {threadNote} from './runtime/threads.js';
+import {changedFiles as filesOfTask} from './runtime/file-undo.js';
+import {knowAnswer} from './runtime/library.js';
 import {taskFolder,taskPath,projectNote} from './runtime/project-context.js';
 import {ensureCompletionSchema,hydrateCompletion,finalizeCompletion} from './runtime/completion-binding.js';
 import {compileRequiredCompletion,completedDescriptor,completionAssignmentContext} from './runtime/required-completion.js';
@@ -1187,11 +1189,12 @@ async function execute(runId,prompt) {
     state.messages.push({role:'assistant',content:reply});save();
     if(keepConversation)q('INSERT INTO worker_history (bot_id,thread,messages) VALUES (?,?,?) ON CONFLICT(bot_id,thread) DO UPDATE SET messages=excluded.messages,updated_at=unixepoch()').run(bot.id,run.thread,encodeRedacted(withoutThinking(state.messages)));
     finalizeCompletion(db,runId,state,signal);
-    body.status='done';body.ended=Date.now();updateMessage(trace.id,body);
+    body.status='done';body.ended=Date.now();body.files=filesOfTask(runId).length||undefined;updateMessage(trace.id,body);
     const scheduledQuiet=run.source==='schedule'&&run.quiet;
     const quiet=scheduledQuiet||(run.quiet&&/^\s*ALL_CLEAR\b/.test(reply));
     live?.finish(); // the finished message replaces the live text; nothing is sent for it
     const final=addMessage(run.thread,bot.id,quiet?'quiet':'text',quiet&&!scheduledQuiet?reply.replace(/^\s*ALL_CLEAR\b[\s:—-]*/,''):reply,runId);
+    try{knowAnswer(final,run);}catch(error){console.error('Files of the answer were not noted:',error.message);}
     event(runId,'task.completed',{model:q('SELECT actual_model FROM runs WHERE id=?').get(runId).actual_model});
     if(run.source!=='openbubbles'&&isRoom&&final.kind==='text'&&run.depth<4&&q('SELECT bots_can_talk FROM rooms WHERE id=?').get(Number(run.thread.slice(5)))?.bots_can_talk) {
       for(const target of findMentions(reply,roomMembers(Number(run.thread.slice(5))),bot.id))runBot({botId:target.id,thread:run.thread,prompt:`${bot.name} said: ${reply}`,depth:run.depth+1,source:bot.name,parentRun:runId});
@@ -1222,7 +1225,7 @@ async function execute(runId,prompt) {
     }
     const outcome=failedAssignment?'error':e instanceof UncertainAction||e.needsReview||uncertain?'needs_review':signal.aborted?(signal.reason?.shutdown?'interrupted':projectLimit?'paused':'stopped'):e.waitForTool?'waiting_tool':e.pause?'paused':'error';
     q("UPDATE runs SET status=?,last_error=?,ended_at=unixepoch() WHERE id=? AND status NOT IN ('stopped','done','needs_review')").run(outcome,redact(e.message),runId);
-    if(trace){trace.body.status=outcome;trace.body.ended=Date.now();for(const s of trace.body.steps)if(['running','waiting'].includes(s.state))s.state=outcome==='needs_review'?'error':outcome;updateMessage(trace.id,trace.body);}
+    if(trace){trace.body.status=outcome;trace.body.ended=Date.now();trace.body.files=filesOfTask(runId).length||undefined;for(const s of trace.body.steps)if(['running','waiting'].includes(s.state))s.state=outcome==='needs_review'?'error':outcome;updateMessage(trace.id,trace.body);}
     if(outcome!=='waiting_tool')addMessage(run.thread,'system',outcome==='stopped'?'note':'error',`${outcome==='needs_review'?'Action needs review. ':outcome==='paused'?'Task paused. ':''}${e.message}`,runId);
     if(outcome==='paused'&&!e.hostDenied)selfRecovery.paused(runId,e.code);
     event(runId,'task.'+outcome,{error:outcome==='waiting_tool'?undefined:e.message,requestId:e.requestId,code:e.code,budget:e.budget});

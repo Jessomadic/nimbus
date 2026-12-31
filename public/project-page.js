@@ -1,12 +1,11 @@
 // The page of a project: a box to start a thread, what needs the owner, its threads, its team, the notes all threads
 // share, and what lies in its folder. Built like Home (home.js) and drawn the same way.
 // c: {S, api, esc, $, ICON, avatar, bot, md, plain, describeTool, stamp, timeAgo, popover, closePopover, modal, closeModal, toast,
-//     refreshState, openThread, start, find, colorOf, chats, dot, view, menu}
+//     refreshState, openThread, start, find, colorOf, chats, dot, view, showFile}
 import {questionPresentation} from './question-card.js';
+import {fileSize} from './file-view.js';
 
 const FEW = 8;
-export const fileSize = n => n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
-const PICTURE = /\.(png|jpe?g|gif|webp|avif|svg)$/i, WORDS = /\.(md|txt|log|json|jsonl|js|mjs|cjs|ts|tsx|jsx|css|html?|xml|ya?ml|toml|ini|cfg|csv|tsv|py|ps1|sh|bat|cmd|sql|c|cc|cpp|h|hpp|rs|go|java|kt|rb|php|lua)$/i, MOST_WORDS = 400000;
 
 export function createProjectPage(c) {
   const {S, esc, $, ICON} = c;
@@ -102,16 +101,9 @@ export function createProjectPage(c) {
       catch (error) { const now = /meantime/.test(error.message) ? await c.api(`/api/projects/${id}/notes`).catch(() => null) : null; if (now) known = now.text; box.hidden = false; box.textContent = now ? 'The Orchestrator changed the notes while you were writing. Save again to replace its version with yours, or cancel to see it.' : error.message; }
     });
   }
-  // Pictures and texts open here; everything else is saved.
-  async function openFile(name) {
-    const url = `/api/projects/${id}/file?path=${encodeURIComponent(name)}`, f = files?.files.find(x => x.path === name), save = () => { const a = document.createElement('a'); a.href = url; a.download = name.split('/').at(-1); document.body.append(a); a.click(); a.remove(); };
-    const picture = PICTURE.test(name) && f?.size < 3e7, words = WORDS.test(name) && f?.size <= MOST_WORDS; if (!picture && !words) return save();
-    let blob; try { const r = await fetch(url); if (!r.ok) throw new Error('This file is not there any more'); blob = await r.blob(); } catch (error) { return c.toast(error.message); }
-    const type = {svg: 'image/svg+xml', jpg: 'image/jpeg'}[name.split('.').at(-1).toLowerCase()] || 'image/' + name.split('.').at(-1).toLowerCase(), src = picture ? URL.createObjectURL(new Blob([blob], {type})) : '', text = picture ? '' : await blob.text();
-    const el = c.modal(`<div class="modal-head"><h2>${esc(name.split('/').at(-1))}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><p class="muted">${esc(name)} · ${fileSize(f.size)}</p>
-      ${picture ? `<img class="pp-picture" src="${src}" alt="${esc(name)}">` : /\.md$/i.test(name) ? `<div class="md pp-text">${c.md(text)}</div>` : `<pre class="pp-text">${esc(text)}</pre>`}<div class="modal-foot"><button type="button" class="btn primary" data-pp-save>Download</button></div>`, {wide: true});
-    el.addEventListener('click', e => { if (e.target.closest('[data-pp-save]')) return save(); if (e.target.closest('[data-close]')) c.closeModal(); });
-    if (src) setTimeout(() => URL.revokeObjectURL(src), 60000);
+  function openFile(name) {
+    const f = files?.files.find(x => x.path === name); if (!f) return;
+    return c.showFile({name: f.name, path: project().working_dir + '\\' + name.replaceAll('/', '\\'), size: f.size, url: `/api/projects/${id}/file?path=${encodeURIComponent(name)}`, info: esc(c.stamp(f.mtime))});
   }
 
   document.addEventListener('click', async e => {

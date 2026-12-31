@@ -41,7 +41,8 @@ function nearestLines(original,oldText){
   const end=Math.min(lines.length,best.start+Math.min(wanted.length+2,40));
   return`. The most similar place is lines ${best.start+1} to ${end}, which are now:\n${lines.slice(best.start,end).join('\n').slice(0,2500)}`;
 }
-export function applyEdits(edits,cwd) {
+// remember: called with what will be written, before it is (file-undo.js); it returns how to forget that again.
+export function applyEdits(edits,cwd,{remember=()=>()=>{}}={}) {
   if(!Array.isArray(edits)||!edits.length||edits.length>50)throw new Error('Provide 1 to 50 edits');
   // Several updates to one file apply in order, each to the text the one before it left.
   const byFile=new Map(),changes=[];
@@ -76,7 +77,7 @@ export function applyEdits(edits,cwd) {
     if(earlier){earlier.after=after;continue;}
     const change={file,before,after,operation:edit.operation};byFile.set(key,change);changes.push(change);
   }
-  const written=[];
+  const written=[],forget=remember(changes);
   try{
     for(const item of changes){
       const current=fs.existsSync(item.file)?fs.readFileSync(item.file):null;
@@ -89,6 +90,7 @@ export function applyEdits(edits,cwd) {
     for(const item of written.reverse()){
       if(item.before===null)fs.unlinkSync(item.file);else fs.writeFileSync(item.file,item.before);
     }
+    forget();
     throw error;
   }
   return {files:changes.map(item=>({path:item.file,operation:item.before===null?'added':item.after===null?'deleted':'updated',sha256:item.after===null?null:hash(item.after)}))};

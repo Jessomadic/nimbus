@@ -74,3 +74,10 @@ test('header actions stay reachable at every width and after resizes', async t =
     if (width >= 900) { await page.click('.head [data-act="routines"]'); await page.waitForSelector('.modal'); await page.keyboard.press('Escape'); await page.waitForTimeout(300); assert.deepEqual(await reachable(), acts.map(() => true), 'unreachable after using an action at width ' + width); }
   }
 });
+test('a window does not take the cursor away from somebody who already types in it', async t => {
+  let harness, app; try { harness = await import('../scripts/ui-harness.mjs'); } catch (error) { return t.skip('Playwright unavailable: ' + error.message); }
+  const server = await harness.startServer(); t.after(() => server.stop()); try { app = await harness.openApp(server); } catch (error) { return t.skip('Chromium unavailable: ' + error.message); } t.after(() => app.browser.close());
+  const {page} = app; await page.goto(server.base + '/'); await page.waitForSelector('.side-list');
+  const at = quick => page.evaluate(async quick => { document.querySelector('[data-act="new-menu"]').click(); document.querySelector('.popover [data-act="new-project"]').click(); if (quick) document.querySelector('#pf-brief').focus(); await new Promise(r => setTimeout(r, 120)); const id = document.activeElement.id; document.querySelector('#modal-root [data-close]').click(); await new Promise(r => setTimeout(r, 400)); return id; }, quick);
+  assert.equal(await at(false), 'pf-name', 'otherwise the first field has it'); assert.equal(await at(true), 'pf-brief');
+});

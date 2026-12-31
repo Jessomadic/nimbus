@@ -13,6 +13,7 @@ import { config, configIdentity, ROOT } from './config.js';
 import { Maintenance } from './maintenance.js';
 import { Terminals } from './terminals.js';
 import {taskPath} from './project-context.js';
+import {rememberChanges} from './file-undo.js';
 import {leadsProject} from './project-team.js';
 import { applyEdits, inspectImage } from './workbench.js';
 import { listSkills } from './skills-aside.js';
@@ -165,6 +166,8 @@ export function connectorImages(bot,result){
 export async function executeTool(bot, name, args, { signal, folder, note, bindings, askWorker, workerResult, updatePlan, askUser,sendChildContext,questionInbox,answerWorkerQuestion,escalateWorkerQuestion,availableTools,connectorErrors,runId,requestTool,toolRequestStatus,projectRecovery,projectSuccessorHandoff,openBubblesAuthority } = {}) {
   // In a task of a project relative paths start in the folder of the project; what is private stays in the agent's own.
   const home=()=>botDir(bot.id),base=()=>folder||home(),at=(relative='.',how)=>taskPath(home(),base(),relative,how);
+  // The owner can undo what a task writes.
+  const remember=changes=>runId?rememberChanges(runId,bot.id,changes):()=>{};
   signal?.throwIfAborted();
   // Cheap text check first: config() reads the config file, and most calls never name the Hermes home.
   if(HERMES_HOME.test(JSON.stringify(args??{}))&&bot.id===config().lumos?.botId){const stale=lumosHermesHomeError(args,config().lumos.homeDir);if(stale)return stale;}
@@ -203,7 +206,7 @@ export async function executeTool(bot, name, args, { signal, folder, note, bindi
   if (name === 'request_user_input') { if(!askUser)throw new Error('User question callback unavailable');return askUser(args.questions,{destination:args.destination}); }
   if (name === 'exec_command') return terminals.execute(bot.id,args,{cwd:at(args.cwd||'.'),signal});
   if (name === 'write_stdin') return terminals.write(bot.id,args);
-  if (name === 'apply_patch') return applyEdits(Array.isArray(args.edits)?args.edits.map(edit=>typeof edit?.path==='string'&&edit.path.trim()?{...edit,path:at(edit.path)}:edit):args.edits,base());
+  if (name === 'apply_patch') return applyEdits(Array.isArray(args.edits)?args.edits.map(edit=>typeof edit?.path==='string'&&edit.path.trim()?{...edit,path:at(edit.path)}:edit):args.edits,base(),{remember});
   if (name === 'view_image') return inspectImage(at(args.path,{reading:true}));
   if (name === 'design_render') return designRender(args,{resolve:p=>at(p,{reading:true}),outDir:path.join(base(),'designs'),signal});
   // Lumos also sees its own imported Hermes skills; other workers do not.
@@ -234,7 +237,8 @@ export async function executeTool(bot, name, args, { signal, folder, note, bindi
     const file = at(args.path); fs.mkdirSync(path.dirname(file), { recursive: true });
     let before='';if(String(args.content).includes('[REDACTED]'))try{before=fs.readFileSync(file,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
     const {text,restored}=restoreHidden(String(args.content),before,file);
-    const bytes=Buffer.from(text,'utf8');fs.writeFileSync(file,bytes);
+    const bytes=Buffer.from(text,'utf8'),was=fs.existsSync(file)&&fs.statSync(file).isFile()?fs.readFileSync(file):null,forget=remember([{file,before:was,after:bytes}]);
+    try{fs.writeFileSync(file,bytes);}catch(error){forget();throw error;}
     return { path: file, bytes: bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'), ...(restored?{hiddenLinesKept:restored}:{}) };
   }
   if (name === 'list_files') {
