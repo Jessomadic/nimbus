@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {redact} from '../redact.js';
 import {sameFile} from './check-args.js';
 
@@ -12,10 +13,11 @@ export function inspectCurrentReadback({rows,lastCheck,output,content,sha256,byt
   coveredCharacters:covered,totalCharacters:content.length,
   nextRead:covered<content.length?{path:output,offset:covered,limit:4000,expectedSha256:sha256}:null
  });
+ // The path of the host's own result counts as well: in a task of a project a worker reads "plan/a.md".
  const ranges=[];
  for(let index=lastCheck+1;index<rows.length;index++){
   const row=rows[index],args=parse(row.args),result=parse(row.result);
-  if(row.name!=='read_file'||row.state!=='done'||!(args?.path===output||sameFile(args?.path,output))||!result||result.error||result.truncated||typeof result.content!=='string')continue;
+  if(row.name!=='read_file'||row.state!=='done'||!result||!(args?.path===output||sameFile(args?.path,output)||typeof args?.path==='string'&&!path.isAbsolute(args.path)&&sameFile(result.path,output))||result.error||result.truncated||typeof result.content!=='string')continue;
   // A page of whole lines (startLine/endLine) is as exact as one by offset; its place in the file
   // comes from the host's own result.
   const lines=Object.hasOwn(args,'startLine')||Object.hasOwn(args,'endLine'),paged=lines||Object.hasOwn(args,'offset')||Object.hasOwn(args,'limit');

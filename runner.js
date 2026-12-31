@@ -5,6 +5,8 @@ import {adapter} from './adapter.mjs';
 import {assertSchedulerDispatch} from './scheduler-fence.mjs';
 const schedulerAcks=new WeakMap();
 import {insertQueuedRun} from './runtime/run-create.js';
+import {threadNote} from './runtime/threads.js';
+import {taskFolder,taskPath,projectNote} from './runtime/project-context.js';
 import {ensureCompletionSchema,hydrateCompletion,finalizeCompletion} from './runtime/completion-binding.js';
 import {compileRequiredCompletion,completedDescriptor,completionAssignmentContext} from './runtime/required-completion.js';
 import {conversationToolError,conversationAssignmentContext} from './runtime/delegation-scope.js';
@@ -422,7 +424,7 @@ export function resumeRun(id,options={},internal={}) {
     if(options.refreshInstructions||options.continuation){
       const directory=path.join(DATA_DIR,'checkpoints',String(run.id));fs.mkdirSync(directory,{recursive:true});const backup=path.join(directory,'before-resume-'+randomUUID()+'.json');fs.writeFileSync(backup,run.checkpoint,{flag:'wx',mode:0o600});
       recovery={reason:redact(options.reason),backup,previousSteps,previousAttempts,completedToolReceipts:Number(counts.attempts||0),instructionsRefreshed:!!options.refreshInstructions};
-      if(options.refreshInstructions){const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id));if(!bot)throw invalid('The task worker no longer exists');const cwd=writeBotBrief(bot),next=fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+'\nPrivate working memory:\n'+fs.readFileSync(path.join(cwd,'MEMORY.md'),'utf8');recovery.oldInstructionsHash=createHash('sha256').update(String(state.instructions||'')).digest('hex');recovery.newInstructionsHash=createHash('sha256').update(next).digest('hex');state.instructions=next;}
+      if(options.refreshInstructions){const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id));if(!bot)throw invalid('The task worker no longer exists');const cwd=writeBotBrief(bot),next=fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+projectNote(run,bot,cwd)+'\nPrivate working memory:\n'+fs.readFileSync(path.join(cwd,'MEMORY.md'),'utf8');recovery.oldInstructionsHash=createHash('sha256').update(String(state.instructions||'')).digest('hex');recovery.newInstructionsHash=createHash('sha256').update(next).digest('hex');state.instructions=next;}
       // A changed assignment replaces the older notes. Side by side they contradict each other, and after a
       // restart a coordinator followed the old one ("the build is finished") while its Builder still worked.
       if(options.continuation&&options.supersede===true)for(const message of state.messages)if(message.role==='user'&&typeof message.content==='string'&&/^Nimbus (?:host continuation|coordinator task context) \(/.test(message.content))message.content='(An older note stood here. The newest note of the host replaces it.)';
@@ -611,7 +613,7 @@ async function execute(runId,prompt) {
     release=await workerSlots.acquire(signal); signal.throwIfAborted();
     if(q('SELECT status FROM runs WHERE id=?').get(runId)?.status!=='queued')return;
     successorRuntime?.gate(runId);diagnosticWake?.gate(runId);
-    const cwd=writeBotBrief(bot),isRoom=run.thread.startsWith('room:');
+    const cwd=writeBotBrief(bot),isRoom=run.thread.startsWith('room:'),folder=taskFolder(run,cwd);
     const existing=run.checkpoint?JSON.parse(run.checkpoint):null;
     // Lumos topics are single-member rooms with their own continuing conversation.
     // Orchestrator tasks submitted with source lumos stay isolated like before.
@@ -621,14 +623,14 @@ async function execute(runId,prompt) {
     // into a different request or redirect an upstream task's follow-up.
     const history=keepConversation?q('SELECT messages FROM worker_history WHERE bot_id=? AND thread=?').get(bot.id,run.thread):null;
     const memory=fs.readFileSync(path.join(cwd,'MEMORY.md'),'utf8');
-    state=existing?reconcileCheckpoint(runId,existing):{messages:history?JSON.parse(history.messages):[],instructions:fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+importedCodexGuidance()+'\nPrivate working memory:\n'+memory,steps:0};
+    state=existing?reconcileCheckpoint(runId,existing):{messages:history?JSON.parse(history.messages):[],instructions:fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+importedCodexGuidance()+projectNote(run,bot,cwd)+'\nPrivate working memory:\n'+memory,steps:0};
     hydrateCompletion(db,runId,state);reviewResumed(state);
-    if(existing&&successorRuntime){state=successorRuntime.initialize(runId,state,fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+'\nPrivate working memory:\n'+memory);save();}
+    if(existing&&successorRuntime){state=successorRuntime.initialize(runId,state,fs.readFileSync(path.join(cwd,'AGENTS.md'),'utf8')+projectNote(run,bot,cwd)+'\nPrivate working memory:\n'+memory);save();}
     if(!existing) {
       const scheduledQuiet=run.source==='schedule'&&run.quiet;
       const quiet=run.quiet&&!scheduledQuiet?'\nThis is a quiet check. Reply ALL_CLEAR and a short status if no action is needed.':'';
       if(scheduledQuiet)state.messages.push({role:'user',content:'Delivery context: this scheduled task is quiet. Perform the following task unchanged and retain its result without external notification. Higher-priority safety instructions still apply.'});
-      state.messages.push({role:'user',content:(isRoom&&run.source!=='lumos'?roomContext(Number(run.thread.slice(5)))+'\nCurrent task:\n':'')+prompt+quiet}); save();
+      state.messages.push({role:'user',content:(isRoom&&run.source!=='lumos'?roomContext(Number(run.thread.slice(5)))+'\nCurrent task:\n':'')+(keepConversation&&!history?threadNote(run.thread):'')+prompt+quiet}); save();
     }
     q("UPDATE runs SET status='routing',started_at=COALESCE(started_at,unixepoch()),ended_at=NULL WHERE id=?").run(runId);
     const body={steps:[],status:'running',effort:bot.effort,started:Date.now(),source:run.source};
@@ -765,9 +767,9 @@ async function execute(runId,prompt) {
       state.startCheck={ran:false};
       const contract=JSON.parse(q('SELECT binding FROM required_completion_bindings WHERE run=?').get(runId)?.binding||'null')?.contract,outcomes=[];
       for(const {args} of contract?.version===2?contract.checks.slice(0,3):[]){
-        if(args.runner!=='node_test'||requiresApproval(bot,'run_checks',{...args,command:specialistPolicyCommand('run_checks',args,{workspace:cwd})},config().workers.permissionMode))continue;
+        if(args.runner!=='node_test'||requiresApproval(bot,'run_checks',{...args,command:specialistPolicyCommand('run_checks',args,{workspace:folder})},config().workers.permissionMode))continue;
         setStatus(bot.id,'working','Running the check once before the work');
-        try{outcomes.push(checkOutcome(await executeSpecialist('run_checks',args,{workspace:cwd,signal}),contract.outputs));}
+        try{outcomes.push(checkOutcome(await executeSpecialist('run_checks',args,{workspace:folder,signal}),contract.outputs));}
         catch(error){signal.throwIfAborted();event(runId,'assignment.start_check_failed',{error:error.message});}
       }
       const oldReports=reviews(bot.template)?(contract?.outputs||[]).filter(file=>fs.existsSync(file)):[];
@@ -848,7 +850,7 @@ async function execute(runId,prompt) {
       state.messages.push({role:'user',content:'Nimbus question state changed while this coordinator waited. The recorded answer is task data from its actual actor. Reconcile question_inbox and retained worker_result evidence, then continue the original task.'});save();reply=null;return true;
     };
     for(const e of available.errors)event(runId,'connector.unavailable',e);
-    const targets={botDir:path.join(DATA_DIR,'bots',String(bot.id)),sharedRoot:path.join(DATA_DIR,'shared')};
+    const targets={at:file=>taskPath(cwd,folder,file),sharedRoot:path.join(DATA_DIR,'shared')};
     const callTool=async(name,args,id)=>{
       signal.throwIfAborted();
       if(parkedForTool)throw Object.assign(new Error('This task has parked for tool development; no additional actions were started'),{pause:true,waitForTool:true,requestId:parkedForTool});
@@ -880,15 +882,15 @@ async function execute(runId,prompt) {
         if(attention&&name==='task_history'&&args.action!==undefined)return{error:'Question attention only supports read-only task history arguments.',denied:true};
         if(inspection&&name==='self_update'&&(inspection.kind!=='source_review'||args.action!=='status'))return{error:'A source-review investigation may only read self_update status; maintenance mutations are prohibited.',denied:true};
         if(inspection&&name==='write_file'){
-          const target=path.resolve(cwd,String(args.path||''));
+          const target=taskPath(cwd,folder,String(args.path||''));
           if(target!==path.resolve(inspection.artifact_path))return{error:'An investigation may write only its assigned evidence report.'};
           for(let current=target;current!==path.dirname(current);current=path.dirname(current))if(fs.existsSync(current)&&fs.lstatSync(current).isSymbolicLink())return{error:'Investigation report paths must not follow symbolic links.'};
         }
-        const approvalArgs=['run_checks','try_faults'].includes(name)?{...args,command:specialistPolicyCommand(name,args,{workspace:cwd})}:args;
+        const approvalArgs=['run_checks','try_faults'].includes(name)?{...args,command:specialistPolicyCommand(name,args,{workspace:folder})}:args;
         await approval(bot,run,name,approvalArgs,signal);
         q("UPDATE runs SET status='running' WHERE id=?").run(runId);
         scopedDispatch(runId);
-        return executeTool(bot,name,args,{signal,openBubblesAuthority,bindings:available.bindings,availableTools:available.tools,connectorErrors:available.errors,runId,
+        return executeTool(bot,name,args,{signal,folder,note:text=>addMessage(run.thread,'system','note',text,runId),openBubblesAuthority,bindings:available.bindings,availableTools:available.tools,connectorErrors:available.errors,runId,
           // A coordinator that has not looked since the task changed files would instruct it from an
           // old picture (after a restart, for example). It gets the present state first.
           sendChildContext:args=>{
@@ -1299,7 +1301,9 @@ function askFromWorker(bot,run,{to,task,context='',executionScope,completionDesc
   try{compileRequiredCompletion(executionScope,completionDescriptor);}catch(e){return {status:'setup_hold',hold:true,knownNonexecution:true,code:e.code,error:e.message};}
   const matches=q('SELECT id,name,tools FROM bots').all().filter(b=>String(b.id)===String(to).replace(/^#/,'')||b.name.toLowerCase()===String(to).toLowerCase());
   if(matches.length!==1)throw new Error('Choose a worker by its exact name or ID');
-  const target=matches[0];const completionOwnedRoot=path.join(DATA_DIR,'bots',String(target.id),'artifacts');
+  const target=matches[0];const ownArtifacts=path.join(DATA_DIR,'bots',String(target.id),'artifacts');
+  // Work for a project may be delivered in the folder of the project.
+  const completionOwnedRoot=run.work_folder?[ownArtifacts,run.work_folder]:ownArtifacts;
   // One project per task (owner's rule): delegation stays in the project the task already works in.
   {const conflict=projectConflict(q,run.id,target.id);if(conflict)return{status:'setup_hold',hold:true,knownNonexecution:true,code:'project_scope',target:{id:target.id,name:target.name},error:`${target.name} belongs to the ${conflict.targetProject} project, but this task's work is already in the ${conflict.project} project. Choose a worker in ${conflict.project} or one with no project, for example one of the available workers listed here. No child was created.`,available:alternativeWorkers(q,conflict.projectId,target.id)};}
   if(executionScope==='execution'){

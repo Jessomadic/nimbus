@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import {broadcast} from '../events.js';
 import {redact} from '../redact.js';
 import {checkpoint,event} from './journal.js';
+import {inOwnChat} from './chat-key.js';
 
 // Only user-owned assignments in this exact chat receive implicit context.
 export function contextTarget(botId,thread){
@@ -42,7 +43,7 @@ export function queueExplicitRunContext(id,input){
       const run=q('SELECT * FROM runs WHERE id=?').get(runId);
       if(!run)fail(404,'Run not found');
       if(run.parent_run!==null||run.depth!==0||!['api','user','the user','lumos'].includes(run.source)||
-        run.thread!=='bot:'+run.bot_id||!q('SELECT id FROM bots WHERE id=?').get(run.bot_id)||
+        !inOwnChat(run)||!q('SELECT id FROM bots WHERE id=?').get(run.bot_id)||
         q('SELECT 1 FROM tool_development_stages WHERE run_id=?').get(runId))fail(409,'Target must be an ordinary top-level private-chat run');
       if(!['queued','routing','running','waiting_local','waiting_cloud','waiting_approval','waiting_input','waiting_tool'].includes(run.status)||run.ended_at!==null)fail(409,'Run status is not eligible for context: '+run.status);
       let state;try{state=run.checkpoint?JSON.parse(run.checkpoint):null;}catch{fail(409,'Run checkpoint is invalid');}

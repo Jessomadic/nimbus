@@ -62,7 +62,10 @@ import { registerRuntimeRoutes } from './runtime/http.js';
 import { watchPool } from './runtime/server-pool.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
-import {listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
+import {isChatKey,chatOwner,threadRow,listThreads,openChats,createThread,changeThread,deleteThread,nameThread,redactTitles} from './runtime/threads.js';
+import {addAgent,forgetAgent} from './runtime/project-team.js';
+import {readNotes,writeNotes,notesKey,projectFiles,NOTES_MAX} from './runtime/project-context.js';
+import {getProject,completeProjects,listProjects,createProject,updateProject,deleteProject,addMembers,removeMember,setBotProject,assertNotProjectLead,assertLeadChangeAllowed} from './runtime/projects.js';
 import {resolveOrchestrator} from './runtime/orchestrator.js';
 import {directLocal,secureRequest,requestIp,sameOriginRequest} from './runtime/network.js';
 import {SessionStore,LoginThrottle} from './runtime/auth.js';
@@ -164,14 +167,16 @@ function state(req) {
   for (const b of bots) b.plugins = botPlugins[b.id] || [];
   const installed = q('SELECT id FROM plugins').all().map((r) => r.id);
   const sideOrder = JSON.parse(getSetting('side_order') || 'null'); // custom sidebar order, or null = most recent first
-  return { event_seq: eventSequence(), sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+  return { event_seq: eventSequence(), sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), threads:listThreads(), openChats:openChats(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
 
 function postToThread(thread, text, files = [], mode='context') {
-  if(!/^(bot|room):\d+$/.test(thread))throw Object.assign(new Error('Unknown chat'),{statusCode:400});
-  if(thread.startsWith('bot:')&&isLocalSlash(text)){
+  if(!isChatKey(thread))throw Object.assign(new Error('Unknown chat'),{statusCode:400});
+  const own=chatOwner(thread),row=threadRow(thread);
+  if(thread.startsWith('t:')&&!row)throw Object.assign(new Error('This thread does not exist any more'),{statusCode:404});
+  if(own&&isLocalSlash(text)){
     if(files.length)throw Object.assign(new Error('Send slash commands without attachments.'),{statusCode:400});
-    const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(Number(thread.slice(4))));
+    const bot=parseBot(q('SELECT * FROM bots WHERE id=?').get(own));
     if(!bot)throw Object.assign(new Error('Unknown worker'),{statusCode:404});
     const message=addMessage(thread,'user','text',text);
     // The reply is posted after the request transaction commits; no model turn starts.
@@ -183,12 +188,13 @@ function postToThread(thread, text, files = [], mode='context') {
   }
   if(/^\/compact\s*$/i.test(text)){
     if(files.length)throw Object.assign(new Error('Send /compact without attachments.'),{statusCode:400});
-    const result=compactConversation({query:q,botId:Number(thread.slice(4)),thread,dataDir:DATA_DIR,settings:config().context});
+    const result=compactConversation({query:q,botId:own,thread,dataDir:DATA_DIR,settings:config().context});
     const message=addMessage(thread,'user','text',text);
     addMessage(thread,'system','note',result.changed?`Context compacted: ${result.beforeCharacters.toLocaleString()} → ${result.afterCharacters.toLocaleString()} characters. All user instructions remain. Full history and retained checkpoints were archived; exact tool evidence remains retrievable. Archive: ${result.archive}`:'Context already fits the configured budget. No history was removed.');
     return message;
   }
   const msg = addMessage(thread, 'user', 'text', text, null, files);
+  if(row){nameThread(thread,msg.body||files[0]?.name);if(row.archived_at)changeThread(row.id,{archived:false});}
   // Attachments are shared host paths available through Nimbus tools.
   if (files.length) text = `${text || 'See the attached files.'}\n\nAttached files (use view_image for pixels; read_file or shell for other formats):\n` + files.map((f) => `- ${uploadPath(f)} (${f.type || 'file'}, ${f.size} bytes)`).join('\n');
   const dispatch=(botId,source='user')=>{
@@ -198,8 +204,8 @@ function postToThread(thread, text, files = [], mode='context') {
       addMessage(thread,'system','note',`Context added to task #${target.id}. It will be read at the next model step; current work continues.`,target.id);
     }else runBot({botId,thread,prompt:text,source,originMessageId:msg.id});
   };
-  if (thread.startsWith('bot:')) {
-    dispatch(Number(thread.slice(4)));
+  if (own) {
+    dispatch(own);
   } else if (thread.startsWith('room:')) {
     const roomId = Number(thread.slice(5));
     const room = q('SELECT * FROM rooms WHERE id=?').get(roomId);
@@ -225,15 +231,19 @@ registerRuntimeRoutes({route,body,json,isAdmin:req=>adminAuth(req),ownerRequest:
 const {registerDocumentRoutes}=await import('./runtime/documents.js');
 const {workspaceDownload}=await import('./runtime/download-path.js');
 registerDocumentRoutes({route,body,json,db});
-route('GET','/api/bots/:id/download',(req,res,p,url)=>{
-  if(!/^\d+$/.test(p.id)||!q('SELECT id FROM bots WHERE id=?').get(p.id))return json(res,404,{error:'not found'});
-  const file=workspaceDownload(botDir(Number(p.id)),url.searchParams.get('path')||'');
-  if(!file)return json(res,404,{error:'not found'});
+// Always as a download, never shown: what agents write is not run in the page.
+function sendDownload(res,file){
   const name=path.basename(file).replace(/[\x00-\x1f\x7f]/g,'')||'download';
   res.writeHead(200,{'content-type':'application/octet-stream','content-length':fs.statSync(file).size,
     'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(name),
     'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"});
   const stream=fs.createReadStream(file);stream.on('error',()=>res.destroy());stream.pipe(res);
+}
+route('GET','/api/bots/:id/download',(req,res,p,url)=>{
+  if(!/^\d+$/.test(p.id)||!q('SELECT id FROM bots WHERE id=?').get(p.id))return json(res,404,{error:'not found'});
+  const file=workspaceDownload(botDir(Number(p.id)),url.searchParams.get('path')||'');
+  if(!file)return json(res,404,{error:'not found'});
+  sendDownload(res,file);
 });
 route('GET','/health',(req,res)=>json(res,200,directLocal(req)?{ok:true,version:'0.2.0',pid:process.pid,startedAt,sourceHash:bootSourceHash,lumosConnected:lumos.status().ready}:{ok:true}));
 // Web Bot Auth key directory: the public keys Nimbus's agents sign requests with,
@@ -309,6 +319,15 @@ route('GET', '/api/threads/:thread/messages', (req, res, p, url) => {
   res.setHeader('x-nimbus-seq', String(eventSequence()));
   json(res, 200, rows);
 });
+
+// ---------- threads: further chats with the same agent (runtime/threads.js) ----------
+route('POST','/api/threads',async(req,res)=>{
+  const input=await body(req);
+  if(Number(input.botId)===config().lumos.botId)return json(res,400,{error:'Lumos has one conversation'});
+  const thread=createThread(input.botId,input.title);broadcast('state_changed',{});json(res,201,{key:'t:'+thread.id,thread});
+});
+route('PATCH','/api/threads/:id',async(req,res,p)=>{const thread=changeThread(p.id,await body(req));broadcast('state_changed',{});json(res,200,{thread});});
+route('DELETE','/api/threads/:id',(req,res,p)=>{deleteThread(p.id,{stop:stopRun});broadcast('state_changed',{});json(res,200,{ok:true});});
 
 route('POST','/api/admin/runs/:id/context',async(req,res,p)=>{
   if(!sameOriginRequest(req))return json(res,403,{error:'Same origin required'});
@@ -479,27 +498,36 @@ route('DELETE', '/api/bots/:id', (req, res, p) => {
   assertNotProjectLead(p.id);
   const coordinator=q("SELECT id FROM bots WHERE id=? AND template='orchestrator'").get(Number(p.id));
   if(coordinator&&q('SELECT id FROM bots WHERE parent_bot_id=? LIMIT 1').get(coordinator.id))return json(res,409,{error:'Reassign this coordinator’s team before deleting it'});
-  q('UPDATE bots SET parent_bot_id=NULL WHERE parent_bot_id=?').run(p.id);
-  q('DELETE FROM bots WHERE id=?').run(p.id);
-  q('DELETE FROM room_members WHERE bot_id=?').run(p.id);
-  q('DELETE FROM routines WHERE bot_id=?').run(p.id);
+  forgetAgent(Number(p.id));
   broadcast('state_changed', {});
   json(res, 200, { ok: true });
 });
 // ---------- agent projects (owner-facing folders; see runtime/projects.js) ----------
 route('POST','/api/projects',async(req,res)=>{
   const input=await body(req);
-  const project=createProject(input,{createOrchestrator:(name,parentId)=>{
-    const t=TEMPLATES.find(x=>x.id==='orchestrator');if(!t)throw Object.assign(new Error('Orchestrator profile unavailable'),{statusCode:500});
-    validateCoordinatorFields(null,{template:t.id,parent_bot_id:parentId});
-    const id=insertTemplateBot(t,parentId);q('UPDATE bots SET name=? WHERE id=?').run(name,id);return id;
-  }});
+  const project=createProject(input,{checkLead:parentId=>validateCoordinatorFields(null,{template:'orchestrator',parent_bot_id:parentId})});
   broadcast('state_changed',{});json(res,200,project);
 });
+route('POST','/api/projects/complete',async(req,res)=>{const {apply=false,main=false}=await body(req),result=completeProjects({apply:apply===true,main:main===true});if(result.applied)broadcast('state_changed',{});json(res,200,result);});
 route('PATCH','/api/projects/:id',async(req,res,p)=>{const project=updateProject(p.id,await body(req));broadcast('state_changed',{});json(res,200,project);});
+// What all threads of a project share: its notes and its folder.
+route('GET','/api/projects/:id/notes',(req,res,p)=>{const project=getProject(p.id);json(res,200,{text:readNotes(project.id),key:notesKey(project.id),max:NOTES_MAX});});
+route('PUT','/api/projects/:id/notes',async(req,res,p)=>{
+  const project=getProject(p.id),{text,was}=await body(req);
+  if(typeof text!=='string'||text.length>60000)return json(res,400,{error:'Notes are text of up to 60,000 characters'});
+  // Its Orchestrator writes here too: what was changed in the meantime is never overwritten unseen.
+  if(typeof was==='string'&&was!==readNotes(project.id))return json(res,409,{error:'The notes were changed in the meantime',text:readNotes(project.id)});
+  json(res,200,{text:writeNotes(project.id,text)});broadcast('state_changed',{});
+});
+route('GET','/api/projects/:id/files',async(req,res,p)=>{const project=getProject(p.id);json(res,200,{folder:project.working_dir,...await projectFiles(project.working_dir)});});
+route('GET','/api/projects/:id/file',(req,res,p,url)=>{
+  const project=getProject(p.id),file=project.working_dir&&workspaceDownload(project.working_dir,url.searchParams.get('path')||'');
+  if(!file)return json(res,404,{error:'not found'});
+  sendDownload(res,file);
+});
 route('POST','/api/projects/:id/members',async(req,res,p)=>{const project=addMembers(p.id,(await body(req)).bot_ids);broadcast('state_changed',{});json(res,200,project);});
 route('DELETE','/api/projects/:id/members/:botId',(req,res,p)=>{const project=removeMember(p.id,p.botId);broadcast('state_changed',{});json(res,200,project);});
-route('DELETE','/api/projects/:id',async(req,res,p)=>{const input=await body(req),result=deleteProject(p.id,{deleteOrchestrator:input.delete_orchestrator===undefined?false:input.delete_orchestrator});broadcast('state_changed',{});json(res,200,result);});
+route('DELETE','/api/projects/:id',async(req,res,p)=>{const input=await body(req),result=deleteProject(p.id,{deleteOrchestrator:input.delete_orchestrator===undefined?false:input.delete_orchestrator,deleteTeam:input.delete_team===undefined?false:input.delete_team,stop:stopRun});broadcast('state_changed',{});json(res,200,result);});
 // ---------- bot computers ----------
 const viewerUrl = (port) => { const u = new URL(agentConfig().url); return `http://${u.hostname}:${port}/`; };
 route('GET', '/api/bots/:id/files', (req,res,p) => {
@@ -514,11 +542,7 @@ route('GET','/api/bots/:id/file',(req,res,p,url)=>{
   if(!/^\d+$/.test(p.id)||!q('SELECT id FROM bots WHERE id=?').get(p.id))return json(res,404,{error:'not found'});
   const file=workspaceDownload(botDir(Number(p.id)),url.searchParams.get('path')||'');
   if(!file)return json(res,404,{error:'not found'});
-  const name=path.basename(file).replace(/[\x00-\x1f\x7f]/g,'')||'download';
-  res.writeHead(200,{'content-type':'application/octet-stream','content-length':fs.statSync(file).size,
-    'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(name),
-    'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"});
-  const stream=fs.createReadStream(file);stream.on('error',()=>res.destroy());stream.pipe(res);
+  sendDownload(res,file);
 });
 
 route('GET', '/api/bots/:id/memory', (req, res, p) => json(res, 200, { text: fs.readFileSync(path.join(botDir(p.id), 'MEMORY.md'), 'utf8') }));
@@ -527,10 +551,12 @@ route('PUT', '/api/bots/:id/memory', async (req, res, p) => {
   broadcast('state_changed', {});
   json(res, 200, { ok: true });
 });
-route('POST', '/api/bots/:id/reset', (req, res, p) => {
-  q('DELETE FROM sessions WHERE bot_id=?').run(p.id);
-  q('DELETE FROM worker_history WHERE bot_id=?').run(p.id);
-  addMessage('bot:' + p.id, 'system', 'note', 'Started a fresh conversation. Memory is kept.');
+// With a thread only that chat starts afresh. Without one, all conversations of the agent do.
+route('POST', '/api/bots/:id/reset', async (req, res, p) => {
+  const {thread}=await body(req);
+  if(thread!==undefined&&chatOwner(thread)!==Number(p.id))return json(res,400,{error:'This chat belongs to another agent'});
+  for(const table of ['sessions','worker_history'])thread===undefined?q(`DELETE FROM ${table} WHERE bot_id=?`).run(p.id):q(`DELETE FROM ${table} WHERE bot_id=? AND thread=?`).run(p.id,thread);
+  addMessage(thread ?? 'bot:' + p.id, 'system', 'note', 'Started a fresh conversation. Memory is kept.');
   json(res, 200, { ok: true });
 });
 
@@ -544,18 +570,6 @@ route('GET', '/api/marketplace', (req,res) => {
     plugins:PLUGINS.map(p=>({...publicPlugin(p),installed:p.kind==='builtin'||installed.has(p.id)})),connectors:[]});
 });
 // Shared by the marketplace add route and project creation (a new Project Orchestrator).
-function insertTemplateBot(t, parentId) {
-  const r = q('INSERT INTO bots (name, role, instructions, color, effort, shape, template, approval_rules, model, default_model, tools,parent_bot_id,display_group) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(t.name, t.role, t.instructions, t.color, t.effort, t.shape, t.id, JSON.stringify(t.approval_rules),t.model||'auto',t.default_model||'',JSON.stringify(t.tools),parentId,defaultDisplayGroup(t.id));
-  const id = Number(r.lastInsertRowid);
-  for (const rt of t.routines || []) q('INSERT INTO routines (bot_id, cron, prompt) VALUES (?,?,?)').run(id, rt.cron, rt.prompt);
-  const installed = new Set(q('SELECT id FROM plugins').all().map((x) => x.id));
-  for (const pid of t.plugins || []) {
-    const pl = PLUGINS.find((x) => x.id === pid);
-    if (pl && (pl.kind === 'builtin' || installed.has(pid))) q('INSERT OR IGNORE INTO bot_plugins VALUES (?,?)').run(id, pid);
-  }
-  return id;
-}
 route('POST', '/api/templates/:id/add', async (req, res, p) => {
   const t = TEMPLATES.find((x) => x.id === p.id);
   if (!t) return json(res, 404, { error: 'not found' });
@@ -563,7 +577,7 @@ route('POST', '/api/templates/:id/add', async (req, res, p) => {
   const parent=specified!==undefined?{id:specified}:t.parent_profile==='orchestrator'?{id:coordinatorParent()}:t.parent_profile?q('SELECT id FROM bots WHERE template=? ORDER BY id LIMIT 1').get(t.parent_profile):null;
   validateParentLink(null,parent?.id??null,q('SELECT id,parent_bot_id FROM bots').all());
   validateCoordinatorFields(null,{template:t.id,parent_bot_id:parent?.id||null});
-  const id=insertTemplateBot(t,parent?.id||null);
+  const id=addAgent(t,{parentId:parent?.id||null});
   json(res, 200, saveBot(id, {}));
 });
 route('POST', '/api/plugins/:id', async (req, res, p) => {
@@ -750,6 +764,7 @@ route('POST', '/api/messages/:id/redact', async (req, res, p) => {
       q(`UPDATE ${table} SET ${col}=? WHERE id=?`).run(row.v.split(secret).join(MASK).split(esc).join(MASK), row.id);
     }
   }
+  redactTitles(secret,MASK,{thread:m.thread,before:m.body,after:m.body.split(secret).join(MASK)});
   let files = 0;
   for(const [table,column,idColumn] of [['runs','checkpoint','id'],['run_context','prompt','id'],['task_events','body','id'],['tool_calls','args','id'],['tool_calls','result','id']]) {
     for(const row of q(`SELECT ${idColumn} AS id,${column} AS value FROM ${table} WHERE ${column} LIKE ? ESCAPE '\\'`).all(like))

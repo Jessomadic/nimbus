@@ -166,10 +166,11 @@ export async function execute(name,args={},ctx={}){
   }
   if(name==='file_manifest')return manifest(local(ctx,args.path),{recursive:args.recursive!==false,hash:args.hash!==false,maxFiles:bounded(args.maxFiles,250,1,1000),maxHashBytes:bounded(args.maxHashBytes,16777216,1,67108864),maxEntries:bounded(args.maxEntries,10000,1,20000),signal:ctx.signal});
   if(name==='artifact_inventory'){
-    const target=local(ctx,args.path||'artifacts'),relative=path.relative(path.resolve(ctx.workspace),target);
+    const own=ctx.home||ctx.workspace;
+    const target=path.resolve(own,args.path||'artifacts'),relative=path.relative(path.resolve(own),target);
     if(relative.startsWith('..')||path.isAbsolute(relative))throw new Error('Artifact inventory stays in this worker workspace');
     if(!fs.existsSync(target))return{root:target,files:[],note:'This worker has not saved artifacts in that directory'};
-    const real=fs.realpathSync(target),realRoot=fs.realpathSync(ctx.workspace),realRelative=path.relative(realRoot,real);if(realRelative.startsWith('..')||path.isAbsolute(realRelative))throw new Error('Artifact directory resolves outside this worker workspace');
+    const real=fs.realpathSync(target),realRoot=fs.realpathSync(own),realRelative=path.relative(realRoot,real);if(realRelative.startsWith('..')||path.isAbsolute(realRelative))throw new Error('Artifact directory resolves outside this worker workspace');
     return manifest(target,{maxFiles:bounded(args.maxFiles,200,1,500),signal:ctx.signal});
   }
   if(name==='task_history'){

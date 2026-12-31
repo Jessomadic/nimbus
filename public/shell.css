@@ -46,8 +46,8 @@
 .home-card { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 14px 12px 10px; border: 1px solid var(--line); border-radius: var(--r-lg); background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 98.5%, #fff), var(--panel)); box-shadow: var(--sh-1); overflow-wrap: anywhere; }
 .home-card.wide { grid-column: 1 / -1; }
 .home-card.urgent { border-color: color-mix(in srgb, var(--warn) 65%, var(--line)); }
-.home-card h3 { display: flex; align-items: center; gap: 6px; margin: 0 6px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
-.home-card.urgent h3 { color: var(--warn); }
+.home-card > h3 { display: flex; align-items: center; gap: 6px; margin: 0 6px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.home-card.urgent > h3 { color: var(--warn); }
 .home-row { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; padding: 7px 6px; border-radius: 10px; text-align: left; }
 .home-row:hover { background: var(--hover); }
 .hr-meta { display: flex; flex-direction: column; flex: 1; min-width: 0; }

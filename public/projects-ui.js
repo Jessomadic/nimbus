@@ -21,13 +21,16 @@ export function createProjectsUI(c) {
   // ----- sidebar -----
   const expandedKey = id => 'project:' + id;
   function isExpanded(p) { return !!c.query() || c.revealed.has(expandedKey(p.id)) || c.prefs().collapsed[expandedKey(p.id)] !== true; }
+  // The team is folded away until it is opened, searched for, or one of its agents' own chats is open.
+  const teamKey = id => 'team:' + id;
+  function teamOpen(p, members) { return !!c.query() || c.prefs().collapsed[teamKey(p.id)] === false || members.some(i => i.key === c.threadKey() && i.key !== 'bot:' + p.orchestrator_bot_id); }
   function counts(list) {
     const keys = new Set(list.map(i => i.key));
     return {
       working: list.filter(i => ACTIVE.includes(i.state)).length,
       waiting: list.filter(i => WAITING.test(i.state)).length,
       queued: list.filter(i => i.state === 'queued').length,
-      unread: list.filter(i => c.unreadThread(i.key)).length,
+      unread: list.reduce((n, i) => n + (c.unreadThread(i.key) ? 1 : 0) + c.threadsUnread(i), 0),
       approvals: (c.state().approvals || []).filter(a => keys.has(a.thread) || keys.has('bot:' + a.bot_id)).length
     };
   }
@@ -50,23 +53,25 @@ export function createProjectsUI(c) {
     const withKnown = ordered.map(i => ({...i, parentKnown: !!(i.parent && known.has(i.parent))}));
     const nameMatch = !!query && p.name.toLowerCase().includes(query);
     const matches = query ? withKnown.filter(i => nameMatch || i.name.toLowerCase().includes(query)) : withKnown;
-    if (query && !matches.length) return '';
+    if (query && !matches.length && !c.projectRows(p)) return '';
     const visibleKeys = new Set(matches.map(i => i.key));
     if (query) for (const m of matches) { let parent = m.parent; const seen = new Set(); while (parent && known.has(parent) && !seen.has(parent)) { seen.add(parent); visibleKeys.add(parent); parent = withKnown.find(i => i.key === parent)?.parent; } }
     const rows = hierarchyRows(withKnown).filter(i => !query || visibleKeys.has(i.key));
     const expanded = archived ? (!!query || c.revealed.has(expandedKey(p.id)) || c.prefs().collapsed[expandedKey(p.id)] === false) : isExpanded(p);
-    const n = counts(members), current = members.some(i => i.key === c.threadKey()), bs = badges(n, current), bodyId = 'side-project-' + p.id;
+    const n = counts(members), current = c.projectOf(c.threadKey()) === p.id, bs = badges(n, current), bodyId = 'side-project-' + p.id;
     const label = `${p.name}, ${members.length} ${members.length === 1 ? 'agent' : 'agents'}${bs.length ? ', ' + bs.map(b => b.text).join(', ') : ''}`;
     return `<section class="side-display-group side-project ${expanded ? 'expanded' : 'collapsed'}" ${archived ? 'data-project-archived' : 'data-project'}="${p.id}" data-display-section="project:${p.id}" style="--project-color:${esc(colorOf(p))}">
       <div class="side-project-head">
         <button type="button" class="side-project-chevron" data-project-toggle="${p.id}" aria-expanded="${expanded}" aria-controls="${bodyId}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${esc(p.name)}, ${members.length} agents" ${query ? 'aria-disabled="true"' : ''}>${c.ICON.chevron}</button>
-        <button type="button" class="side-project-open" data-open="bot:${p.orchestrator_bot_id}" aria-label="Open ${esc(label)}. Opens the project's Orchestrator chat." title="Open the Orchestrator for ${esc(p.name)}">
+        <button type="button" class="side-project-open" data-open-project="${p.id}" ${c.openPage() === p.id ? 'aria-current="page"' : ''} aria-label="Open the project ${esc(label)}" title="Open ${esc(p.name)}">
           <span class="side-project-dot" aria-hidden="true"></span><span class="side-project-name">${esc(p.name)}</span><span class="side-group-count" aria-hidden="true">${members.length}</span>
           ${bs.length ? `<span class="side-group-badges" aria-hidden="true">${bs.map(b => `<span class="side-group-badge side-badge-${b.kind}" data-project-badge="${b.kind}">${esc(b.text)}</span>`).join('')}</span>` : ''}
         </button>
         <button type="button" class="side-project-more" data-project-menu="${p.id}" aria-haspopup="menu" aria-label="Actions for project ${esc(p.name)}" title="Project actions">${DOTS}</button>
       </div>
-      <div class="side-group-members" id="${bodyId}" data-project-body="${p.id}" ${expanded ? '' : 'hidden'}>${rows.map(i => row(i, p, query && !matches.some(m => m.key === i.key))).join('')}</div>
+      <div class="side-group-members" id="${bodyId}" data-project-body="${p.id}" ${expanded ? '' : 'hidden'}><div class="side-project-threads" role="group" aria-label="Threads of ${esc(p.name)}">${c.projectRows(p)}</div>
+        ${rows.length ? `<button type="button" class="side-team-head" data-project-team="${p.id}" aria-expanded="${teamOpen(p, members)}" aria-controls="side-team-${p.id}" ${query ? 'aria-disabled="true"' : ''}>${c.ICON.chevron}<span>Team</span><span class="side-group-count" aria-hidden="true">${members.length}</span></button>
+        <div id="side-team-${p.id}" data-project-team-body="${p.id}" ${teamOpen(p, members) ? '' : 'hidden'}>${rows.map(i => row(i, p, query && !matches.some(m => m.key === i.key))).join('')}</div>` : ''}</div>
     </section>`;
   }
   function compose(agentSections, roomSections, items) {
@@ -90,12 +95,12 @@ export function createProjectsUI(c) {
     if (!b?.project_id) return null;
     const p = find(b.project_id);
     if (!p) return null;
-    return p.orchestrator_bot_id === b.id ? {project: p, sub: 'Orchestrator for ' + p.name} : {project: p, crumb: p.name};
+    return {project: p, crumb: p.name};
   }
   function headTitle(b, nameHtml) {
     const info = headInfo(b);
     if (!info) return nameHtml;
-    return `<span class="title-stack">${info.crumb ? `<span class="title-crumb">${esc(info.crumb)} <span aria-hidden="true">›</span></span>` : ''}${nameHtml}${info.sub ? `<span class="title-sub">${esc(info.sub)}</span>` : ''}</span>`;
+    return `<span class="title-stack">${info.crumb ? `<span class="title-crumb" data-open-project="${info.project.id}" title="Open the project">${esc(info.crumb)} <span aria-hidden="true">›</span></span>` : ''}${nameHtml}${info.sub ? `<span class="title-sub">${esc(info.sub)}</span>` : ''}</span>`;
   }
 
   // ----- membership actions -----
@@ -122,7 +127,7 @@ export function createProjectsUI(c) {
   function openProjectMenu(anchor, id) {
     const p = find(id);
     if (!p) return;
-    c.popover(anchor, [['project-open:' + p.id, 'Open Orchestrator', c.ICON.compose], ['project-settings:' + p.id, 'Project settings', c.ICON.gear], ['project-new-agent:' + p.id, 'New agent in this project', c.ICON.plus]]);
+    c.popover(anchor, [['project-open:' + p.id, 'Open project', FOLDER], ['project-thread:' + p.id, 'New thread in this project', c.ICON.plus], ['project-settings:' + p.id, 'Project settings', c.ICON.gear], ['project-new-agent:' + p.id, 'New agent in this project', c.ICON.plus]]);
     document.querySelector('.popover button')?.focus();
   }
   // Handles toggles and popover actions; returns true when the click was consumed.
@@ -134,6 +139,12 @@ export function createProjectsUI(c) {
       prefs.collapsed[key] = t.getAttribute('aria-expanded') === 'true'; c.revealed.delete(key); c.savePrefs(); c.renderSide();
       document.querySelector(`[data-project-toggle="${t.dataset.projectToggle}"]`)?.focus({preventScroll: true}); return true;
     }
+    if (t.hasAttribute('data-project-team')) {
+      if (c.query()) return true;
+      prefs.collapsed[teamKey(t.dataset.projectTeam)] = t.getAttribute('aria-expanded') === 'true'; c.savePrefs(); c.renderSide();
+      document.querySelector(`[data-project-team="${t.dataset.projectTeam}"]`)?.focus({preventScroll: true}); return true;
+    }
+    if (t.dataset.openProject) { c.openProject(Number(t.dataset.openProject)); return true; }
     if (t.hasAttribute('data-unassigned-toggle') || t.hasAttribute('data-archived-toggle')) {
       if (c.query()) return true;
       const key = t.hasAttribute('data-archived-toggle') ? 'archived' : 'unassigned', isOpen = t.getAttribute('aria-expanded') === 'true';
@@ -146,7 +157,8 @@ export function createProjectsUI(c) {
   function action(act) {
     if (act === 'new-project') { projectModal(null); return true; }
     const [name, a, b] = String(act).split(':');
-    if (name === 'project-open') { const p = find(a); if (p) c.openThread('bot:' + p.orchestrator_bot_id); return true; }
+    if (name === 'project-open') { c.openProject(Number(a)); return true; }
+    if (name === 'project-thread') { const p = find(a); if (p) c.newThread(c.bot(p.orchestrator_bot_id)); return true; }
     if (name === 'project-settings') { projectModal(find(a)); return true; }
     if (name === 'project-new-agent') { c.botModal(null, {projectId: Number(a)}); return true; }
     if (name === 'project-move') { const id = Number(a), target = b === 'none' ? null : Number(b); run(() => moveAgents([id], target), () => { if (target !== null) c.revealed.add(expandedKey(target)); c.renderSide(); }); return true; }
@@ -179,19 +191,21 @@ export function createProjectsUI(c) {
       <form id="pf" novalidate>
       <label class="field">Name<input id="pf-name" value="${esc(project?.name || '')}" maxlength="80" placeholder="e.g. Marketing site" required></label>
       <label class="field">Brief<textarea id="pf-brief" rows="4" maxlength="4000" placeholder="What this project is for. Every agent in it sees this.">${esc(project?.brief || '')}</textarea></label>
-      <label class="field">Working folder (optional)<input id="pf-dir" value="${esc(project?.working_dir || '')}" placeholder="C:\\Projects\\Site" autocomplete="off" spellcheck="false"><span class="hint">An existing absolute Windows folder. Shown to the project's agents as context only; it does not grant file access.</span></label>
+      <label class="field">Folder<input id="pf-dir" value="${esc(project?.working_dir || '')}" placeholder="C:\\Projects\\Site" autocomplete="off" spellcheck="false"><span class="hint">The tasks of this project work here. ${isNew ? 'Leave it empty and Nimbus makes a new folder.' : 'Tasks that already run keep the folder they began in.'}</span></label>
       <div class="field"><span id="pf-color-label">Colour</span><div class="swatches" role="group" aria-labelledby="pf-color-label">${PROJECT_COLORS.map(x => `<button type="button" class="swatch" data-pcolor="${x}" style="background:${x}" aria-pressed="${x === color}" aria-label="Colour ${x}"></button>`).join('')}</div></div>
-      ${isNew ? `<fieldset class="field pf-lead"><legend>Orchestrator</legend>
+      ${isNew ? `<div class="field"><span>Team</span><span class="pf-static">Orchestrator, Builder, QA Engineer and Automation Engineer</span><span class="hint">Made for this project, with a memory of their own. The Orchestrator can add more specialised agents, and so can you.</span></div>
+      <details class="pf-more"><summary>More choices</summary><fieldset class="field pf-lead"><legend>Orchestrator</legend>
         <label class="pf-radio"><input type="radio" name="pf-lead" value="new" checked> <span>Create a new Orchestrator <small>named after the project, reporting to the main Orchestrator</small></span></label>
         <label class="pf-radio"><input type="radio" name="pf-lead" value="existing" ${coordinators.length ? '' : 'disabled'}> <span>Use an existing coordinator${coordinators.length ? '' : ' <small>(none available)</small>'}</span></label>
         <select id="pf-lead-existing" aria-label="Existing coordinator" ${coordinators.length ? '' : 'disabled'} hidden>${coordinators.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></fieldset>
       <fieldset class="field pf-members"><legend>Include unassigned agents</legend>${groups.length ? groups.map(({g, list}) => `<div class="pf-group"><b>${esc(g.label)}</b>${list.map(b => `<label class="pf-check"><input type="checkbox" data-member="${b.id}"> <span>${esc(b.name)}${b.role ? `<small>${esc(b.role)}</small>` : ''}</span></label>`).join('')}</div>`).join('') : '<span class="hint">Every agent is already in a project.</span>'}
-        <span class="hint">Agents whose parent is outside the project will report to the Project Orchestrator. Nothing else about them changes.</span></fieldset>`
-      : `<div class="field"><span>Orchestrator</span><span class="pf-static">${esc(leadBot?.name || 'Unknown')}</span><span class="hint">Open it from the project menu. ${project.member_ids.length} agents are in this project; drag agents in and out in the sidebar or use each agent's settings.</span></div>`}
+        <span class="hint">Agents whose parent is outside the project will report to the Project Orchestrator. Nothing else about them changes. A Builder, QA or Automation Engineer you choose here takes that place in the team.</span></fieldset></details>`
+      : `<div class="field"><span>Orchestrator</span><span class="pf-static">${esc(leadBot?.name || 'Unknown')}</span><span class="hint">${project.member_ids.length} agents are in this project; drag agents in and out in the sidebar or use each agent's settings.</span></div>`}
       <div class="pf-error" id="pf-error" role="alert" hidden></div>
       <div class="pf-confirm" id="pf-confirm" hidden>
-        <p><b>Delete “${esc(project?.name || '')}”?</b> The ${project ? project.member_ids.length : 0} agents in it are kept: their settings, memory and history do not change, and they become unassigned (reporting to the main Orchestrator).</p>
-        <label class="pf-check"><input type="checkbox" id="pf-del-lead"> <span>Also delete its Orchestrator${leadBot ? ` (${esc(leadBot.name)})` : ''}</span></label>
+        <p><b>Delete “${esc(project?.name || '')}”?</b> Its folder and files stay in any case.</p>
+        <label class="pf-radio"><input type="radio" name="pf-del" value="keep" checked> <span>Keep the ${project ? project.member_ids.length : 0} agents <small>with their chats, threads and memory; they stand under Unassigned agents</small></span></label>
+        <label class="pf-radio"><input type="radio" name="pf-del" value="team"> <span>Delete the team too <small>${project ? project.member_ids.map(x => esc(c.bot(x)?.name || '')).filter(Boolean).join(', ') : ''}, with all their chats and threads. This cannot be undone.</small></span></label>
         <div class="modal-foot"><button type="button" class="btn" id="pf-del-cancel">Keep project</button><button type="button" class="btn danger" id="pf-del-go">Delete project</button></div>
       </div>
       <div class="modal-foot" id="pf-foot">
@@ -208,12 +222,12 @@ export function createProjectsUI(c) {
       if (event.target.id === 'pf-delete') { el.querySelector('#pf-confirm').hidden = false; el.querySelector('#pf-foot').hidden = true; el.querySelector('#pf-del-cancel').focus(); return; }
       if (event.target.id === 'pf-del-cancel') { el.querySelector('#pf-confirm').hidden = true; el.querySelector('#pf-foot').hidden = false; return; }
       if (event.target.id === 'pf-del-go') {
-        try { await c.api('/api/projects/' + project.id, {method: 'DELETE', body: {delete_orchestrator: el.querySelector('#pf-del-lead').checked}}); c.closeModal(); await c.refreshState(); c.toast('Project deleted. Its agents are unassigned.'); }
+        try { await c.api('/api/projects/' + project.id, {method: 'DELETE', body: {delete_team: el.querySelector('[name="pf-del"]:checked').value === 'team'}}); c.closeModal(); if (c.openPage() === project.id) c.openHome(); await c.refreshState(); c.renderMain(); c.toast('Project deleted'); }
         catch (err) { error(err.message); }
         return;
       }
       if (event.target.id === 'pf-archive') {
-        try { await c.api('/api/projects/' + project.id, {method: 'PATCH', body: {archived: !project.archived_at}}); c.closeModal(); await c.refreshState(); }
+        try { await c.api('/api/projects/' + project.id, {method: 'PATCH', body: {archived: !project.archived_at}}); c.closeModal(); await c.refreshState(); if (c.openPage() === project.id) c.renderMain(); }
         catch (err) { error(err.message); }
       }
     });
@@ -228,13 +242,13 @@ export function createProjectsUI(c) {
           body.member_ids = [...el.querySelectorAll('[data-member]:checked')].map(x => Number(x.dataset.member));
           if (!body.working_dir) delete body.working_dir;
           const made = await c.api('/api/projects', {method: 'POST', body});
-          c.closeModal(); c.revealed.add(expandedKey(made.id)); await c.refreshState(); c.openThread('bot:' + made.orchestrator_bot_id);
+          c.closeModal(); c.revealed.add(expandedKey(made.id)); await c.refreshState(); c.openProject(made.id);
         } else {
-          await c.api('/api/projects/' + project.id, {method: 'PATCH', body}); c.closeModal(); await c.refreshState();
+          await c.api('/api/projects/' + project.id, {method: 'PATCH', body}); c.closeModal(); await c.refreshState(); if (c.openPage() === project.id) c.renderMain();
         }
       } catch (err) { error(err.message); }
     });
   }
 
-  return {visible, compose, headInfo, headTitle, click, action, moveMenu, moveAgents, botField, botValue, projectModal, find, run, expandedKey};
+  return {colorOf, visible, compose, headInfo, headTitle, click, action, moveMenu, moveAgents, botField, botValue, projectModal, find, run, expandedKey};
 }

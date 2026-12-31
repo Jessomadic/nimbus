@@ -14,6 +14,8 @@ import {hierarchyRows} from './team-tree.js';
 import {DISPLAY_GROUPS,defaultDisplayGroup} from './agent-groups.js';
 import {SIDEBAR_GROUPS,normalizeSidebarLayout,sidebarGroupAncestors} from './sidebar-layout.js';
 import {installSidebarDrag} from './sidebar-drag.js';
+import {createThreadsUI} from './threads-ui.js';
+import {createProjectPage} from './project-page.js';
 import {createProjectsUI} from './projects-ui.js';
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
@@ -43,6 +45,7 @@ const ICON = {
   gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.4-.9-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.4-.9a7 7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/>'),
   compose: svg('<path d="M12 20h8M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/>'),
+  doc: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>'),
   dots: svg('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 14),
   check: svg('<path d="m5 12 5 5 9-10"/>', 14),
@@ -107,7 +110,9 @@ const room = (id) => S.data?.rooms.find((r) => r.id === Number(id));
 // iMessage): it takes the agent's place in the list instead of standing beside it a second time.
 const ownChatAgent = (r) => { const b = r?.members.length === 1 ? bot(r.members[0]) : null; return b && b.name === r.name && !isRootOrchestrator(b) ? b : null; };
 const currentAgent = () => S.current?.type === 'bot' ? bot(S.current.id) : S.current?.type === 'room' ? ownChatAgent(room(S.current.id)) : null;
-const threadKey = () => S.current ? `${S.current.type}:${S.current.id}` : null;
+// A thread is a further chat of an agent: S.current stays that agent, only the key differs.
+const threadKey = () => !S.current ? null : S.current.thread ? 't:' + S.current.thread : `${S.current.type}:${S.current.id}`;
+const CHAT_KEY = /^(bot|room|t):\d+$/;
 function describeTool(tool,input={}){
   tool=String(tool||'Tool');input=input&&typeof input==='object'&&!Array.isArray(input)?input:{};
   if(['shell','exec_command','Bash'].includes(tool))return 'Run: '+String(input.command||'').slice(0,80);
@@ -297,13 +302,17 @@ function markAllThreadsRead(){
   document.querySelector('[data-act="mark-all-read"]')?.focus({preventScroll:true});
   toast('All chats marked as read');
 }
+// The name of a chat by its key, for lists and search results.
+function chatName(key){const thread=key.startsWith('t:')?threadsUI.find(key):null;return thread?(bot(thread.bot_id)?.name||'')+' › '+threadsUI.title(thread):(key.startsWith('bot:')?bot(key.slice(4)):room(key.slice(5)))?.name||'';}
+// The project a chat belongs to: that of its agent.
+function chatProject(key){if(!key)return null;const thread=key.startsWith('t:')?threadsUI.find(key):null;return bot(thread?thread.bot_id:key.startsWith('bot:')?key.slice(4):null)?.project_id??null;}
 function orchestratorAgents(){return(S.data?.bots||[]).filter(agent=>agent.template==='orchestrator');}
 function isRootOrchestrator(agent){return agent?.template==='orchestrator'&&agent.parent_bot_id==null;}
 function rootOrchestrator(){const agents=orchestratorAgents().filter(isRootOrchestrator);return agents.length===1?agents[0]:null;}
 function revealSidebarThread(key){
-  const list=$('.side-list'),item=list?[...list.querySelectorAll('.side-item')].find(row=>row.dataset.key===key):null;if(!list||!item)return;
+  const list=$('.side-list'),item=list?[...list.querySelectorAll('.side-item,.side-sub-item')].find(row=>row.dataset.key===key):null;if(!list||!item)return;
   if(item.classList.contains('fixed-root')){list.scrollTop=0;return;}
-  const bounds=list.getBoundingClientRect(),row=item.getBoundingClientRect(),fixed=list.querySelector('.side-orchestrator'),visibleTop=fixed?Math.max(bounds.top,fixed.getBoundingClientRect().bottom):bounds.top;
+  const bounds=list.getBoundingClientRect(),row=item.getBoundingClientRect(),fixed=list.querySelector('.side-orchestrator:not(.has-threads)'),visibleTop=fixed?Math.max(bounds.top,fixed.getBoundingClientRect().bottom):bounds.top;
   // Scroll this vertical list only; the mobile drawer can be offscreen without
   // moving the document, changing focus or disturbing the current draft.
   if(row.top<visibleTop)list.scrollTop-=visibleTop-row.top+4;
@@ -319,18 +328,19 @@ function sidebarItems(){
   if(Array.isArray(d.sideOrder)){const pos=new Map(d.sideOrder.map((key,index)=>[key,index]));items.sort((a,b)=>(pos.has(a.key)?pos.get(a.key):-1)-(pos.has(b.key)?pos.get(b.key):-1));}
   return items;
 }
+const sideMatch=item=>item.name.toLowerCase().includes(sideQuery)||threadsUI.matches(item,sideQuery);
 function sidebarGroup(group,members,children='',allMembers=members){
-  const key=threadKey(),known=new Map(members.map(item=>[item.key,item])),matches=members.filter(item=>!sideQuery||item.name.toLowerCase().includes(sideQuery)),visible=new Set(matches.map(item=>item.key));
+  const key=threadKey(),known=new Map(members.map(item=>[item.key,item])),matches=members.filter(item=>!sideQuery||sideMatch(item)),visible=new Set(matches.map(item=>item.key));
   if(sideQuery){for(const match of matches){let parent=match.parent;const visited=new Set();while(parent&&known.has(parent)&&!visited.has(parent)){visited.add(parent);visible.add(parent);parent=known.get(parent).parent;}}if(!matches.length&&!children)return '';}
   const expanded=!!sideQuery||revealedDisplayGroups.has(group.id)||sidebarPrefs.collapsed[group.id]!==true,bodyId='side-display-'+(group.id||'other');
-  const current=allMembers.find(item=>item.key===key),working=allMembers.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=allMembers.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=allMembers.filter(item=>item.state==='queued').length,unread=allMembers.filter(item=>unreadThread(item.key)).length;
+  const current=allMembers.find(item=>item.key===key),working=allMembers.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=allMembers.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=allMembers.filter(item=>item.state==='queued').length,unread=allMembers.reduce((n,item)=>n+(unreadThread(item.key)?1:0)+threadsUI.unreadIn(item),0);
   const ids=new Set(allMembers.map(item=>item.key)),approvals=S.data.approvals.filter(approval=>ids.has(approval.thread)||ids.has('bot:'+approval.bot_id)).length;
   const badges=[current?{kind:'current',text:'Current',label:'Current chat: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread',label:unread+' unread '+(unread===1?'thread':'threads')}:null].filter(Boolean);
   const unit=allMembers.every(item=>item.key.startsWith('room:'))&&group.id==='rooms'?'group chats':allMembers.some(item=>item.key.startsWith('room:')&&!item.agent)?'items':'agents',label=group.label+', '+allMembers.length+' '+unit+(badges.length?', '+badges.map(badge=>badge.label||badge.text).join(', '):'');
   const rows=hierarchyRows(members).filter(item=>!sideQuery||visible.has(item.key));
   return `<section class="side-display-group ${expanded?'expanded':'collapsed'} ${allMembers.length?'':'empty'}" data-display-section="${esc(group.id)}">
     <button type="button" class="side-group-heading" data-display-group="${esc(group.id)}" aria-expanded="${expanded}" aria-controls="${bodyId}" aria-label="${esc(label)}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':'title="Drag to move. Drop on another heading to nest. Alt + arrow keys also move groups."'}>
-      <span class="side-group-label">${ICON.chevron}<span>${esc(group.label)}</span><span class="side-group-count" aria-hidden="true">${allMembers.length}</span>${sideQuery?`<small>${allMembers.filter(item=>item.name.toLowerCase().includes(sideQuery)).length} matches</small>`:''}</span>
+      <span class="side-group-label">${ICON.chevron}<span>${esc(group.label)}</span><span class="side-group-count" aria-hidden="true">${allMembers.length}</span>${sideQuery?`<small>${allMembers.filter(sideMatch).length} matches</small>`:''}</span>
       ${badges.length?`<span class="side-group-badges" aria-hidden="true">${badges.map(badge=>`<span class="side-group-badge side-badge-${badge.kind}" data-group-badge="${badge.kind}">${esc(badge.text)}</span>`).join('')}</span>`:''}
     </button>
     <div class="side-group-members" id="${bodyId}" data-display-group-body="${esc(group.id)}" ${expanded?'':'hidden'}>${rows.map(item=>{
@@ -338,7 +348,7 @@ function sidebarGroup(group,members,children='',allMembers=members){
       return `<button class="side-item ${item.depth?'subagent':''} ${key===item.key?'active':''} ${unread?'unread':''} ${context?'search-context':''}" style="--worker-depth:${Math.min(item.depth,4)}" data-open="${item.key}" data-key="${item.key}" data-order-parent="${orderParent}" data-depth="${item.depth}" ${key===item.key?'aria-current="page"':''} ${unread?`aria-label="${esc(item.name)}, unread update"`:''}>
         <span class="av-wrap">${item.av}${item.state!=='idle'?`<span class="dot ${esc(item.state)}"></span>`:''}</span>
         <span class="meta"><span class="row1"><span class="name">${esc(item.name)}</span>${unread?'<span class="side-unread-dot" aria-hidden="true"></span>':''}<span class="time">${item.last?stamp(item.last.at):''}</span></span><span class="sub">${esc(item.last?(item.last.author==='user'?'You: ':'')+item.last.text:item.fallback||'Say hi')}</span>${externalParent?`<span class="side-parent-context">Subagent of ${esc(externalParent.name)}</span>`:''}</span>
-      </button>`;
+      </button>${threadsUI.rows(item)}`;
     }).join('')}${children?`<div class="side-group-children">${children}</div>`:''}</div>
   </section>`;
 }
@@ -350,10 +360,11 @@ function orchestratorRow(item,{ambiguous=false}={}){
   </button>`;
 }
 function sidebarOrchestrator(rootItem,items,sections){
-  const agents=items.filter(item=>!item.rootCandidate&&(item.agent||item.key.startsWith('bot:'))),branch=items.filter(item=>!item.rootCandidate),current=branch.find(item=>item.key===threadKey()),working=agents.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=agents.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=agents.filter(item=>item.state==='queued').length,unread=branch.filter(item=>unreadThread(item.key)).length;
+  const agents=items.filter(item=>!item.rootCandidate&&(item.agent||item.key.startsWith('bot:'))),branch=items.filter(item=>!item.rootCandidate),current=branch.find(item=>item.key===threadKey()),working=agents.filter(item=>['working','running','routing'].includes(item.state)).length,waiting=agents.filter(item=>/^waiting(?:_|$)|^(?:paused|needs_review)$/.test(item.state)).length,queued=agents.filter(item=>item.state==='queued').length,unread=branch.reduce((n,item)=>n+(unreadThread(item.key)?1:0)+threadsUI.unreadIn(item),0);
   const agentKeys=new Set(agents.map(item=>item.key)),roomKeys=new Set(branch.filter(item=>item.key.startsWith('room:')).map(item=>item.key)),approvals=S.data.approvals.filter(approval=>agentKeys.has('bot:'+approval.bot_id)||roomKeys.has(approval.thread)).length;
-  const badges=[current?{kind:'current',text:'Current: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread threads'}:null].filter(Boolean),expanded=!!sideQuery||revealedOrchestratorBranch||!sidebarPrefs.rootCollapsed,matches=sideQuery?branch.filter(item=>item.name.toLowerCase().includes(sideQuery)).length:0;
-  return `<div class="side-orchestrator" data-orchestrator-root>${orchestratorRow(rootItem)}<button type="button" class="side-orchestrator-toggle" data-orchestrator-toggle aria-expanded="${expanded}" aria-controls="side-orchestrator-team" aria-label="${expanded?'Collapse':'Expand'} subordinate team, ${agents.length} agents${badges.length?', '+badges.map(badge=>badge.text).join(', '):''}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':''}><span class="side-group-label">${ICON.chevron}<span>Team agents</span><span class="side-group-count" aria-hidden="true">${agents.length}</span>${sideQuery?`<small>${matches} ${matches===1?'match':'matches'}</small>`:''}</span>${badges.length?`<span class="side-group-badges" aria-hidden="true">${badges.map(badge=>`<span class="side-group-badge side-badge-${badge.kind}" data-orchestrator-badge="${badge.kind}">${esc(badge.text)}</span>`).join('')}</span>`:''}</button></div>
+  const badges=[current?{kind:'current',text:'Current: '+current.name}:null,working?{kind:'working',text:working+' working'}:null,waiting?{kind:'waiting',text:waiting+' waiting'}:null,queued?{kind:'queued',text:queued+' queued'}:null,approvals?{kind:'approval',text:approvals+(approvals===1?' approval':' approvals')}:null,unread?{kind:'unread',text:unread+' unread threads'}:null].filter(Boolean),expanded=!!sideQuery||revealedOrchestratorBranch||!sidebarPrefs.rootCollapsed,matches=sideQuery?branch.filter(sideMatch).length:0;
+  const threads=threadsUI.rows(rootItem);
+  return `<div class="side-orchestrator ${threads?'has-threads':''}" data-orchestrator-root>${orchestratorRow(rootItem)}${threads}<button type="button" class="side-orchestrator-toggle" data-orchestrator-toggle aria-expanded="${expanded}" aria-controls="side-orchestrator-team" aria-label="${expanded?'Collapse':'Expand'} subordinate team, ${agents.length} agents${badges.length?', '+badges.map(badge=>badge.text).join(', '):''}" ${sideQuery?'aria-disabled="true" title="Search results stay expanded until search is cleared"':''}><span class="side-group-label">${ICON.chevron}<span>Team agents</span><span class="side-group-count" aria-hidden="true">${agents.length}</span>${sideQuery?`<small>${matches} ${matches===1?'match':'matches'}</small>`:''}</span>${badges.length?`<span class="side-group-badges" aria-hidden="true">${badges.map(badge=>`<span class="side-group-badge side-badge-${badge.kind}" data-orchestrator-badge="${badge.kind}">${esc(badge.text)}</span>`).join('')}</span>`:''}</button></div>
   <div class="side-orchestrator-branch" id="side-orchestrator-team" data-orchestrator-body ${expanded?'':'hidden'}>${sections||`<div class="side-empty">${sideQuery?'No team agents or group chats match':'No subordinate agents yet'}</div>`}</div>`;
 }
 // Ordinary refresh must retain the native touched leaf until contact finishes.
@@ -399,12 +410,12 @@ function renderSide() {
     </div>
     <div class="side-list">
     <div class="ws-nav" role="group" aria-label="Workspace">
-      <button type="button" class="ws-link" data-act="home" ${S.current?'':'aria-current="page"'}>${ICON.home}<span>Home</span></button>
+      <button type="button" class="ws-link" data-act="home" ${S.current||S.page?'':'aria-current="page"'}>${ICON.home}<span>Home</span></button>
       <button type="button" class="ws-link" data-act="team">${ICON.team}<span>Team overview</span></button>
       <button type="button" class="ws-link" data-act="panel">${ICON.bell}<span>Activity</span>${pending?`<small aria-label="${pending} waiting for approval">${pending}</small>`:''}</button>
       <button type="button" class="ws-link" data-act="market">${ICON.grid}<span>Marketplace</span></button>
     </div>
-    <div class="ws-chats"><span class="ws-label">Chats</span><button type="button" class="side-mark-read" data-act="mark-all-read" ${items.some(item=>unreadThread(item.key))?'':'disabled'}>${ICON.check}<span>Mark all as read</span></button></div>
+    <div class="ws-chats"><span class="ws-label">Chats</span><button type="button" class="side-mark-read" data-act="mark-all-read" ${items.some(item=>unreadThread(item.key)||threadsUI.unreadIn(item))?'':'disabled'}>${ICON.check}<span>Mark all as read</span></button></div>
       ${sidebarBody}<div class="sr" id="sidebar-move-status" role="status" aria-live="polite"></div>
     </div>
     ${sideQuery.length >= 2 ? `<div class="side-hits" id="side-hits"><div class="side-empty">Searching messages…</div></div>` : ''}
@@ -416,7 +427,7 @@ function renderSide() {
   $('.side-list').scrollTop=scroll;
   if(focusRoot)document.querySelector('[data-orchestrator-toggle]')?.focus({preventScroll:true});
   else if(focusGroup!==null)[...document.querySelectorAll('[data-display-group]')].find(button=>button.getAttribute('data-display-group')===focusGroup)?.focus({preventScroll:true});
-  else if(focusKey)[...document.querySelectorAll('.side-item')].find(button=>button.dataset.key===focusKey&&!button.closest('[hidden]'))?.focus({preventScroll:true});
+  else if(focusKey)[...document.querySelectorAll('.side-item,.side-sub-item')].find(button=>button.dataset.key===focusKey&&!button.closest('[hidden]'))?.focus({preventScroll:true});
 }
 
 const _renderSide = renderSide;
@@ -426,7 +437,8 @@ renderSide = function () {
 };
 
 // ---------- agent projects ----------
-const projectsUI=createProjectsUI({state:()=>S.data,esc,$,api,toast,modal,closeModal,popover,ICON,DISPLAY_GROUPS,openThread,refreshState,renderSide:()=>renderSide(),unreadThread,threadKey,stamp,prefs:()=>sidebarPreferences(),savePrefs:saveSidebarPreferences,revealed:revealedDisplayGroups,query:()=>sideQuery,bot,isRoot:isRootOrchestrator,botModal:(b,o)=>botModal(b,o)});
+const threadsUI=createThreadsUI({S,api,esc,$,ICON,avatar,bot,stamp,toast,modal,closeModal,closePopover,popover,plain,unread:unreadThread,query:()=>sideQuery,threadKey,openThread,openHome,refreshState,renderMain,merged:id=>(S.data?.rooms||[]).some(r=>ownChatAgent(r)?.id===Number(id))});
+const projectsUI=createProjectsUI({state:()=>S.data,esc,$,api,toast,modal,closeModal,popover,ICON,DISPLAY_GROUPS,openThread,refreshState,renderSide:()=>renderSide(),unreadThread,threadKey,stamp,prefs:()=>sidebarPreferences(),savePrefs:saveSidebarPreferences,revealed:revealedDisplayGroups,query:()=>sideQuery,bot,isRoot:isRootOrchestrator,botModal:(b,o)=>botModal(b,o),newThread:b=>threadsUI.create(b),projectRows:p=>threadsUI.projectRows(p),projectOf:key=>chatProject(key),openProject,openHome,renderMain,openPage:()=>S.page?.project??null,threadsUnread:item=>threadsUI.unreadIn(item)});
 
 // ---------- sidebar display moves ----------
 sidebarDrag=installSidebarDrag({state:()=>S.data,items:sidebarItems,filtered:()=>!!sideQuery,api,toast,buzz,refresh:refreshState,render:()=>renderSide(),reveal:revealDisplayGroup,moveAgents:(ids,project)=>projectsUI.moveAgents(ids,project),moveMenu:(id,anchor)=>projectsUI.moveMenu(id,anchor)});
@@ -526,13 +538,15 @@ function renderMain() {
   renderedThread = threadKey();
   const main = $('#main');
   if (!S.current) {
-    main.innerHTML = home.html(); home.shown();
+    if (S.page && !projectPage.project()) S.page = null; // deleted on another device
+    const page = S.page ? projectPage : home;
+    main.innerHTML = page.html(); page.shown();
     return;
   }
   const isBot = S.current.type === 'bot';
   const b = isBot ? bot(S.current.id) : null;
   const r = !isBot ? room(S.current.id) : null, own = ownChatAgent(r);
-  if (!b && !r) { S.current = null; return renderMain(); }
+  if (!b && !r || S.current.thread && !threadsUI.find(threadKey())) { S.current = null; return renderMain(); }
   const nRoutines = isBot ? S.data.routines.filter((x) => x.bot_id === b.id).length : 0;
   const pending = S.data.approvals.length;
   main.innerHTML = `
@@ -541,9 +555,10 @@ function renderMain() {
       <button class="title" data-act="${isBot || own ? 'edit-bot' : 'edit-room'}" title="${isBot || own ? 'Agent settings' : 'Chat settings'}" aria-label="${esc(isBot ? b.name + (projectsUI.headInfo(b) ? ', ' + (projectsUI.headInfo(b).sub || 'in project ' + projectsUI.headInfo(b).crumb) : '') : r.name)}: ${isBot || own ? 'agent settings' : 'chat settings'}">
         ${isBot ? avatar(b, 24) : roomAvatar(r, 24)}
         ${isBot ? projectsUI.headTitle(b, `<b>${esc(b.name)}</b>`) : `<b>${esc(r.name)}</b>`}
-        ${isBot && b.status.state !== 'idle' ? `<span class="status ${b.status.state}">${esc(b.status.label)}</span>` : ''}
+        ${isBot ? threadsUI.status(b) : ''}
         <span class="title-chevron" aria-hidden="true">${ICON.chevron}</span>
       </button>
+      ${threadsUI.head(b)}
       <div class="actions">
         ${isBot ? `
           <label class="effort" title="Effort: higher is smarter but uses more of your plan">
@@ -553,7 +568,7 @@ function renderMain() {
           ${b.computer && S.data.computers ? `<button class="icon-btn" data-act="computer" title="${esc(b.name)}’s computer" aria-label="Computer">${ICON.monitor}</button>` : ''}
           <button class="icon-btn" data-act="plugins" title="Plugins" aria-label="Plugins">${ICON.plug}${b.plugins.length ? `<i class="count">${b.plugins.length}</i>` : ''}</button>
           <button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>
-          <button class="icon-btn" data-act="reset" title="New chat (memory is kept)" aria-label="New chat">${ICON.compose}</button>`
+          ${threadsUI.possible(b) ? `<button class="icon-btn" data-act="thread-new" title="New thread (this chat stays as it is)" aria-label="New thread">${ICON.compose}</button>` : `<button class="icon-btn" data-act="reset" title="New chat (memory is kept)" aria-label="New chat">${ICON.compose}</button>`}`
         : own ? `<button class="icon-btn" data-act="memory" title="Memory" aria-label="Memory">${ICON.book}</button>` : ''}
         <button class="icon-btn" data-act="panel" title="Activity" aria-label="Activity">${ICON.bell}${pending ? `<i class="count hot">${pending}</i>` : ''}</button>
       </div>
@@ -723,7 +738,7 @@ document.addEventListener('contextmenu', (e) => {
 
 // ---------- slash commands in the message box ----------
 // Mirrors SLASH_COMMANDS in runtime/slash.js, plus /compact (server) and /new (handled in this page).
-const SLASH = [['/new', 'Start a fresh chat with this bot (memory is kept)'],['/compact','Compress context and archive full history; keep instructions and memory'],
+const SLASH = [['/new', 'Start a new thread with this bot (this chat stays as it is)'],['/compact','Compress context and archive full history; keep instructions and memory'],
   ['/help','List the local commands'],['/model','Show or set the model (auto, local, OpenAI or Claude tier)'],['/effort','Show or set reasoning effort'],
   ['/waterfall','Show or set this agent’s model fallback order'],
   ['/providers','Evidence-ranked models for this role, best first'],['/usage','OpenAI and Claude subscription status'],['/context','What is using this chat’s context'],
@@ -1203,16 +1218,29 @@ function leaveThread() {
 function openHome() {
   leaveThread();
   attachments = []; threadLoadSeq++; // an answer still on its way belongs to the chat that was left
-  S.current = null; S.messages = []; S.loadingThread = false; sideQuery = '';
+  S.current = null; S.page = null; S.messages = []; S.loadingThread = false; sideQuery = '';
   history.replaceState(null, '', '#home');
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
   renderSide(); renderMain();
 }
+// The page of a project (project-page.js).
+function openProject(id) {
+  if (!projectsUI.find(id)) return toast('This project does not exist any more');
+  leaveThread();
+  attachments = []; threadLoadSeq++;
+  S.current = null; S.page = { project: id }; S.messages = []; S.loadingThread = false; sideQuery = '';
+  projectPage.show(id); sidebarPreferences(); revealDisplayGroup('project:' + id);
+  history.replaceState(null, '', '#project:' + id);
+  $('#side').classList.remove('open'); $('#aside').classList.remove('open');
+  renderSide(); renderMain();
+}
 async function openThread(key) {
-  const [type, id] = key.split(':');
+  const thread = key.startsWith('t:') ? threadsUI.find(key) : null;
+  if (key.startsWith('t:') && !thread) { toast('This thread does not exist any more'); return S.current ? undefined : openHome(); }
+  const [type, id] = thread ? ['bot', thread.bot_id] : key.split(':');
   leaveThread();
   attachments = sessionFiles.get(key) || [];
-  S.current = { type, id: Number(id) };
+  S.page = null; S.current = { type, id: Number(id), ...(thread ? { thread: thread.id } : {}) };
   sidebarPreferences();sideQuery='';const target=currentAgent();if(!isRootOrchestrator(target))revealDisplayGroup(type==='room'&&!target?'rooms':target?.project_id?'project:'+target.project_id:displayGroup(target||{}));syncSidebarSeen();
   history.replaceState(null, '', '#' + key);
   S.loadingThread = true; S.messages = [];
@@ -1240,7 +1268,7 @@ async function loadState() {
   S.data = data;
   const focused = document.activeElement?.id === 'side-search';
   renderSide(); renderAside(); drawStrip();
-  if (!S.current) { home.update(); home.load(); }
+  if (!S.current) { const page = S.page ? projectPage : home; if (S.page && !projectPage.project()) return openHome(); page.update(); page.load(); }
   if (focused) { const i = $('#side-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 
@@ -1331,7 +1359,8 @@ function updateHeaderBits() {
   const b = S.current?.type === 'bot' ? bot(S.current.id) : null;
   const st = $('.head .status');
   if (b) {
-    const html = b.status.state !== 'idle' ? `<span class="status ${b.status.state}">${esc(b.status.label)}</span>` : '';
+    const html = threadsUI.status(b), pick = $('.head .thread-switch'), now = threadsUI.head(b);
+    if (pick && pick.outerHTML !== now && document.activeElement !== pick) pick.outerHTML = now;
     if (st) st.outerHTML = html; else if (html) $('.head .title')?.insertAdjacentHTML('beforeend', html);
   }
   const bell = $('.head [data-act="panel"]');
@@ -1415,7 +1444,7 @@ async function signinModal(state = null) {
     <div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
   el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) return closeModal(); const go = e.target.closest('[data-go]')?.dataset.go; if (go === 'passkeys') passkeysModal(); if (go === 'mfa') mfaModal(); });
 }
-// Shared by the header "New chat" button and the /new slash command.
+// For an agent that has no threads (its chat is a room): the same chat goes on without what was said before.
 async function newChat(b) {
   if (!b) return;
   if (!confirm(`Start a new chat with ${b.name}? Its memory is kept.`)) return;
@@ -2118,24 +2147,32 @@ const settingsGroups = () => {
 };
 const settingsWindow = createSettingsWindow({esc, $, ICON, modal, close: closeModal, logout: () => logout(), groups: settingsGroups});
 async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
-const home = createHome({S, api, esc, $, ICON, avatar, bot, items: sidebarItems, unread: unreadThread, describeTool, stamp, timeAgo, whenNext, userName, openThread, popover, toast,
+const projectPage = createProjectPage({S, api, esc, $, ICON, avatar, bot, md, plain, describeTool, stamp, timeAgo, popover, closePopover, modal, closeModal, toast, refreshState, openThread, find: id => projectsUI.find(id), colorOf: p => projectsUI.colorOf(p),
+  chats: (p, options) => threadsUI.byNeed(threadsUI.inProject(p, options)), dot: key => threadsUI.dot(key), view: id => openProject(id),
+  start: area => { attachAutocorrect(area); autosize(area); if (matchMedia('(min-width: 761px) and (pointer: fine)').matches) area.focus(); }});
+// The projects as Home lists them.
+const homeProjects = () => (S.data.projects || []).filter(p => !p.archived_at).map(p => { const list = threadsUI.inProject(p), n = list.length, team = S.data.bots.filter(b => b.project_id === p.id); return {id: p.id, name: p.name, color: projectsUI.colorOf(p), text: `${n} ${n === 1 ? 'thread' : 'threads'} · ${team.length} agents`, working: team.some(b => ['working', 'running', 'routing'].includes(b.status?.state)), unread: list.some(t => t.unread)}; });
+const home = createHome({S, api, esc, $, ICON, avatar, bot, items: sidebarItems, threads: () => threadsUI.chats(), workplace: item => threadsUI.workplace(item), projects: homeProjects, unread: unreadThread, describeTool, stamp, timeAgo, whenNext, userName, openThread, popover, toast,
   start: area => { attachAutocorrect(area); autosize(area); if (matchMedia('(min-width: 761px) and (pointer: fine)').matches) area.focus(); }});
 // Does what a button with this data-act does, wherever it is asked for.
 function act(name) { const b = document.createElement('button'); b.dataset.act = name; b.hidden = true; document.body.append(b); b.click(); b.remove(); }
 const palette = createPalette({api, esc, plain, $, ICON, modal, closeModal,
-  threadName: thread => { const [type, id] = String(thread).split(':'); return (type === 'bot' ? bot(id) : room(id))?.name || ''; },
+  threadName: chatName,
   entries: () => {
     const agent = currentAgent(), to = (key, label, icon, hint = '') => ({act: key, label, icon, hint, group: 'Go to'}), make = (key, label, icon) => ({act: key, label, icon, group: 'Actions'});
     return [
       to('home', 'Home', ICON.home), to('team', 'Team overview', ICON.team), to('panel', 'Activity', ICON.bell, S.data.approvals.length ? S.data.approvals.length + ' waiting' : ''), to('market', 'Marketplace', ICON.grid),
       ...(agent ? [make('routines', agent.name + ': routines', ICON.clock), make('memory', agent.name + ': memory', ICON.book), make('plugins', agent.name + ': connectors', ICON.plug), make('edit-bot', agent.name + ': settings', ICON.gear)] : []),
       ...sidebarItems().map(item => ({act: 'open:' + item.key, label: item.name, icon: item.pic(20), hint: item.agent || item.key.startsWith('bot:') ? '' : 'Group chat', group: 'Chats'})),
-      make('new-bot', 'New bot', ICON.plus), make('new-project', 'New project', ICON.plus), make('new-room', 'New group chat', ICON.plus), make('mark-all-read', 'Mark all as read', ICON.check), make('mind', 'Look into Lumos’s mind', ICON.heart),
+      ...(S.data.projects || []).filter(p => !p.archived_at).map(p => ({act: 'project:' + p.id, label: p.name, icon: ICON.grid, hint: 'Project', group: 'Projects'})),
+      ...(S.data.threads || []).filter(t => !t.archived_at && bot(t.bot_id)).map(t => ({act: 'open:t:' + t.id, label: threadsUI.title(t), icon: avatar(bot(t.bot_id), 20), hint: bot(t.bot_id).name, group: 'Threads'})),
+      ...(threadsUI.possible(S.current?.type === 'bot' ? agent : null) ? [make('thread-new', 'New thread with ' + agent.name, ICON.plus)] : []), make('new-bot', 'New bot', ICON.plus), make('new-project', 'New project', ICON.plus), make('new-room', 'New group chat', ICON.plus), make('mark-all-read', 'Mark all as read', ICON.check), make('mind', 'Look into Lumos’s mind', ICON.heart),
       ...settingsGroups().flatMap(g => g.items.map(i => ({act: 'set:' + i.key, label: i.label, icon: i.icon, hint: g.title, group: 'Settings'})))
     ];
   },
   run: name => {
     if (name.startsWith('open:')) return openThread(name.slice(5));
+    if (name.startsWith('project:')) return openProject(Number(name.slice(8)));
     if (name.startsWith('set:')) return settingsWindow.open(name.slice(4));
     if (name.startsWith('message:')) { const [, type, id, message] = name.split(':'); return openThread(type + ':' + id).then(() => flashMessage(Number(message))); }
     if (name === 'mind') { location.href = '/mind.html'; return; }
@@ -2153,7 +2190,8 @@ document.addEventListener('click', e => {
 
 // ---------- events ----------
 document.addEventListener('click', async (e) => {
-  const t = e.target.closest('button, [data-open]');
+  const crumb = e.target.closest('.title-crumb[data-open-project]'); // the project's name inside the title leads to the project
+  const t = crumb || e.target.closest('button, [data-open]');
   if (!e.target.closest('.popover') && !t?.dataset.act?.endsWith('menu')) closePopover();
   if (!t) {
     if (!e.target.closest('.side') && !e.target.closest('.aside')) { $('#side').classList.remove('open'); $('#aside').classList.remove('open'); }
@@ -2193,6 +2231,7 @@ document.addEventListener('click', async (e) => {
   const act = ({home:'home', team:'team', activity:'panel', settings:'settings'})[t.dataset.phone] || t.dataset.act;
   if (act) closePopover();
   if (act && projectsUI.action(act)) return;
+  if (act && threadsUI.action(act, t, e)) return;
   switch (act) {
     case 'home': return openHome();
     case 'home-agent': e.stopPropagation(); return home.pickAgent(t);
@@ -2260,7 +2299,7 @@ document.addEventListener('toggle', (e) => {
   if(e.target.matches?.('details[data-capability-history]')){const key=threadKey()+':'+e.target.dataset.capabilityHistory;e.target.open?openCapabilityHistories.add(key):openCapabilityHistories.delete(key);}
 }, true);
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'home-q') autosize(e.target);
+  if (e.target.id === 'home-q' || e.target.id === 'pp-q') autosize(e.target);
   if (e.target.id === 'msg') { autosize(e.target); slashHint(e.target.value); }
   if (e.target.id === 'side-search') { sideQuery = e.target.value.trim().toLowerCase(); refreshSideOnly(); }
 });
@@ -2272,7 +2311,7 @@ function searchMessages() {
     const seq = ++searchSeq;
     const r = await api('/api/search?q=' + encodeURIComponent(sideQuery)).catch(() => ({ results: [] }));
     const box = $('#side-hits'); if (!box || seq !== searchSeq) return;
-    const who = (t) => t.startsWith('bot:') ? bot(t.slice(4))?.name : room(t.slice(5))?.name;
+    const who = chatName;
     box.innerHTML = `<h5>Messages</h5>` + (r.results.length ? r.results.map((h) => `<button class="side-hit" data-hit="${h.id}" data-hit-thread="${esc(h.thread)}">
       <span class="row1"><b>${esc(who(h.thread) || h.thread)}</b><span class="time">${stamp(h.at)}</span></span>
       <span class="sub">${esc(h.author === 'user' ? 'You: ' : '')}${esc(h.snippet)}</span></button>`).join('') : '<div class="side-empty">No messages match</div>');
@@ -2286,6 +2325,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 'msg' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) {
     e.preventDefault(); $('#composer').requestSubmit();
   }
+  if (e.target.id === 'pp-q' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('#pp-ask').requestSubmit(); }
   if (e.target.id === 'home-q' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('#home-ask').requestSubmit(); }
 });
 document.addEventListener('submit', async (e) => {
@@ -2300,7 +2340,7 @@ document.addEventListener('submit', async (e) => {
   if (/^\/(new|clear)$/i.test(text)) { // client-side only: never sent to the model
     if (S.current?.type !== 'bot') return toast('/new works in a bot chat');
     ta.value = ''; autosize(ta); $('#slash-hint')?.remove(); sessionDraft.delete(threadKey());
-    return newChat(bot(S.current.id));
+    return threadsUI.possible(bot(S.current.id)) ? threadsUI.create(bot(S.current.id)) : newChat(bot(S.current.id));
   }
   if (attachments.some((a) => !a.id && !a.error)) return toast('Still uploading…');
   const files = attachments.filter((a) => a.id).map((a) => a.id);
@@ -2355,8 +2395,9 @@ window.addEventListener('hashchange', () => {
   // early navigation must not render a conversation against a null workspace.
   if(!S.data)return;
   const h = location.hash.slice(1);
-  if (/^(bot|room):\d+$/.test(h) && h !== threadKey()) openThread(h);
-  else if (h === 'home' && S.current) openHome();
+  if (CHAT_KEY.test(h) && h !== threadKey()) openThread(h);
+  else if (/^project:\d+$/.test(h) && Number(h.slice(8)) !== S.page?.project) openProject(Number(h.slice(8)));
+  else if (h === 'home' && (S.current || S.page)) openHome();
 });
 
 // ---------- boot ----------
@@ -2368,7 +2409,8 @@ applyTheme();
   // startup must not read the workspace before the first state has arrived.
   if(!S.data){S.data=await api('/api/state');renderSide();renderAside();}
   const hash = location.hash.slice(1);
-  if (/^(bot|room):\d+$/.test(hash)) openThread(hash);
+  if (CHAT_KEY.test(hash)) openThread(hash).then(() => { if (!S.current) openHome(); });
+  else if (/^project:\d+$/.test(hash) && projectsUI.find(hash.slice(8))) openProject(Number(hash.slice(8)));
   else { renderSide(); renderMain(); } // Home
   connect();
   // Warm the account menu's sign-in state after the workspace is up, off the page-load path.

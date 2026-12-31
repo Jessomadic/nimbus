@@ -1,11 +1,13 @@
 // Agent projects: owner-facing folders that group agents under a Project Orchestrator.
-// Display and context only. A project never changes an agent's runtime state, history, memory,
-// tools or model order, and its working folder is informational (no permission or tool scope).
+// A project never changes an agent's history, memory, tools or model order. Its tasks work in its folder and
+// know its notes (project-context.js); the folder gives no further permission.
 // Not related to the project_* task-recovery tables.
 import fs from 'node:fs';
 import path from 'node:path';
 import {db, q, parseBot, writeBotBrief} from '../db.js';
 import {validateParentLink} from './hierarchy.js';
+import {newProjectFolder} from './project-context.js';
+import {BASELINE, template, freeName, addAgent, completeTeam, missingRoles, forgetAgent, staysLocal} from './project-team.js';
 
 export class ProjectError extends Error {
   constructor(message, statusCode = 400) { super(message); this.name = 'ProjectError'; this.statusCode = statusCode; }
@@ -160,19 +162,19 @@ export function setBotProject(botId, projectId) {
   rewriteBriefs([bot.id, ...touched]);
 }
 
-// createOrchestrator(name, rootId) must return the new coordinator's bot id (the shared template path).
-export function createProject(input, {createOrchestrator}) {
+// Makes the project with its folder and its whole team, or nothing at all. checkLead: the server's rules for coordinators.
+export function createProject(input, {checkLead = () => {}} = {}) {
   const name = cleanName(input.name), brief = cleanBrief(input.brief), working_dir = cleanWorkingDir(input.working_dir), color = cleanColor(input.color);
   const root = rootId();
   if (root == null) fail('Set up the main Orchestrator before creating projects', 409);
   const choice = input.orchestrator ?? 'new';
-  const members = input.member_ids == null ? [] : (Array.isArray(input.member_ids) ? positiveIds(input.member_ids, 'member_ids') : fail('member_ids must be a list'));
-  let projectId;
-  inTransaction(() => {
+  const members = input.member_ids == null ? [] : (Array.isArray(input.member_ids) ? input.member_ids.length ? positiveIds(input.member_ids, 'member_ids') : [] : fail('member_ids must be a list'));
+  let projectId, folder = working_dir;
+  try { inTransaction(() => {
     const sort = (q('SELECT MAX(COALESCE(sort,id)) AS m FROM agent_projects').get().m ?? 0) + 1;
     const palette = color || PROJECT_COLORS[(sort - 1) % PROJECT_COLORS.length];
     let orchestrator;
-    if (choice === 'new') orchestrator = createOrchestrator(`${name} Orchestrator`, root);
+    if (choice === 'new') { checkLead(root); orchestrator = addAgent(template('orchestrator'), {parentId: root, name: freeName(`${name} Orchestrator`), role: `Leads the project ${name}: plans the work and coordinates its team`, localOnly: staysLocal()}); }
     else {
       orchestrator = Number(choice);
       if (!Number.isSafeInteger(orchestrator) || orchestrator < 1) fail('Choose "new" or an existing coordinator', 400);
@@ -188,19 +190,33 @@ export function createProject(input, {createOrchestrator}) {
     }
     if (members.includes(orchestrator)) fail('The orchestrator is already a member of the project');
     projectId = Number(q('INSERT INTO agent_projects (name,brief,working_dir,orchestrator_bot_id,color,sort,created_at) VALUES (?,?,?,?,?,?,unixepoch())')
-      .run(name, brief, working_dir, orchestrator, palette, sort).lastInsertRowid);
+      .run(name, brief, folder ||= newProjectFolder(name), orchestrator, palette, sort).lastInsertRowid);
     q('UPDATE bots SET project_id=? WHERE id=?').run(projectId, orchestrator);
-    attach(getProject(projectId), members);
-  });
+    attach(getProject(projectId), members); completeTeam(getProject(projectId));
+  }); } catch (error) { if (folder !== working_dir) try { fs.rmdirSync(folder); } catch {} throw error; } // only the empty folder made a moment ago
   rewriteBriefs(memberIds(projectId));
   return projectView(projectId);
+}
+
+// For projects from before every project had a folder and a whole team. Without apply it only says what is missing.
+// main: also a Builder, QA and Automation Engineer for the main Orchestrator, when all of these work in projects.
+export function completeProjects({apply = false, main = false} = {}) {
+  const root = rootId(), plan = listProjects().filter(p => !p.archived_at).map(p => ({project: p.id, name: p.name, folder: !p.working_dir, agents: missingRoles(p).map(id => `${p.name} ${template(id).name}`)})).filter(x => x.folder || x.agents.length);
+  const own = main && root != null ? BASELINE.map(template).filter(t => !q('SELECT 1 FROM bots WHERE name=? AND project_id IS NULL').get(`Main ${t.name}`)) : [], result = {applied: apply, projects: plan, main: own.map(t => `Main ${t.name}`)};
+  if (!apply) return result;
+  const added = []; inTransaction(() => {
+    for (const x of plan) { if (x.folder) q('UPDATE agent_projects SET working_dir=? WHERE id=?').run(newProjectFolder(x.name), x.project); added.push(...completeTeam(getProject(x.project))); }
+    for (const t of own) added.push(addAgent(t, {parentId: root, name: freeName(`Main ${t.name}`), localOnly: staysLocal()}));
+  });
+  rewriteBriefs([root, ...plan.flatMap(x => memberIds(x.project)), ...added].filter(Boolean));
+  return {...result, added: added.map(id => q('SELECT id,name,project_id,parent_bot_id FROM bots WHERE id=?').get(id))};
 }
 
 export function updateProject(id, input) {
   const project = getProject(id), set = {};
   if (Object.hasOwn(input, 'name')) set.name = cleanName(input.name);
   if (Object.hasOwn(input, 'brief')) set.brief = cleanBrief(input.brief);
-  if (Object.hasOwn(input, 'working_dir')) set.working_dir = cleanWorkingDir(input.working_dir);
+  if (Object.hasOwn(input, 'working_dir')) set.working_dir = cleanWorkingDir(input.working_dir) || newProjectFolder(set.name ?? project.name); // without a choice it gets one of its own
   if (Object.hasOwn(input, 'color')) set.color = cleanColor(input.color);
   if (Object.hasOwn(input, 'sort')) { if (!Number.isSafeInteger(input.sort)) fail('sort must be an integer'); set.sort = input.sort; }
   if (Object.hasOwn(input, 'archived')) {
@@ -213,20 +229,25 @@ export function updateProject(id, input) {
   return projectView(project.id);
 }
 
-// Members are unassigned (kept, with their parent rule applied). The orchestrator is deleted only on request.
-export function deleteProject(id, {deleteOrchestrator = false} = {}) {
+// Members are unassigned (kept, with their parent rule applied). The orchestrator, or the whole team with its chats and
+// memory of them, is deleted only on request. The folder of the project and its files always stay.
+export function deleteProject(id, {deleteOrchestrator = false, deleteTeam = false, stop = () => {}} = {}) {
   const project = getProject(id), members = memberIds(project.id);
   if (typeof deleteOrchestrator !== 'boolean') fail('delete_orchestrator must be true or false');
+  if (typeof deleteTeam !== 'boolean') fail('delete_team must be true or false');
+  if (deleteTeam) {
+    const busy = q(`SELECT DISTINCT b.name FROM runs r JOIN bots b ON b.id=r.bot_id WHERE b.project_id=? AND r.status IN ('queued','routing','running','waiting_local','waiting_cloud','waiting_approval','waiting_input','waiting_tool')`).all(project.id);
+    if (busy.length) fail(`${busy.map(b => b.name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still working. Stop the tasks first`, 409);
+    for (const run of q("SELECT r.id FROM runs r JOIN bots b ON b.id=r.bot_id WHERE b.project_id=? AND r.status IN ('paused','interrupted')").all(project.id)) stop(run.id);
+    inTransaction(() => { q('DELETE FROM agent_projects WHERE id=?').run(project.id); for (const member of members) forgetAgent(member, {parentId: rootId(), keepChat: false}); });
+    return {ok: true, members: [], deleted: members.length};
+  }
   inTransaction(() => {
     detach(project, members);
     q('DELETE FROM agent_projects WHERE id=?').run(project.id);
     const lead = project.orchestrator_bot_id;
     if (deleteOrchestrator && lead != null && q('SELECT 1 FROM bots WHERE id=?').get(lead)) {
-      // Same cleanup as DELETE /api/bots/:id, but the team is moved to the main Orchestrator rather than orphaned.
-      q('UPDATE bots SET parent_bot_id=? WHERE parent_bot_id=?').run(rootId(), lead);
-      q('DELETE FROM bots WHERE id=?').run(lead);
-      q('DELETE FROM room_members WHERE bot_id=?').run(lead);
-      q('DELETE FROM routines WHERE bot_id=?').run(lead);
+      forgetAgent(lead, {parentId: rootId()}); // its team is moved to the main Orchestrator rather than orphaned
     }
   });
   rewriteBriefs(members);

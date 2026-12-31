@@ -6,7 +6,7 @@ export function installSidebarDrag(options){
   const groupName=id=>SIDEBAR_GROUPS.find(group=>group.id===id)?.label||'group';
   const layout=()=>normalizeSidebarLayout(options.state()?.sidebarLayout);
   const rows=list=>[...list.children].filter(row=>row.classList.contains('side-item'));
-  const subtree=item=>{const block=[item],depth=Number(item.dataset.depth)||0;for(let next=item.nextElementSibling;next?.classList.contains('side-item')&&Number(next.dataset.depth)>depth;next=next.nextElementSibling)block.push(next);return block;};
+  const subtree=item=>{const block=[item],depth=Number(item.dataset.depth)||0;for(let next=item.nextElementSibling;next?.classList.contains('side-sub')||next?.classList.contains('side-item')&&Number(next.dataset.depth)>depth;next=next.nextElementSibling)if(next.classList.contains('side-item'))block.push(next);return block;}; // the threads under an agent are no agents
   const announce=text=>{const status=document.querySelector('#sidebar-move-status');if(status)status.textContent=text;};
   function stopHover(){if(drag){clearTimeout(drag.hoverTimer);drag.hoverSection=null;}}
   function clearTarget(){if(!drag)return;drag.marker?.classList.remove('side-drop-before','side-drop-after','side-drop-inside','side-drop-invalid');drag.marker=null;drag.target=null;}

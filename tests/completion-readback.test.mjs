@@ -12,7 +12,10 @@ const full=row({path:output});
 test('redacted host read retains full-byte identity without retaining secret-like UUID',()=>{assert.notEqual(JSON.parse(full.result).content,content);assert.ok(!full.result.includes('5479f1cf'));assert.equal(inspect([full]),true);});
 test('legacy exact full-content evidence remains compatible',()=>{assert.equal(inspect([{...full,result:JSON.stringify({content})}]),true);assert.equal(inspect([{...full,result:JSON.stringify({content:JSON.parse(full.result).content})}]),false);});
 for(const [key,value] of [['sha256','0'.repeat(64)],['bytes',bytes+1],['truncated',true],['error','read failed'],['hasMore',true],['content','[REDACTED]']])test('reject incorrect '+key,()=>{assert.equal(inspect([{...full,result:JSON.stringify({...JSON.parse(full.result),[key]:value})}]),false);});
-test('pre-check read and wrong-path read are not accepted',()=>{assert.equal(inspect([full],0),false);assert.equal(inspect([{...full,args:JSON.stringify({path:output+'.other'})}]),false);});
+test('pre-check read and wrong-path read are not accepted',()=>{assert.equal(inspect([full],0),false);assert.equal(inspect([{...full,args:JSON.stringify({path:output+'.other'})}]),false);
+ // In a task of a project the worker may write a short path; the host's own result says which file it was.
+ const short=(args,result)=>inspect([{...full,args:JSON.stringify(args),result:JSON.stringify({...JSON.parse(full.result),...result})}]);
+ assert.equal(short({path:path.basename(output)},{path:output}),true);assert.equal(short({path:path.basename(output)},{path:output+'.other'}),false);assert.equal(short({path:output+'.other'},{path:output}),false);});
 const pages=[];let offset=0;do{const r=row({path:output,offset,limit:4000,expectedSha256:sha256});pages.push(r);offset=JSON.parse(r.result).nextOffset;}while(offset!==null);
 test('actual bounded escaped Unicode pages fully cover the current output',()=>{assert.ok(pages.length>1);assert.equal(inspect(pages),true);assert.equal(inspect([...pages].reverse()),true);});
 test('missing, truncated and cross-version pages do not complete',()=>{assert.equal(inspect(pages.slice(1)),false);assert.equal(inspect(pages.slice(0,-1)),false);const changed=pages.map((r,i)=>i===2?{...r,result:JSON.stringify({...JSON.parse(r.result),sha256:'0'.repeat(64)})}:r);assert.equal(inspect(changed),false);});

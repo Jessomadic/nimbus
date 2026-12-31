@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 export const repository=path.resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export async function sidebarFixture(t,{ownedContext=false}={}){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'nimbus-sidebar-')),data=path.join(directory,'data'),config=path.join(directory,'config.json');
-  fs.writeFileSync(config,JSON.stringify({cloud:{enabled:false},local:{enabled:false,managed:{enabled:false}},browser:{enabled:false},mcpServers:{}}));
+  // No model at all: with Claude left on, a message sent in a test would start a real task on the owner's plan.
+  fs.writeFileSync(config,JSON.stringify({cloud:{enabled:false},claude:{enabled:false},local:{enabled:false,managed:{enabled:false}},browser:{enabled:false},mcpServers:{}}));
   const reserve=http.createServer();await new Promise(resolve=>reserve.listen(0,'127.0.0.1',resolve));const port=reserve.address().port;await new Promise(resolve=>reserve.close(resolve));
   const env={...process.env};for(const key of Object.keys(env))if(/^NIMBUS_/i.test(key)||/^(HOST|PORT|NODE_TEST_CONTEXT)$/i.test(key))delete env[key];
   Object.assign(env,{HOST:'127.0.0.1',PORT:String(port),NIMBUS_HTTPS_PORT:'0',NIMBUS_DATA:data,NIMBUS_CONFIG:config,NIMBUS_PASSWORD:randomBytes(32).toString('hex'),NIMBUS_USERNAME:'',NIMBUS_ALLOWED_EMAILS:''});

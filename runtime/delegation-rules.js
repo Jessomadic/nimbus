@@ -49,10 +49,11 @@ export function collectable({ child, parent, runId, botId }) {
 }
 
 // Absolute files a write tool would change. Reads (a shared note without content) change none.
-export function writeTargets(name, args, { botDir, sharedRoot }) {
+// at: how the task that runs finds a relative path (its project folder or the folder of its agent).
+export function writeTargets(name, args, { botDir, sharedRoot, at = file => path.resolve(botDir, file) }) {
   if (name === 'shared_note' && args?.content !== undefined && typeof args.key === 'string') return [path.resolve(sharedRoot, args.key)];
-  if (name === 'write_file' && typeof args?.path === 'string') return [path.resolve(botDir, args.path)];
-  if (name === 'apply_patch' && Array.isArray(args?.edits)) return args.edits.filter(e => typeof e?.path === 'string').map(e => path.resolve(botDir, e.path));
+  if (name === 'write_file' && typeof args?.path === 'string') return [at(args.path)];
+  if (name === 'apply_patch' && Array.isArray(args?.edits)) return args.edits.filter(e => typeof e?.path === 'string').map(e => at(e.path));
   return [];
 }
 

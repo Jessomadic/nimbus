@@ -45,7 +45,7 @@ const cleanError=error=>String(error?.message||error).slice(0,1200);
 function requireText(value,label,max=4000){if(typeof value!=='string'||!value.trim()||value.length>max)throw new Error(`${label} must be nonempty text of at most ${max} characters`);return value.trim();}
 function httpURL(value){const url=new URL(requireText(value,'url',8000));if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Use an HTTP(S) URL without embedded credentials');url.hash='';return url;}
 function localPath(ctx,value){return path.resolve(ctx.workspace,requireText(value,'path',16000));}
-function areaRoot(ctx,which='private'){if(!['private','shared'].includes(which))throw new Error('Choose private or shared scope');const root=path.resolve(which==='shared'?path.join(ctx.dataDir,'shared'):ctx.workspace);fs.mkdirSync(root,{recursive:true});return root;}
+function areaRoot(ctx,which='private'){if(!['private','shared'].includes(which))throw new Error('Choose private or shared scope');const root=path.resolve(which==='shared'?path.join(ctx.dataDir,'shared'):ctx.home||ctx.workspace);fs.mkdirSync(root,{recursive:true});return root;}
 function contained(root,value){
   const target=path.resolve(root,requireText(value,'path',16000)),relative=path.relative(root,target);
   if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('Path must stay inside the selected knowledge area');

@@ -1,6 +1,6 @@
 // Home: what needs you, what is running, and a place to hand out the next task.
 // The layout follows Nimbus by Brandon-Rios (MIT, see vendor/nimbus-upstream-LICENSE.txt); the content is what this Nimbus knows.
-// c: {S, api, esc, $, ICON, avatar, bot, items, unread, describeTool, stamp, timeAgo, whenNext, clock, userName, openThread, popover, toast, start}
+// c: {S, api, esc, $, ICON, avatar, bot, items, threads, workplace, projects, unread, describeTool, stamp, timeAgo, whenNext, clock, userName, openThread, popover, toast, start}
 import {questionPresentation} from './question-card.js';
 
 const BUSY = ['working', 'running', 'routing'];
@@ -43,21 +43,22 @@ export function createHome(c) {
       <button type="button" class="link" data-act="log">View activity</button>`);
   }
   function live() {
-    const d = S.data, all = c.items(), working = all.filter(item => BUSY.includes(item.state)), unread = all.filter(item => c.unread(item.key)), recent = all.filter(item => item.last).slice().sort((a, b) => b.last.at - a.last.at).slice(0, 6);
+    const d = S.data, all = [...c.items(), ...c.threads()], working = all.filter(item => BUSY.includes(item.state)), unread = all.filter(item => c.unread(item.key)), recent = all.filter(item => item.last).slice().sort((a, b) => b.last.at - a.last.at).slice(0, 6);
     const text = item => (item.last.author === 'user' ? 'You: ' : '') + item.last.text;
     const status = item => { const own = c.bot(item.key.startsWith('bot:') ? item.key.slice(4) : null); return own?.status?.label || 'Working…'; };
     return `<div class="home-grid">
       ${needsYou()}
-      ${working.length ? card('Working now', working.map(item => row(item.key, item.pic(30), item.name, status(item), '<span class="dot working"></span>')).join('')) : ''}
+      ${working.length ? card('Working now', working.map(item => row(c.workplace(item), item.pic(30), item.name, status(item), '<span class="dot working"></span>')).join('')) : ''}
       ${unread.length ? card('Unread', unread.slice(0, 6).map(item => row(item.key, item.pic(30), item.name, text(item), when(c.stamp(item.last.at)))).join('') + (unread.length > 6 ? `<p class="home-none">And ${unread.length - 6} more in the sidebar.</p>` : '')) : ''}
       ${lastDay()}
+      ${c.projects().length ? card('Projects', c.projects().map(p => `<button type="button" class="home-row" data-open-project="${p.id}"><span class="side-project-dot" style="--project-color:${esc(p.color)}" aria-hidden="true"></span><span class="hr-meta"><b>${esc(p.name)}</b><small>${esc(p.text)}</small></span>${p.working ? '<span class="dot working"></span>' : ''}${p.unread ? '<span class="side-unread-dot" aria-label="New"></span>' : ''}</button>`).join('')) : ''}
       ${card('Up next', d.upNext.length ? d.upNext.slice(0, 4).map(r => row('bot:' + r.bot_id, c.avatar(c.bot(r.bot_id), 30), c.bot(r.bot_id)?.name || 'Agent', r.prompt.slice(0, 90), when(c.whenNext(r.next)))).join('') : '<p class="home-none">No routines are scheduled.</p>')}
       ${d.learned.length ? card('Learned recently', d.learned.slice(-3).reverse().map(l => `<p class="home-learned"><b>${esc(c.bot(l.botId)?.name || '')}</b>${esc(l.text)}</p>`).join('')) : ''}
       ${recent.length ? card('Recent conversations', recent.map(item => row(item.key, item.pic(30), item.name, text(item), when(c.stamp(item.last.at)))).join(''), 'wide') : ''}
     </div>`;
   }
   function summary() {
-    const d = S.data, n = c.items().filter(item => BUSY.includes(item.state)).length, waiting = d.approvals.length + questions.length, unread = c.items().filter(item => c.unread(item.key)).length;
+    const d = S.data, n = c.items().filter(item => BUSY.includes(item.state)).length, waiting = d.approvals.length + questions.length, unread = [...c.items(), ...c.threads()].filter(item => c.unread(item.key)).length;
     const parts = [n ? `${plural(n, 'agent')} ${n === 1 ? 'is' : 'are'} working` : d.bots.length ? 'Your team is ready' : 'Create your first agent to get started'];
     if (waiting) parts.push(`<b>${waiting} waiting for you</b>`);
     if (unread) parts.push(`${unread} unread`);

@@ -52,7 +52,7 @@ test('header actions stay reachable at every width and after resizes', async t =
   const {page} = app;
   await page.goto(server.base + '/#bot:' + agent.id);
   await page.waitForSelector('header.head');
-  const acts = ['routines', 'plugins', 'memory', 'reset', 'panel', 'edit-bot'];
+  const acts = ['routines', 'plugins', 'memory', 'thread-new', 'panel', 'edit-bot', 'threads-menu'];
   const reachable = async () => {
     const probe = () => page.evaluate(list => list.map(a => {
       const el = [...document.querySelectorAll(`.head [data-act="${a}"]`)].find(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });

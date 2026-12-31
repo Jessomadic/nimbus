@@ -40,6 +40,91 @@ details:not(.phone-context) > summary:hover { color: var(--text); }
 .server-model.with-switch .svc-status { display: table; margin: 6px 0 0; }
 .server-model.with-switch:has(input:not(:checked)) > div > :is(b, .muted) { opacity: .6; }
 
+/* ---------- Threads ---------- */
+.side-sub { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 6px 30px; padding-left: 8px; border-left: 1px solid var(--line); min-width: 0; }
+.side-sub-item { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 30px; padding: 4px 8px; border-radius: 8px; text-align: left; font-size: 13px; color: var(--muted); transition: background-color .15s, color .15s; }
+.side-sub-item:hover { background: var(--hover); color: var(--text); }
+.side-sub-item.active { background: var(--active); color: var(--text); font-weight: 600; }
+.side-sub-item.unread { color: var(--text); font-weight: 600; }
+.side-sub-item.more { color: var(--faint); font-size: 12px; }
+.side-sub-item .lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-sub-item .time { font-size: 11px; color: var(--faint); flex-shrink: 0; font-weight: 400; }
+:is(.side-sub-item, .threads-pop button, .thread-line .card-item) > .dot { position: static; flex-shrink: 0; width: 8px; height: 8px; border: 0; }
+.side-orchestrator.has-threads { position: static; } /* with its threads it is too tall to stand still */
+
+.thread-switch { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 260px; min-height: 30px; padding: 3px 8px 3px 11px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.thread-switch:hover { background: var(--hover); color: var(--text); }
+.thread-switch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-switch svg { flex-shrink: 0; transform: rotate(90deg); opacity: .7; }
+.threads-pop { width: min(320px, calc(100vw - 16px)); overflow-y: auto; }
+.threads-pop button { width: 100%; }
+.threads-pop .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-pop button > i:first-child { width: 14px; flex-shrink: 0; }
+.threads-pop button[aria-current] { font-weight: 600; }
+.threads-pop .time { flex: none; font-size: 11px; color: var(--faint); font-weight: 400; }
+.threads-pop .danger { color: var(--bad); }
+#thread-name { display: flex; flex-direction: column; gap: 16px; }
+.pop-line { height: 1px; margin: 5px 4px; background: var(--line); }
+.thread-find { display: flex; gap: 8px; margin: 4px 0 12px; }
+.thread-find .field { flex: 1; min-width: 0; margin: 0; }
+.thread-find .btn { flex-shrink: 0; }
+.thread-line { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.thread-line .card-item { flex: 1; min-width: 0; border: 0; background: none; align-items: center; }
+.thread-line .card-item > span:not(.time, .dot) { flex: 1; min-width: 0; }
+.thread-line .card-item :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-line .time { font-size: 11.5px; color: var(--faint); flex-shrink: 0; }
+.thread-tools { display: flex; gap: 6px; flex-shrink: 0; }
+@media (max-width: 760px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
+  .side-sub-item { min-height: 42px; font-size: 14.5px; }
+  .thread-switch { min-height: 36px; max-width: 36vw; }
+  /* What the agent does stands under its name, so that both can be read beside the thread. */
+  .main .head .title:has(.status) { flex-wrap: wrap; row-gap: 0; align-content: center; }
+  .main .head .title:has(.status) > :is(b, .title-stack) { flex: 0 1 auto; max-width: calc(100% - 24px); }
+  .main .head .title > .status { order: 3; flex-basis: 100%; max-width: 100%; font-size: 12px; }
+  .threads-pop button { min-height: 44px; }
+  .thread-line { flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 0 10px; }
+  .thread-tools { padding-left: 10px; }
+  .thread-tools .btn { min-height: 38px; }
+}
+
+/* ---------- Projects: threads first, the team folded, and a page of their own ---------- */
+.side-project-threads { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.side-project-open[aria-current] .side-project-name { color: var(--accent); }
+.side-project-head:has([aria-current]) { background: var(--active); }
+.side-team-head { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: 8px; text-align: left; font-size: 12px; font-weight: 600; color: var(--faint); }
+.side-team-head:hover { background: var(--hover); color: var(--text); }
+.side-team-head svg { width: 13px; height: 13px; flex-shrink: 0; transition: transform .15s; }
+.side-team-head[aria-expanded="true"] svg { transform: rotate(90deg); }
+.side-team-head .side-group-count { margin-left: auto; }
+.side-sub-item > .avatar { flex-shrink: 0; }
+.title-crumb[data-open-project]:hover { color: var(--text); text-decoration: underline; }
+.head > .side-project-dot { margin-right: -2px; }
+.home-hi > .side-project-dot { display: inline-block; width: .5em; height: .5em; margin-right: .4em; vertical-align: .12em; }
+.pp-brief { max-width: 72ch; margin: 2px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.home-card > h3 > .btn { margin-left: auto; font-weight: 500; color: var(--text); }
+.pp-more { align-self: flex-start; }
+.hr-tag.quiet { color: var(--muted); background: var(--hover); }
+.home-row > .side-unread-dot, .home-row > .dot { flex-shrink: 0; }
+.pp-noted { grid-row: span 2; } /* beside the team and the files */
+.pp-notes { max-height: 560px; overflow-y: auto; margin: 0 6px 6px; font-size: 13.5px; }
+.pp-notes > :first-child { margin-top: 0; }
+.pp-folder { display: block; margin: 0 6px 6px; padding: 5px 8px; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; cursor: copy; }
+.pp-file > svg { flex-shrink: 0; color: var(--muted); }
+.pp-archived { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); }
+.pp-picture { display: block; max-width: 100%; max-height: 65vh; margin: 0 auto; border-radius: 10px; }
+.pp-text { max-height: 62vh; overflow: auto; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; }
+pre.pp-text { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+#pp-edit { display: flex; flex-direction: column; gap: 12px; }
+#pp-edit textarea { min-height: 240px; font-size: 14px; }
+#pp-count { margin-right: auto; align-self: center; font-size: 12.5px; }
+.pf-more > summary { cursor: pointer; padding: 6px 0; font-size: 13px; color: var(--muted); }
+.pf-more[open] > summary { margin-bottom: 8px; }
+@media (max-width: 760px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
+  .side-team-head { min-height: 40px; font-size: 13px; }
+  .home-card > h3 > .btn { min-height: 38px; }
+  .pp-brief > .link { min-height: 40px; }
+}
+
 /* ---------- Question cards ---------- */
 .msg.bot:has(> :is(.question-card, .runtime-capability-card)) { width: 100%; max-width: 36rem; }
 .approval.question-card { width: 100%; padding: 16px 18px; gap: 12px; border-color: var(--line); border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--sh-1); }

@@ -7,6 +7,7 @@
 // A task goes on only when it is certain what it did. An action with an unknown result, a refusal, a
 // stop, an open approval or question: all of these stay as they are.
 import {hasStructuredUncertainty} from './project-continuation.js';
+import {inOwnChat} from './chat-key.js';
 
 const MINUTE=60000;
 export const SOURCES=new Set(['user','the user','lumos','api']);
@@ -36,7 +37,7 @@ export function createSelfRecovery({db,q,resume,event,sourceReady=async()=>true,
     for(let depth=0;run?.parent_run&&depth<20;depth++)run=q('SELECT id,parent_run,bot_id,source,thread,status FROM runs WHERE id=?').get(run.parent_run);
     if(!run||run.parent_run)return null;
     if(messages(run)||background(run))return run;
-    if(!SOURCES.has(run.source)||run.thread!=='bot:'+run.bot_id)return null;
+    if(!SOURCES.has(run.source)||!inOwnChat(run))return null;
     return q('SELECT template FROM bots WHERE id=?').get(run.bot_id)?.template?run:null;
   }
   // Why a task may not go on by itself, or ''. A loop is the only mark of a stop that may be lifted.

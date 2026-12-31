@@ -203,7 +203,7 @@ function documentCheck(args,ctx){
   const {sourceText,...summary}=doc;return {...summary,issueCount:issues.length,issues:issues.slice(0,300),issuesTruncated:issues.length>300,externalLinksVerified:false,limitations:['Markdown link parsing covers inline links; reference-style links and complex nested link syntax are not fully parsed.','Accessibility, visual layout and grammar are not certified by this structure check.']};
 }
 function checklist(args,ctx){
-  const file=path.join(ctx.workspace,'artifacts','checklist.json');let items=fs.existsSync(file)?JSON.parse(readText(ctx,file).text):[];if(!Array.isArray(items))throw new Error('Checklist file is invalid');
+  const file=path.join(ctx.home||ctx.workspace,'artifacts','checklist.json');let items=fs.existsSync(file)?JSON.parse(readText(ctx,file).text):[];if(!Array.isArray(items))throw new Error('Checklist file is invalid');
   if(args.action==='list')return {path:file,items};
   if(args.action==='summary'){const byStatus={},byPriority={};for(const item of items){byStatus[item.status]=(byStatus[item.status]||0)+1;byPriority[item.priority]=(byPriority[item.priority]||0)+1;}const today=new Date().toISOString().slice(0,10);return {path:file,total:items.length,byStatus,byPriority,overdue:items.filter(item=>item.dueDate&&item.dueDate<today&&!['done','cancelled'].includes(item.status)).map(item=>({id:item.id,title:item.title,dueDate:item.dueDate})),dateBasis:'UTC calendar date',asOf:today};}
   if(args.dueDate!==undefined&&!realDate(args.dueDate))throw new Error('dueDate must be a real ISO YYYY-MM-DD date');

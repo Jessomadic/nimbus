@@ -12,6 +12,8 @@ import { DATA_DIR, botDir, q } from '../db.js';
 import { config, configIdentity, ROOT } from './config.js';
 import { Maintenance } from './maintenance.js';
 import { Terminals } from './terminals.js';
+import {taskPath} from './project-context.js';
+import {leadsProject} from './project-team.js';
 import { applyEdits, inspectImage } from './workbench.js';
 import { listSkills } from './skills-aside.js';
 import { restoreHidden } from './hidden-text.js';
@@ -67,7 +69,7 @@ export const coreTools = [
     {command:text,cwd:text,yieldMs:{type:'integer',minimum:0,maximum:10000},timeoutSeconds:{type:'integer',minimum:1,maximum:3600}},['command']),
   spec('write_stdin', 'Read or control your terminal session. Omit chars to poll, pass chars for standard input, terminate to stop. This is a piped shell, not a full-screen interactive terminal.',
     {sessionId:text,chars:text,terminate:{type:'boolean'},offset:{type:'integer',minimum:0},yieldMs:{type:'integer',minimum:0,maximum:10000}},['sessionId']),
-  spec('apply_patch', 'Apply exact-context edits. All edits are checked before writing; oldText must match once for update, or the whole file for delete. Use add for a new file. Relative paths use your workspace; absolute paths target projects. Read source first.',
+  spec('apply_patch', 'Apply exact-context edits. All edits are checked before writing; oldText must match once for update, or the whole file for delete. Use add for a new file. Relative paths start in the folder of the task: the project folder for a project, otherwise your private workspace; absolute paths target projects. Read source first.',
     {edits:{type:'array',minItems:1,maxItems:50,items:{type:'object',properties:{operation:{type:'string',enum:['add','update','delete']},path:text,oldText:text,newText:text},required:['operation','path'],additionalProperties:false}}},['edits']),
   spec('design_render','Design and check visuals (the Claude Design loop): write a page, poster, diagram, step illustration, label or slide as HTML with CSS and inline SVG (or pass svg), and Nimbus renders it offline to PNG, JPEG or PDF and shows you the result image. Review it and render again until it is right. To mark up a photo (blue circles, boxes, arrows, labels as in service manuals), pass baseImage (a local PNG or JPEG) and marks in that image\'s pixel coordinates; view_image the photo first to find positions. Local images can be referenced by absolute file:/// URLs. To verify an HTML or SVG file you already wrote (claude-design skill), pass file; the result lists consoleErrors. No network access; scripts are off unless javascript is true.',{html:text,svg:text,file:text,baseImage:text,marks:{type:'array',maxItems:60,items:{type:'object',properties:{type:{type:'string',enum:['circle','box','arrow','label']},x:{type:'number'},y:{type:'number'},r:{type:'number'},rx:{type:'number'},ry:{type:'number'},w:{type:'number'},h:{type:'number'},x2:{type:'number'},y2:{type:'number'},text:text,color:text,strokeWidth:{type:'number'},fontSize:{type:'number'}},required:['type','x','y'],additionalProperties:false}},width:{type:'integer',minimum:16,maximum:4096},height:{type:'integer',minimum:0,maximum:4096},scale:{type:'number',minimum:1,maximum:3},format:{type:'string',enum:['png','jpeg','pdf']},pageSize:{type:'string',enum:['Letter','Legal','A4','A3','Tabloid']},name:text,background:text,javascript:{type:'boolean'},quality:{type:'integer',minimum:40,maximum:100}},[]),
   spec('view_image', 'Inspect actual pixels of a local PNG, JPEG, GIF or WebP image. The host delivers the image to vision-capable models. A path alone does not mean you saw the image.',{path:text},['path']),
@@ -78,8 +80,8 @@ export const coreTools = [
     { action: { type: 'string', enum: ['status', 'snapshot', 'validate', 'apply'] }, snapshotId: text }, ['action']),
   spec('shell', 'Run a command on the Windows host in your workspace. Use for coding, builds and system tools. Side effects are journaled; do not replay uncertain actions.',
     { command: text, cwd: text, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 600 } }, ['command']),
-  spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. For known line numbers use startLine and endLine instead. Relative paths use your private workspace.', { path: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1}, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
-  spec('write_file', 'Write a UTF-8 file, creating parent folders. Relative paths use your private workspace. Returns its absolute path, byte count and SHA-256.', { path: text, content: text }, ['path', 'content']),
+  spec('read_file', 'Read a UTF-8 file with its full byte count and SHA-256. For a large or truncated response, request offset:0 and limit:4000, then follow nextOffset with expectedSha256 to keep pages on one version. An explicit path is required on EVERY page; never infer a path from a previous request or hash. Offsets count UTF-16 characters. For known line numbers use startLine and endLine instead. Relative paths start in the folder of the task: the project folder for a project, otherwise your private workspace.', { path: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1}, offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:2,maximum:4000},expectedSha256:{type:'string',pattern:'^[a-fA-F0-9]{64}$'} }, ['path']),
+  spec('write_file', 'Write a UTF-8 file, creating parent folders. Relative paths start in the folder of the task: the project folder for a project, otherwise your private workspace. Returns its absolute path, byte count and SHA-256.', { path: text, content: text }, ['path', 'content']),
   spec('list_files', 'List a directory with names, types and file sizes.', { path: text }),
   spec('shared_note', 'Read or update shared project knowledge. Keys are relative to the shared knowledge folder. Omit content to read. Returns the absolute path and full-file SHA-256; read previews may be truncated. For exact lines of a note use startLine and endLine.', { key: text, content: text, startLine:{type:'integer',minimum:1},endLine:{type:'integer',minimum:1} }, ['key']),
   spec('browser', 'Control your own browser group and its tabs without using the desktop mouse. Start with open or tabs; use the returned tabId. Locate controls by role/name, exact text or selector. snapshot returns accessible page content. scroll uses up/down and optional pixels (1..2000). images enumerates bounded HTTP(S) image metadata with URL queries omitted. console reads bounded redacted messages; clear resets them. A dialog_pending result is unfinished: inspect pending_dialogs then use dialog with dialogAction and exact dialogId; never replay the initiating action. No arbitrary evaluation, CDP, personal-browser attachment or vault access.',
@@ -94,7 +96,6 @@ export const coreTools = [
   spec('escalate_worker_question','Request internal recovery with destination host; a separate Nimbus recovery task resolves it within existing permissions and never asks the owner. Use destination human only for a genuinely unavailable fact or owner decision. Provide ownerQuestions to rewrite unclear or technical questions in the same order, with 2 or 3 practical choices and the recommended option first. Explain why the team needs the answer. Keep coordinating ready work.',{questionId:{type:'integer',minimum:1},expectedVersion:{type:'integer',minimum:1},destination:{type:'string',enum:['host','human']},ownerQuestions:questionItems,reason:text,idempotencyKey:text},['questionId','expectedVersion','reason']),
   ...specialistTools
 ];
-function workerPath(botId, relative = '.') { return path.resolve(botDir(botId), relative); }
 // Since the cutover Lumos owns a Nimbus copy of its Hermes home. The Hermes home
 // (and its older Documents location, still named in remembered facts) is the
 // stopped backend's state: reading it gives stale data and writing it edits data
@@ -117,6 +118,7 @@ export async function buildTools(bot,{openBubblesAuthority,conversationOnly=fals
   // Memory requires an explicit persisted memory_recall grant.
   if(bot.template!=='orchestrator')for(const name of ['question_inbox','answer_worker_question','escalate_worker_question'])allowed.delete(name);
   if (allowed.has('ask_worker')) {allowed.add('worker_result');if(bot.template==='orchestrator')allowed.add('send_child_context');}
+  leadsProject(bot.id)?allowed.add('project_team'):allowed.delete('project_team');
   if (allowed.has('run_checks')) allowed.add('try_faults'); // the same authority: it runs the tests of the project, in a copy
   const tools = coreTools.filter(t => allowed.has(t.function.name) && (t.function.name!=='openbubbles_operation'||isHostAuthority(openBubblesAuthority)));
   if(conversationOnly)return {tools:conversationToolDefinitions(tools),bindings:new Map(),errors:[]};
@@ -160,7 +162,9 @@ export function connectorImages(bot,result){
   let image;try{image=inspectImage(saved[0]).image;}catch{}
   return {...result,content,...(image?{image}:{}),...(saved.length>1?{otherImages:saved.slice(1)}:{})};
 }
-export async function executeTool(bot, name, args, { signal, bindings, askWorker, workerResult, updatePlan, askUser,sendChildContext,questionInbox,answerWorkerQuestion,escalateWorkerQuestion,availableTools,connectorErrors,runId,requestTool,toolRequestStatus,projectRecovery,projectSuccessorHandoff,openBubblesAuthority } = {}) {
+export async function executeTool(bot, name, args, { signal, folder, note, bindings, askWorker, workerResult, updatePlan, askUser,sendChildContext,questionInbox,answerWorkerQuestion,escalateWorkerQuestion,availableTools,connectorErrors,runId,requestTool,toolRequestStatus,projectRecovery,projectSuccessorHandoff,openBubblesAuthority } = {}) {
+  // In a task of a project relative paths start in the folder of the project; what is private stays in the agent's own.
+  const home=()=>botDir(bot.id),base=()=>folder||home(),at=(relative='.',how)=>taskPath(home(),base(),relative,how);
   signal?.throwIfAborted();
   // Cheap text check first: config() reads the config file, and most calls never name the Hermes home.
   if(HERMES_HOME.test(JSON.stringify(args??{}))&&bot.id===config().lumos?.botId){const stale=lumosHermesHomeError(args,config().lumos.homeDir);if(stale)return stale;}
@@ -185,7 +189,7 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
   if(name.startsWith('mcp__')||name.startsWith('nimbus__connector_'))throw new Error('MCP connector authorization denied');
   availableTools=(availableTools||[]).filter(t=>!t.function.name.startsWith('mcp__')||connectorAllowed(bindings?.get(t.function.name),bot.id));
   connectorErrors=[]; // Do not disclose stale discovery errors after policy changes.
-  if (name === 'shell') return shell(args, bot.id, signal);
+  if (name === 'shell') return shell(args, at(args.cwd||'.'), signal);
   if(name==='request_tool'){if(!requestTool)throw new Error('Missing-tool workflow is unavailable in this execution context');return requestTool(args);}
   if(name==='tool_request_status'){if(!toolRequestStatus)throw new Error('Tool request status is unavailable in this execution context');return toolRequestStatus(args.requestId);}
   if(name==='project_recovery'){if(!projectRecovery)throw new Error('Project recovery is unavailable in this execution context');return projectRecovery(args);}
@@ -194,14 +198,14 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
     const callback={question_inbox:questionInbox,answer_worker_question:answerWorkerQuestion,escalate_worker_question:escalateWorkerQuestion}[name];
     if(!callback)throw new Error('Coordinator question routing is unavailable in this execution context');return callback(args);
   }
-  if(hasSpecialistTool(name))return executeSpecialist(name,args,{bot,botId:bot.id,workspace:botDir(bot.id),root:ROOT,dataDir:DATA_DIR,signal,bindings,browsers,connectors,availableTools,connectorErrors,runId,projectSuccessorHandoff,questionInbox,query:q,broadcast,permissionMode:config().workers.permissionMode});
+  if(hasSpecialistTool(name))return executeSpecialist(name,args,{bot,botId:bot.id,workspace:base(),home:home(),root:ROOT,dataDir:DATA_DIR,signal,bindings,browsers,connectors,availableTools,connectorErrors,runId,projectSuccessorHandoff,questionInbox,query:q,broadcast,note,permissionMode:config().workers.permissionMode});
   if (name === 'capabilities') return {fullCodexParity:false,capabilities};
   if (name === 'request_user_input') { if(!askUser)throw new Error('User question callback unavailable');return askUser(args.questions,{destination:args.destination}); }
-  if (name === 'exec_command') return terminals.execute(bot.id,args,{cwd:workerPath(bot.id,args.cwd||'.'),signal});
+  if (name === 'exec_command') return terminals.execute(bot.id,args,{cwd:at(args.cwd||'.'),signal});
   if (name === 'write_stdin') return terminals.write(bot.id,args);
-  if (name === 'apply_patch') return applyEdits(args.edits,workerPath(bot.id));
-  if (name === 'view_image') return inspectImage(workerPath(bot.id,args.path));
-  if (name === 'design_render') return designRender(args,{resolve:p=>workerPath(bot.id,p),outDir:path.join(botDir(bot.id),'designs'),signal});
+  if (name === 'apply_patch') return applyEdits(Array.isArray(args.edits)?args.edits.map(edit=>typeof edit?.path==='string'&&edit.path.trim()?{...edit,path:at(edit.path)}:edit):args.edits,base());
+  if (name === 'view_image') return inspectImage(at(args.path,{reading:true}));
+  if (name === 'design_render') return designRender(args,{resolve:p=>at(p,{reading:true}),outDir:path.join(base(),'designs'),signal});
   // Lumos also sees its own imported Hermes skills; other workers do not.
   if (name === 'skills' && bot.id===config().lumos?.botId && config().lumos.homeDir) return listSkills([path.join(ROOT,'skills'),path.join(DATA_DIR,'skills'),path.join(config().lumos.homeDir,'skills')],args);
   if (name === 'skills') return listSkills([path.join(ROOT,'skills'),path.join(DATA_DIR,'skills')],args);
@@ -218,7 +222,7 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
   }
   if (name === 'read_file') {
     if (typeof args?.path !== 'string' || !args.path.trim()) return {error:'read_file requires a nonblank string path. Supply the exact absolute or workspace-relative file path; do not repeat unchanged malformed arguments.',code:'missing_path',requiredFields:['path'],readGuidance:missingPathGuidance};
-    const file = workerPath(bot.id, args.path);
+    const file = at(args.path,{reading:true});
     // Local workers also send question and full; those choose who reads, not what is read.
     const {question,full,...read}=args;
     const page=readWorkerFile(file,read);
@@ -227,14 +231,14 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
     return page;
   }
   if (name === 'write_file') {
-    const file = workerPath(bot.id, args.path); fs.mkdirSync(path.dirname(file), { recursive: true });
+    const file = at(args.path); fs.mkdirSync(path.dirname(file), { recursive: true });
     let before='';if(String(args.content).includes('[REDACTED]'))try{before=fs.readFileSync(file,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
     const {text,restored}=restoreHidden(String(args.content),before,file);
     const bytes=Buffer.from(text,'utf8');fs.writeFileSync(file,bytes);
     return { path: file, bytes: bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'), ...(restored?{hiddenLinesKept:restored}:{}) };
   }
   if (name === 'list_files') {
-    const dir = workerPath(bot.id, args.path || '.');
+    const dir = at(args.path || '.',{reading:true});
     return { path: dir, files: fs.readdirSync(dir, { withFileTypes: true }).slice(0, 500).map(f => ({ name: f.name, directory: f.isDirectory(), ...(f.isFile() ? { size: fs.statSync(path.join(dir, f.name)).size } : {}) })) };
   }
   if (name === 'shared_note') {
@@ -259,9 +263,8 @@ export async function executeTool(bot, name, args, { signal, bindings, askWorker
   throw new Error(`Tool not available: ${name}`);
 }
 
-async function shell(args, botId, signal) {
+async function shell(args, cwd, signal) {
   if (typeof args.command !== 'string' || !args.command.trim()) throw new Error('shell requires a command');
-  const cwd = workerPath(botId, args.cwd || '.');
   const command = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
   const argv = process.platform === 'win32' ? ['-NoProfile', '-NonInteractive', '-Command', agentCommand(args.command)] : ['-c', args.command];
   const child = launch(command, argv, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });

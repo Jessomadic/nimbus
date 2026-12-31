@@ -26,7 +26,7 @@ You can use it from a browser, from your phone as an installable web app, or fro
 ## What you get
 
 - **An agent team.** One Orchestrator and twenty specialist roles, including a GitHub lead with five sub-agents. You can add, edit, nest and regroup agents. See [workers](docs/WORKERS.md).
-- **Projects.** A project is a folder of agents with its own Project Orchestrator. Projects organise the sidebar and give the lead its context; they don't change an agent's tools, memory or models.
+- **Projects.** A project is one place for a piece of work: its threads, its own team, its folder and its notes. The team starts with an Orchestrator, a Builder, a QA Engineer and an Automation Engineer, and the Orchestrator can add more specialised agents.
 - **Chats and group chats.** Talk to any agent directly, or post a goal to a group chat where the lead splits the work and agents @mention each other.
 - **Model waterfall per agent.** Each agent tries its best-suited model first and moves to the next source when one fails, with the real reason shown for every skip.
 - **No surprise charges.** Paid overage on either subscription is off by default, globally and per agent.
@@ -86,7 +86,8 @@ node bin/ui-password.mjs
 - **Settings** (the gear at the bottom left, or the bar on a phone) holds everything in one window, with a search box.
 - **Talk to the Orchestrator** for anything that needs several agents. It assigns the work and collects verified results.
 - **Talk to an agent directly** for a focused job. Messages default to **Add context**, which feeds into the agent's running task. **New task** starts a separate one.
-- **Create a project** with **New → New project**. Pick its agents and a lead; the project appears as a folder in the sidebar.
+- **Threads** keep topics apart. The pencil in a chat, or `/new`, starts another chat with the same agent. It remembers its facts (memory) everywhere, but not what was said in the other threads. The button with the thread's name switches, renames, archives and deletes.
+- **Create a project** with **New → New project**. A name is enough: Nimbus makes the team and a folder. A click on the project opens its page, where you start threads and see what is going on, the notes and the files. Tasks of the project work in its folder. Every new thread knows the notes, but not what was said in the other threads.
 - **Approvals** appear in the chat and the bell menu. Agents can also ask you questions mid-task.
 - **Chat commands** in an agent's chat include `/model`, `/effort`, `/providers`, `/usage`, `/context`, `/compact`, `/stop` and `/rename`.
 - **Agent settings** (click the agent's name) hold its instructions, tools, model order, paid-usage switch, approval rules and connectors.

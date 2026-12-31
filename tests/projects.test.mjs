@@ -57,10 +57,13 @@ test('creating a project makes a coordinator child of the root; members are re-p
   const project=created.json,after=await state(server);
   const lead=botRow(after,project.orchestrator_bot_id);
   assert.equal(lead.name,'Website Orchestrator');assert.equal(lead.template,'orchestrator');assert.equal(lead.parent_bot_id,root.id);assert.equal(lead.project_id,project.id);
-  assert.deepEqual(new Set(project.member_ids),new Set([lead.id,alpha.id,beta.id]));
+  // Its own team from the start, beside the agents that were chosen.
+  const basic=after.bots.filter(b=>b.project_id===project.id&&['builder','qa-engineer','automation-engineer'].includes(b.template));
+  assert.deepEqual(basic.map(b=>b.name),['Website Builder','Website QA Engineer','Website Automation Engineer']);assert.ok(basic.every(b=>b.parent_bot_id===lead.id));
+  assert.deepEqual(new Set(project.member_ids),new Set([lead.id,alpha.id,beta.id,...basic.map(b=>b.id)]));
   assert.equal(botRow(after,alpha.id).parent_bot_id,lead.id,'parent outside the project becomes the Project Orchestrator');
   assert.equal(botRow(after,beta.id).parent_bot_id,alpha.id,'parent already inside the project is kept');
-  assert.equal(after.projects[0].member_ids.length,3);
+  assert.equal(after.projects[0].member_ids.length,6);
   // Runtime configuration and display group are untouched by the move.
   for(const k of ['model','effort','tools','display_group','default_model','approval_rules'])assert.deepEqual(botRow(after,alpha.id)[k],botRow(before,alpha.id)[k],k);
   // Second project cannot take an agent that is already assigned.
@@ -124,7 +127,7 @@ test('settings, archive, working folder validation, and the Project section in A
   const project=(await server.call('POST','/api/projects',{name:'Brief Test',brief:'First brief.',working_dir:folder,member_ids:[alpha.id,beta.id]})).json;
   assert.equal(project.working_dir,folder);
   let text=agentsMd(server,alpha.id);
-  assert.match(text,/## Project: Brief Test/);assert.match(text,/First brief\./);assert.ok(text.includes(folder));assert.match(text,/does not widen your file access/);
+  assert.match(text,/## Project: Brief Test/);assert.match(text,/First brief\./);assert.ok(text.includes(folder));assert.match(text,/Tasks of this project work in it/);
   assert.match(text,/Brief Test Orchestrator \(id \d+\)\. Report project work to it/);assert.match(text,/- Beta \(id \d+\)/);assert.doesNotMatch(text,/- Alpha \(id/);
   const lead=agentsMd(server,project.orchestrator_bot_id);assert.match(lead,/You are the Project Orchestrator for Brief Test/);assert.match(lead,/the owner talks to you about this project/);
   assert.equal((await server.call('PATCH','/api/projects/'+project.id,{brief:'Second brief.',name:'Renamed'})).status,200);
@@ -137,7 +140,8 @@ test('settings, archive, working folder validation, and the Project section in A
   assert.equal((await server.call('POST',`/api/projects/${project.id}/members`,{bot_ids:[alpha.id]})).status,409);
   assert.equal((await server.call('PATCH','/api/projects/'+project.id,{archived:false})).json.archived_at,null);
   assert.equal((await server.call('PATCH','/api/projects/'+project.id,{color:'red'})).status,400);
-  assert.equal((await server.call('PATCH','/api/projects/'+project.id,{color:'#112233',sort:7,working_dir:''})).json.working_dir,null);
+  const own=(await server.call('PATCH','/api/projects/'+project.id,{color:'#112233',sort:7,working_dir:''})).json.working_dir;
+  assert.equal(path.dirname(own),path.join(server.directory,'data','projects'),'without a choice it gets a folder of its own');assert.ok(fs.statSync(own).isDirectory());assert.ok(fs.existsSync(folder),'the other folder is left alone');
   assert.equal((await server.call('PATCH','/api/projects/9999',{name:'x'})).status,404);
   // Settings form path: project_id on the agent routes moves between projects.
   const other=(await server.call('POST','/api/projects',{name:'Other'})).json;

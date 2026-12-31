@@ -117,7 +117,7 @@ export function completedDescriptor(d){
  return out;
 }
 export function compileRequiredCompletion(scope,d,ownedRoot){
- if(scope==='execution'&&ownedRoot&&(!d||!path.isAbsolute(d.outputRoot||'')||!within(path.resolve(ownedRoot),path.resolve(d.outputRoot))))fail('Output root must be strictly within target owned artifacts directory');
+ if(scope==='execution'&&ownedRoot&&(!d||!path.isAbsolute(d.outputRoot||'')||![ownedRoot].flat().some(root=>within(path.resolve(root),path.resolve(d.outputRoot)))))fail('Output root must be strictly within target owned artifacts directory'+([ownedRoot].flat().length>1?' or the project folder: '+[ownedRoot].flat().join(' or '):''));
  if(scope==='conversation'){if(d!==undefined)fail('Conversation cannot carry execution proof');return undefined;}
  if(scope!=='execution')fail('Explicit executionScope required for NEW ask_worker');
  try{

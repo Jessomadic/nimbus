@@ -1,7 +1,8 @@
 // Queue acknowledgements in a saved conversation describe the past. Rebuild
 // the small status view from host rows. Never merge another task's transcript.
+import {inOwnChat} from './chat-key.js';
 const ended=new Set(['done','stopped','interrupted','paused','error','needs_review']);
-const eligible=run=>!run.parent_run && ['user','the user'].includes(run.source) && run.thread==='bot:'+run.bot_id;
+const eligible=run=>!run.parent_run && ['user','the user'].includes(run.source) && inOwnChat(run);
 function parsed(text){try{return JSON.parse(text);}catch{return null;}}
 
 export function coordinatorActivity(q,run,prompt,{notes=false}={}){

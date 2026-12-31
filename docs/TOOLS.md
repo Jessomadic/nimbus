@@ -332,6 +332,10 @@ Inputs: `action` (required) — list, preview, create, enable, disable; `workerI
 
 ## Coordination and generated tools
 
+### `project_team`
+
+Only for the Orchestrator of a project: list its team, or add one specialised agent from an existing profile. It must use an agent that already fits, adds at most eight, and new agents use the owner's local models. Only the owner removes agents.
+
 ### `team_status`
 
 Read the live roster, enabled tool names, hierarchy/display groups and bounded task-status metadata before delegating. Private prompts, results, memory, credentials and approval bodies are excluded. Metadata alone does not establish a delegated task's outcome; collect that with `worker_result`.

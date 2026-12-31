@@ -104,13 +104,15 @@ export function writeBotBrief(bot) {
   const dir = botDir(bot.id);
   const mem = path.join(dir, 'MEMORY.md');
   if (!fs.existsSync(mem)) fs.writeFileSync(mem, `# What ${bot.name} has learned\n\n`);
-  const team=q('SELECT id,name,role,parent_bot_id FROM bots WHERE id != ? ORDER BY id').all(bot.id);
+  // Whom an agent can work with: its project and the agents without one. Only the main Orchestrator needs to know everybody.
+  const everybody=bot.template==='orchestrator'&&bot.parent_bot_id==null;
+  const team=q('SELECT id,name,role,parent_bot_id FROM bots WHERE id != ? AND (?=1 OR project_id IS NULL OR project_id=? OR id=?) ORDER BY id').all(bot.id,everybody?1:0,q('SELECT project_id FROM bots WHERE id=?').get(bot.id)?.project_id??null,bot.parent_bot_id??null);
   let sharedFacts='';try{sharedFacts=fs.readFileSync(path.join(DATA_DIR,'shared','HOMELAB.md'),'utf8').trim();}catch{}
   fs.writeFileSync(path.join(dir,'AGENTS.md'),buildWorkerBrief({bot,team,sharedFacts,workspace:dir,permissionMode:config().workers.permissionMode})+projectBriefSection(bot.id));
   return dir;
 }
 // The owner's project folder this agent belongs to, appended to its standing brief.
-// The working folder is informational and grants no file access.
+// Where a task works and what the project noted is added per task (projectNote in runtime/project-context.js).
 function projectBriefSection(botId){
   let row;try{row=q('SELECT p.id,p.name,p.brief,p.working_dir,p.orchestrator_bot_id FROM bots b JOIN agent_projects p ON p.id=b.project_id WHERE b.id=?').get(botId);}catch{return '';}
   if(!row)return '';
@@ -118,7 +120,7 @@ function projectBriefSection(botId){
   const isLead=row.orchestrator_bot_id===botId,list=members.filter(m=>m.id!==botId).map(m=>`- ${m.name} (id ${m.id})${m.role?': '+m.role:''}${m.id===row.orchestrator_bot_id?' [Project Orchestrator]':''}`).join('\n')||'- (no other members yet)';
   return `\n## Project: ${row.name}\n\n`
     +(row.brief?`Project brief:\n${row.brief}\n\n`:'')
-    +(row.working_dir?`Project working folder: ${row.working_dir}\nThis is the folder the project is about. It does not widen your file access or tool permissions.\n\n`:'')
+    +(row.working_dir?`Project working folder: ${row.working_dir}\nTasks of this project work in it. It does not widen your tool permissions.\n\n`:'')
     +(isLead?`You are the Project Orchestrator for ${row.name}. You coordinate this project's members, and the owner talks to you about this project. Delegate to the members below and report back; the main Orchestrator can still hand you work.\n\n`
       :`Project Orchestrator: ${lead?`${lead.name} (id ${lead.id})`:'(none)'}. Report project work to it.\n\n`)
     +`Project members${isLead?'':' (besides you)'}:\n${list}\n`;
@@ -162,6 +164,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_projects (
   orchestrator_bot_id INTEGER, color TEXT, sort INTEGER, archived_at INTEGER, created_at INTEGER NOT NULL
 )`);
 addColumns('bots', [['project_id', 'INTEGER']]);
+// The project a task belongs to and the folder it works in, as they were when it began (runtime/project-context.js).
+addColumns('runs', [['project_id', 'INTEGER'], ['work_folder', 'TEXT']]);
 addColumns('runs', [['requested_model', 'TEXT'], ['actual_model', 'TEXT'], ['route_reason', 'TEXT'], ['fallback_reason', 'TEXT'],
   ['backend', 'TEXT'], ['input_tokens', 'INTEGER DEFAULT 0'], ['output_tokens', 'INTEGER DEFAULT 0'], ['checkpoint', 'TEXT'],
   ['last_error', 'TEXT'], ['source', "TEXT DEFAULT 'user'"], ['quiet', 'INTEGER DEFAULT 0'], ['depth', 'INTEGER DEFAULT 0']]);
