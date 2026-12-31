@@ -18,6 +18,8 @@ import {createThreadsUI} from './threads-ui.js';
 import {createProjectPage} from './project-page.js';
 import {createChangesUI} from './changes-ui.js';
 import {createFileView} from './file-view.js';
+import {createWatchUI} from './watch-ui.js';
+import {createPictureView, CHANGEABLE} from './picture-view.js';
 import {createFilesPage} from './files-page.js';
 import {installSideWidth} from './side-width.js';
 import {createProjectsUI} from './projects-ui.js';
@@ -414,7 +416,7 @@ function renderSide() {
     </div>
     <div class="side-list">
     <div class="ws-nav" role="group" aria-label="Workspace">
-      <button type="button" class="ws-link" data-act="home" ${S.current||S.page?'':'aria-current="page"'}>${ICON.home}<span>Home</span></button>
+      <button type="button" class="ws-link" data-act="home" ${S.current||S.page?'':'aria-current="page"'}>${ICON.home}<span>Home</span>${S.data.watch?.length?`<small class="warn" aria-label="${S.data.watch.length} not working">${S.data.watch.length}</small>`:''}</button>
       <button type="button" class="ws-link" data-act="team">${ICON.team}<span>Team overview</span></button>
       <button type="button" class="ws-link" data-act="panel">${ICON.bell}<span>Activity</span>${pending?`<small aria-label="${pending} waiting for approval">${pending}</small>`:''}</button>
       <button type="button" class="ws-link" data-act="files" ${S.page?.files?'aria-current="page"':''}>${ICON.doc}<span>Files</span></button>
@@ -711,8 +713,8 @@ function renderFiles(m) {
   let files = [];
   try { files = JSON.parse(m.files || '[]'); } catch {}
   if (!files.length) return '';
-  return `<div class="files">${files.map((f) => isImage(f)
-    ? `<a class="file-img" href="${fileUrl(f)}" target="_blank" rel="noopener"><img src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy"></a>`
+  return `<div class="files">${files.map((f, i) => isImage(f)
+    ? `<a class="file-img" href="${fileUrl(f)}" target="_blank" rel="noopener" data-picture="${m.id}:${i}"><img src="${fileUrl(f)}" alt="${esc(f.prompt || f.name)}" loading="lazy"></a>`
     : `<a class="file-chip" href="${fileUrl(f)}" download="${esc(f.name)}">${ICON.clip}<span>${esc(f.name)}</span><small>${fmtSize(f.size)}</small></a>`).join('')}</div>`;
 }
 function fmtSize(n) { return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
@@ -930,7 +932,7 @@ function renderMessage(m, prev) {
     if(draft&&(question.status!=='pending'||draft.version!==version))questionDrafts.delete(id);
     return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m,prev)}${renderQuestionCard(question,{messageId:m.id,draft:questionDrafts.get(id)?.items,sending:sendingQuestions.has(`${id}:${version}`)})}</div>`;
   }
-  return `<div class="msg bot ${m.kind === 'error' ? 'error' : ''}" data-mid="${m.id}" title="${clock(m.created_at)}">${speakerLabel(m, prev)}<div class="bubble md">${md(m.body)}</div>
+  return `<div class="msg bot ${m.kind === 'error' ? 'error' : ''}" data-mid="${m.id}" title="${clock(m.created_at)}">${speakerLabel(m, prev)}<div class="bubble md">${md(m.body)}</div>${renderFiles(m)}
     <div class="msg-actions"><button data-copy="${m.id}">Copy</button>${m.kind === 'error' ? '<button data-continue="1">Try again</button>' : `<button data-speak="${m.id}">▶ Read aloud</button><button data-continue="1">Continue</button>`}</div></div>`;
 }
 
@@ -1356,6 +1358,10 @@ function connect() {
     if (following) threadScroll?.bottom();
   });
   es.addEventListener('trace_live', (e) => showLiveWork(JSON.parse(e.data)));
+  es.addEventListener('watch', (e) => {
+    const w = JSON.parse(e.data); if (w.state !== 'down' || notifyState() !== 'on' || document.visibilityState === 'visible') return;
+    const n = new Notification('Nimbus', { body: w.text, icon: '/icon.svg', tag: 'watch-' + w.key }); n.onclick = () => { window.focus(); openHome(); };
+  });
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
@@ -2163,6 +2169,7 @@ const settingsGroups = () => {
       {key: 'lumos-screen', label: 'Screen and voice', icon: ICON.mic, words: 'display lumos speaker', ...server('lumos-screen')},
       {key: 'lumos-life', label: 'His life', icon: ICON.heart, words: 'diary wishes mind lumos study', ...server('lumos-life')}]},
     {title: 'Nimbus', items: [
+      {key: 'watchdog', label: 'Watchdog', icon: ICON.heart, state: watchUI.state(), words: 'services monitor down offline health check server internet', open: () => watchUI.open()},
       {key: 'backups', label: 'Backups', icon: ICON.box, words: 'restore save', ...server('backups')},
       {key: 'log', label: 'Activity log', icon: ICON.clock, words: 'history runs', open: () => activityLogModal()}]}
   ];
@@ -2170,7 +2177,15 @@ const settingsGroups = () => {
 const settingsWindow = createSettingsWindow({esc, $, ICON, modal, close: closeModal, logout: () => logout(), groups: settingsGroups});
 async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
 const changesUI = createChangesUI({api, esc, ICON, modal, closeModal, toast, bot, stamp});
-const fileView = createFileView({api, esc, ICON, md, modal, closeModal, toast, bot, stamp, openThread, flash: id => flashMessage(id)});
+const pictureView = createPictureView({api, esc, toast, sent: thread => { if (thread === threadKey()) threadScroll?.bottom(); else openThread(thread).then(() => toast('Sent')); }});
+// Who changes a picture: the agent in whose chat it is, otherwise the one it belongs to. Without one it can only be looked at.
+const pictureTarget = (thread, botId) => { const agent = bot(botId); return thread && !(thread.startsWith('t:') && !threadsUI.find(thread)) ? {thread, who: agent?.name} : agent ? {thread: 'bot:' + agent.id, who: agent.name} : {}; };
+document.addEventListener('click', e => {
+  const link = e.target.closest('[data-picture]'); if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+  const [id, i] = link.dataset.picture.split(':').map(Number), m = S.messages.find(x => x.id === id); let f; try { f = JSON.parse(m.files)[i]; } catch { return; }
+  e.preventDefault(); const own = threadKey() || m.thread; pictureView.open({id: f.id, name: f.name, url: fileUrl(f), prompt: f.prompt, ...pictureTarget(own, m.author === 'user' ? (own.startsWith('bot:') ? own.slice(4) : null) : m.author)});
+});
+const fileView = createFileView({change: f => pictureView.open(f), target: pictureTarget, api, esc, ICON, md, modal, closeModal, toast, bot, stamp, openThread, flash: id => flashMessage(id)});
 const filesPage = createFilesPage({S, api, esc, $, ICON, bot, stamp, toast, project: id => projectsUI.find(id), projects: () => (S.data.projects || []).filter(p => !p.archived_at), show: f => fileView.open(f)});
 // Home, the page of a project or the files: what stands in the middle when no chat is open.
 const openPage = () => S.page?.files ? filesPage : S.page?.project ? projectPage : home;
@@ -2179,7 +2194,9 @@ const projectPage = createProjectPage({showFile: f => fileView.open(f), S, api, 
   start: area => { attachAutocorrect(area); autosize(area); if (matchMedia('(min-width: 761px) and (pointer: fine)').matches) area.focus(); }});
 // The projects as Home lists them.
 const homeProjects = () => (S.data.projects || []).filter(p => !p.archived_at).map(p => { const list = threadsUI.inProject(p), n = list.length, team = S.data.bots.filter(b => b.project_id === p.id); return {id: p.id, name: p.name, color: projectsUI.colorOf(p), text: `${n} ${n === 1 ? 'thread' : 'threads'} · ${team.length} agents`, working: team.some(b => ['working', 'running', 'routing'].includes(b.status?.state)), unread: list.some(t => t.unread)}; });
-const home = createHome({S, api, esc, $, ICON, avatar, bot, items: sidebarItems, threads: () => threadsUI.chats(), workplace: item => threadsUI.workplace(item), projects: homeProjects, unread: unreadThread, describeTool, stamp, timeAgo, whenNext, userName, openThread, popover, toast,
+const watchUI = createWatchUI({S, api, esc, ICON, modal, closeModal, toast, stamp});
+document.addEventListener('click', e => { const ask = e.target.closest('[data-watch-ask]'); if (ask) home.suggest(watchUI.request(ask.dataset.watchAsk)); else if (e.target.closest('[data-watch-open]')) settingsWindow.open('watchdog'); });
+const home = createHome({S, watch: watchUI, api, esc, $, ICON, avatar, bot, items: sidebarItems, threads: () => threadsUI.chats(), workplace: item => threadsUI.workplace(item), projects: homeProjects, unread: unreadThread, describeTool, stamp, timeAgo, whenNext, userName, openThread, popover, toast,
   start: area => { attachAutocorrect(area); autosize(area); if (matchMedia('(min-width: 761px) and (pointer: fine)').matches) area.focus(); }});
 // Does what a button with this data-act does, wherever it is asked for.
 function act(name) { const b = document.createElement('button'); b.dataset.act = name; b.hidden = true; document.body.append(b); b.click(); b.remove(); }

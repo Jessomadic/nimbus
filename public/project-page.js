@@ -103,7 +103,7 @@ export function createProjectPage(c) {
   }
   function openFile(name) {
     const f = files?.files.find(x => x.path === name); if (!f) return;
-    return c.showFile({name: f.name, path: project().working_dir + '\\' + name.replaceAll('/', '\\'), size: f.size, url: `/api/projects/${id}/file?path=${encodeURIComponent(name)}`, info: esc(c.stamp(f.mtime))});
+    return c.showFile({name: f.name, path: project().working_dir + '\\' + name.replaceAll('/', '\\'), size: f.size, botId: project().orchestrator_bot_id, url: `/api/projects/${id}/file?path=${encodeURIComponent(name)}`, info: esc(c.stamp(f.mtime))});
   }
 
   document.addEventListener('click', async e => {

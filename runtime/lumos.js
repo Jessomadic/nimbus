@@ -1255,5 +1255,13 @@ export function createLumos({db,getConfig,loadRoute,insertRun,enqueue,stopRun,pa
   }
   // Re-read config (after enable/disable) and pick up a changed route.
   async function reconfigure(){burst?.stop();try{route=loadRoute(cfg());ensureBinding();lastError=null;}catch(error){route=null;authority=null;lastError=error.message;}if(server)startBurst();tick();return status();}
-  return {start,stop,status,reconfigure,handleWebhook,tick,topics,store,deliver,processInbox:queueWork,reminder,fireReminders,handoff,recordSent,tellOwner:async(id,text)=>ready()?sendNote('life-'+id,text):'off',checkHandoffs,advanceReviews,speak,heard,voiceHeard,modelFor:runId=>q('SELECT tier,effort,reason FROM lumos_run_model WHERE run_id=?').get(runId)||null};
+  // For the watchdog: does the program that talks to iMessage run, and is it connected?
+  async function bridgeHealth(){
+    if(!ready())return {ok:false,detail:'Lumos is not ready: '+(lastError||'his connection is not set up')};
+    let v;try{v=await bridge('/health',{signal:AbortSignal.timeout(8000)});}
+    catch(error){return {ok:false,detail:error.status?`The iMessage program answers with error ${error.status}.`:'The iMessage program on this PC does not run or does not answer.'};}
+    const link=(v.data||v).openBubbles;
+    return !link||link.available!==false?{ok:true}:{ok:false,detail:'The iMessage program runs, but it is not connected.'+(link.last_error?' It says: '+String(link.last_error).slice(0,160):'')};
+  }
+  return {start,stop,status,bridgeHealth,reconfigure,handleWebhook,tick,topics,store,deliver,processInbox:queueWork,reminder,fireReminders,handoff,recordSent,tellOwner:async(id,text)=>ready()?sendNote('life-'+id,text):'off',checkHandoffs,advanceReviews,speak,heard,voiceHeard,modelFor:runId=>q('SELECT tier,effort,reason FROM lumos_run_model WHERE run_id=?').get(runId)||null};
 }

@@ -7,6 +7,7 @@ const schedulerAcks=new WeakMap();
 import {insertQueuedRun} from './runtime/run-create.js';
 import {threadNote} from './runtime/threads.js';
 import {countChanges} from './runtime/file-undo.js';
+import {picturesOf} from './runtime/pictures.js';
 import {knowAnswer} from './runtime/library.js';
 import {taskFolder,taskPath,projectNote} from './runtime/project-context.js';
 import {ensureCompletionSchema,hydrateCompletion,finalizeCompletion} from './runtime/completion-binding.js';
@@ -1193,7 +1194,7 @@ async function execute(runId,prompt) {
     const scheduledQuiet=run.source==='schedule'&&run.quiet;
     const quiet=scheduledQuiet||(run.quiet&&/^\s*ALL_CLEAR\b/.test(reply));
     live?.finish(); // the finished message replaces the live text; nothing is sent for it
-    const final=addMessage(run.thread,bot.id,quiet?'quiet':'text',quiet&&!scheduledQuiet?reply.replace(/^\s*ALL_CLEAR\b[\s:—-]*/,''):reply,runId);
+    const final=addMessage(run.thread,bot.id,quiet?'quiet':'text',quiet&&!scheduledQuiet?reply.replace(/^\s*ALL_CLEAR\b[\s:—-]*/,''):reply,runId,picturesOf(runId));
     try{knowAnswer(final,run);}catch(error){console.error('Files of the answer were not noted:',error.message);}
     event(runId,'task.completed',{model:q('SELECT actual_model FROM runs WHERE id=?').get(runId).actual_model});
     if(run.source!=='openbubbles'&&isRoom&&final.kind==='text'&&run.depth<4&&q('SELECT bots_can_talk FROM rooms WHERE id=?').get(Number(run.thread.slice(5)))?.bots_can_talk) {

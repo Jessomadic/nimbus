@@ -117,7 +117,7 @@ const purposes = {
   list_files:'check which files are available', code_search:'look for the relevant part of the project',
   project_map:'review how the project is organized', dependency_graph:'check which parts of the project rely on each other',
   change_impact:'check what the proposed changes could affect', test_discover:'look for available tests',
-  view_image:'inspect an image', design_render:'preview the design', security_scan:'check for security problems',
+  view_image:'inspect an image', design_render:'preview the design', make_image:'make a picture', security_scan:'check for security problems',
   git_inspect:'check which files have changed', git_diff:'compare versions of the project',
   git_commit_plan:'plan which changes to save together', git_sync_plan:'compare local and shared changes',
   git_push_preflight:'check whether the changes are ready to share', github_pr_inspect:'review proposed changes',

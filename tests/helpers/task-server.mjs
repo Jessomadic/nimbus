@@ -11,7 +11,8 @@ import {DatabaseSync} from 'node:sqlite';
 const sleep = ms => new Promise(r => setTimeout(r, ms)), listen = s => new Promise(r => s.listen(0, '127.0.0.1', () => r(s.address().port)));
 let calls = 0;
 export const call = (name, args) => ({tool_calls: [{index: 0, id: 'c' + ++calls, type: 'function', function: {name, arguments: JSON.stringify(args)}}]});
-export async function taskServer(t, answer) {
+// codex: {picture, log} lets agents make pictures with a stand-in for the ChatGPT program (fake-codex.mjs).
+export async function taskServer(t, answer, {codex = null} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-tasks-')), data = path.join(dir, 'data'), seen = []; fs.mkdirSync(data); let app, out = '';
   const model = http.createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c; const json = v => { res.writeHead(200, {'content-type': 'application/json'}); res.end(JSON.stringify(v)); };
@@ -21,8 +22,9 @@ export async function taskServer(t, answer) {
   });
   const m = 'http://127.0.0.1:' + await listen(model), reserve = http.createServer(), port = await listen(reserve); await new Promise(r => reserve.close(r));
   t.after(async () => { if (app && app.exitCode === null) { app.kill(); await new Promise(r => app.once('exit', r)); } model.closeAllConnections(); model.close(); fs.rmSync(dir, {recursive: true, force: true}); });
-  const config = path.join(dir, 'config.json'); fs.writeFileSync(config, JSON.stringify({cloud: {enabled: false}, claude: {enabled: false}, browser: {enabled: false}, mcpServers: {}, workers: {permissionMode: 'all'}, local: {enabled: true, external: true, baseUrl: m + '/v1', healthUrl: m + '/api/health', model: 'm', approvedModels: ['m'], contextTokens: 131072, managed: {enabled: false, autoStart: false}}}));
+  const config = path.join(dir, 'config.json'); fs.writeFileSync(config, JSON.stringify({cloud: codex ? {enabled: true, codexBin: process.execPath} : {enabled: false}, routing: {cloudBotIds: []}, claude: {enabled: false}, browser: {enabled: false}, mcpServers: {}, workers: {permissionMode: 'all'}, local: {enabled: true, external: true, baseUrl: m + '/v1', healthUrl: m + '/api/health', model: 'm', approvedModels: ['m'], contextTokens: 131072, managed: {enabled: false, autoStart: false}}}));
   const env = {}; for (const [k, v] of Object.entries(process.env)) if (!/^(NIMBUS_|HOST$|PORT$|NODE_TEST_CONTEXT$)/i.test(k)) env[k] = v;
+  if (codex) Object.assign(env, {NODE_OPTIONS: '--import ' + new URL('./fake-codex.mjs', import.meta.url).href, FAKE_CODEX_PICTURE: codex.picture, FAKE_CODEX_LOG: codex.log});
   app = spawn(process.execPath, ['--no-warnings', 'server.js'], {cwd: fileURLToPath(new URL('../../', import.meta.url)), env: {...env, HOST: '127.0.0.1', PORT: String(port), NIMBUS_HTTPS_PORT: '0', NIMBUS_DATA: data, NIMBUS_CONFIG: config, NIMBUS_PASSWORD: 'x'.repeat(40)}, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']}); app.stdout.on('data', d => out += d); app.stderr.on('data', d => out += d);
   for (let i = 0; ; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break; } catch {} if (i > 200 || app.exitCode !== null) throw new Error(out.slice(-900)); await sleep(100); }
   const api = async (method, route, body) => { const r = await fetch(`http://127.0.0.1:${port}${route}`, {method, headers: {'content-type': 'application/json', 'x-nimbus-admin': fs.readFileSync(path.join(data, 'admin.token'), 'utf8').trim()}, body: body && JSON.stringify(body)}), v = await r.json().catch(() => null); if (!r.ok) throw Object.assign(new Error(route + ' ' + r.status + ' ' + JSON.stringify(v)), {status: r.status, value: v}); return v; };

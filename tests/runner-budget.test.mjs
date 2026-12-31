@@ -315,10 +315,10 @@ test('default stale checkpoint receives fresh filtered host facts without replay
     assert.match(thread.instructions,/STALE_NATIVE_READ_ONLY_CLAIM/);
     assert.match(thread.instructions,/Current execution preflight/);
     assert.match(thread.instructions,/Permission mode: All permissions/);
-    assert.match(thread.instructions,/Currently filtered Nimbus host tools: \["read_file"\]/);
+    assert.match(thread.instructions,/Currently filtered Nimbus host tools: \["make_image","read_file"\]/); // every agent may make pictures
     assert.doesNotMatch(thread.instructions,/Currently filtered Nimbus host tools: .*ask_worker/);
     assert.match(thread.instructions,/not a Nimbus host filesystem denial/);
-    assert.deepEqual(thread.tools,['read_file']);assert.deepEqual(calls(f.runId),journal);
+    assert.deepEqual(thread.tools,['make_image','read_file']);assert.deepEqual(calls(f.runId),journal);
     assert.equal(checkpoint(f.runId).instructions,old.instructions);
   }finally{saveConfig({workers:{permissionMode:'rules'}});}
 });

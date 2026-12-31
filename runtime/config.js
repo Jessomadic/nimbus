@@ -94,6 +94,7 @@ export const defaults = {
   // extraFolders: more folders to save, [{name, path}]. leftOut: paths never saved. optional: paths of other
   // projects; when one of them cannot be saved, the backup only mentions it.
   backup: { keep: { daily: 14, weekly: 8, monthly: 12 }, lumosFolder: '', extraFolders: [], leftOut: [], optional: [] },
+  pictures: { enabled: true }, // agents may make pictures on the ChatGPT plan (runtime/pictures.js)
   mcpServers: {},
   mcpScopeGroups: {},
 };
@@ -128,6 +129,7 @@ export function validateConfig(c) {
   validateNodes(c);
   validateMcpScopes(c);
   validateLumosConfig(c.lumos);
+  if(typeof c.pictures?.enabled!=='boolean')throw new Error('pictures.enabled must be true or false');
   validateVoice(c.voice);
   if (!['bounded','progress'].includes(c.workers.executionMode)) throw new Error('Invalid execution mode');
   if (!['rules', 'all'].includes(c.workers?.permissionMode)) throw new Error('Invalid worker permission mode');

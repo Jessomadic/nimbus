@@ -45,7 +45,7 @@ export function createFilesPage(c) {
     if (t.dataset.fpKind) { kind = t.dataset.fpKind; for (const chip of document.querySelectorAll('[data-fp-kind]')) chip.setAttribute('aria-pressed', chip === t); return again(); }
     if (t.hasAttribute('data-fp-more')) { t.disabled = true; return load({more: true}); }
     const f = files?.find(x => x.id === Number(t.dataset.fp)), route = `/api/library/${t.dataset.fp}`; if (!f) return;
-    c.show({name: f.name, path: f.path, size: f.size, url: route + '/file', info: esc(who(f)) + ' · ' + esc(c.stamp(f.at)), ...(f.thread ? {chat: {thread: f.thread, message: f.messageId}} : {}), ...(f.versions ? {versions: {list: async () => (await c.api(route + '/versions')).versions, url: id => `${route}/versions/${id}`, restore: id => c.api(`${route}/versions/${id}/restore`, {method: 'POST'})}} : {}), changed: () => load()});
+    c.show({name: f.name, path: f.path, size: f.size, url: route + '/file', botId: f.botId, info: esc(who(f)) + ' · ' + esc(c.stamp(f.at)), ...(f.thread ? {chat: {thread: f.thread, message: f.messageId}} : {}), ...(f.versions ? {versions: {list: async () => (await c.api(route + '/versions')).versions, url: id => `${route}/versions/${id}`, restore: id => c.api(`${route}/versions/${id}/restore`, {method: 'POST'})}} : {}), changed: () => load()});
   });
   return {html, shown, update, load: () => {}, from: id => { from = id; files = null; }};
 }

@@ -1,6 +1,6 @@
 // Home: what needs you, what is running, and a place to hand out the next task.
 // The layout follows Nimbus by Brandon-Rios (MIT, see vendor/nimbus-upstream-LICENSE.txt); the content is what this Nimbus knows.
-// c: {S, api, esc, $, ICON, avatar, bot, items, threads, workplace, projects, unread, describeTool, stamp, timeAgo, whenNext, clock, userName, openThread, popover, toast, start}
+// c: {S, api, esc, $, ICON, watch, avatar, bot, items, threads, workplace, projects, unread, describeTool, stamp, timeAgo, whenNext, clock, userName, openThread, popover, toast, start}
 import {questionPresentation} from './question-card.js';
 
 const BUSY = ['working', 'running', 'routing'];
@@ -48,6 +48,7 @@ export function createHome(c) {
     const status = item => { const own = c.bot(item.key.startsWith('bot:') ? item.key.slice(4) : null); return own?.status?.label || 'Working…'; };
     return `<div class="home-grid">
       ${needsYou()}
+      ${c.watch.card()}
       ${working.length ? card('Working now', working.map(item => row(c.workplace(item), item.pic(30), item.name, status(item), '<span class="dot working"></span>')).join('')) : ''}
       ${unread.length ? card('Unread', unread.slice(0, 6).map(item => row(item.key, item.pic(30), item.name, text(item), when(c.stamp(item.last.at)))).join('') + (unread.length > 6 ? `<p class="home-none">And ${unread.length - 6} more in the sidebar.</p>` : '')) : ''}
       ${lastDay()}
@@ -60,6 +61,7 @@ export function createHome(c) {
   function summary() {
     const d = S.data, n = c.items().filter(item => BUSY.includes(item.state)).length, waiting = d.approvals.length + questions.length, unread = [...c.items(), ...c.threads()].filter(item => c.unread(item.key)).length;
     const parts = [n ? `${plural(n, 'agent')} ${n === 1 ? 'is' : 'are'} working` : d.bots.length ? 'Your team is ready' : 'Create your first agent to get started'];
+    if (c.watch.line()) parts.push(c.watch.line());
     if (waiting) parts.push(`<b>${waiting} waiting for you</b>`);
     if (unread) parts.push(`${unread} unread`);
     return parts.join(' · ');
@@ -133,5 +135,11 @@ export function createHome(c) {
     } catch (error) { c.toast(error.message); }
     finally { sending = false; if (button) button.disabled = false; }
   }
-  return {html, update, load, shown, pickAgent, ask, keep: () => { const area = $('#home-q'); if (area) draft = area.value; }};
+  // A request that the owner only has to read and send. It goes to the main Orchestrator.
+  function suggest(text) {
+    const area = $('#home-q'), root = agents().find(item => item.rootCandidate), button = $('.home-pick'); if (!area) return;
+    if (root) { try { localStorage.setItem(CHOSEN, root.key); } catch {} if (button) { button.innerHTML = picker(root); button.setAttribute('aria-label', 'Who to ask: ' + root.name); } area.placeholder = `Ask ${root.name}…`; }
+    area.value = draft = (area.value.trim() ? area.value.trim() + '\n\n' : '') + text; area.dispatchEvent(new Event('input', {bubbles: true})); area.scrollIntoView({block: 'center'}); area.focus();
+  }
+  return {html, update, load, shown, pickAgent, ask, suggest, keep: () => { const area = $('#home-q'); if (area) draft = area.value; }};
 }

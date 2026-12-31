@@ -59,11 +59,14 @@ import { browsers, connectors, migrateConnectorSecrets, coreTools, maintenance, 
 import { protect, unprotect, unprotectWindows } from './runtime/credentials.js';
 import { events as taskEvents, event as taskEvent } from './runtime/journal.js';
 import { registerRuntimeRoutes } from './runtime/http.js';
-import { watchPool } from './runtime/server-pool.js';
+import { watchPool, serverPool } from './runtime/server-pool.js';
+import {createWatchdog,ownChecks} from './runtime/watchdog.js';
 import { startLocalService, closeLocalService } from './runtime/local-service.js';
 import {validateParentLink} from './runtime/hierarchy.js';
 import {isChatKey,chatOwner,threadRow,listThreads,openChats,createThread,changeThread,deleteThread,nameThread,redactTitles} from './runtime/threads.js';
 import {changesOf,diffFile,undoFile,tidyCopies,versionsOf,versionBytes,restoreVersion} from './runtime/file-undo.js';
+import {readUpload,saveUpload,uploadPath} from './runtime/uploads.js';
+import {picturesOn} from './runtime/pictures.js';
 import {listFiles,knownFile,sendFile,knowSent,fillLibrary} from './runtime/library.js';
 import {addAgent,forgetAgent} from './runtime/project-team.js';
 import {readNotes,writeNotes,notesKey,projectFiles,NOTES_MAX} from './runtime/project-context.js';
@@ -169,7 +172,7 @@ function state(req) {
   for (const b of bots) b.plugins = botPlugins[b.id] || [];
   const installed = q('SELECT id FROM plugins').all().map((r) => r.id);
   const sideOrder = JSON.parse(getSetting('side_order') || 'null'); // custom sidebar order, or null = most recent first
-  return { event_seq: eventSequence(), sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), threads:listThreads(), openChats:openChats(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>tool.function.name!=='worker_result').map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+  return { event_seq: eventSequence(), watch:watchdog.down(), sideOrder, sidebarLayout:readSidebarLayout(), projects:listProjects(), threads:listThreads(), openChats:openChats(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: false, toolCatalog:coreTools.filter(tool=>!['worker_result','make_image'].includes(tool.function.name)).map(tool=>({name:tool.function.name,description:tool.function.description})),queues: runtimeQueues(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
 
 function postToThread(thread, text, files = [], mode='context') {
@@ -199,7 +202,7 @@ function postToThread(thread, text, files = [], mode='context') {
   if(files.length)knowSent(msg,files,uploadPath);
   if(row){nameThread(thread,msg.body||files[0]?.name);if(row.archived_at)changeThread(row.id,{archived:false});}
   // Attachments are shared host paths available through Nimbus tools.
-  if (files.length) text = `${text || 'See the attached files.'}\n\nAttached files (use view_image for pixels; read_file or shell for other formats):\n` + files.map((f) => `- ${uploadPath(f)} (${f.type || 'file'}, ${f.size} bytes)`).join('\n');
+  if (files.length) text = `${text || 'See the attached files.'}\n\nAttached files (use view_image for pixels; read_file or shell for other formats${picturesOn()&&files.some(f=>/^image\//.test(f.type))?'; make_image changes a picture: from takes its path, then the marked copy if there is one':''}):\n` + files.map((f) => `- ${uploadPath(f)} (${f.type || 'file'}, ${f.size} bytes)`).join('\n');
   const dispatch=(botId,source='user')=>{
     const target=mode==='context'&&contextTarget(botId,thread);
     if(target){
@@ -354,24 +357,13 @@ route('POST', '/api/threads/:thread/messages', async (req, res, p) => {
 });
 
 // ---------- uploads ----------
-// Each upload lives in data/uploads/<id>/ with the original file and meta.json.
-const UPLOADS = path.join(DATA_DIR, 'uploads');
 const MAX_UPLOAD = 20 * 1024 * 1024;
-const safeName = (n) => String(n || 'file').replace(/[\/\\\0]/g, '_').replace(/^\.+/, '_').slice(0, 120) || 'file';
-const uploadPath = (f) => path.join(UPLOADS, f.id, f.name);
-function readUpload(id) {
-  if (!/^[a-f0-9]{24}$/.test(String(id))) return null;
-  try { return JSON.parse(fs.readFileSync(path.join(UPLOADS, id, 'meta.json'), 'utf8')); } catch { return null; }
-}
 route('POST', '/api/uploads', async (req, res) => {
   const { name, type, data } = await body(req, Math.ceil(MAX_UPLOAD * 1.4) + 1000);
   const buf = Buffer.from(String(data || ''), 'base64');
   if (!buf.length) return json(res, 400, { error: 'Empty file' });
   if (buf.length > MAX_UPLOAD) return json(res, 413, { error: 'Files can be up to 20 MB' });
-  const f = { id: crypto.randomBytes(12).toString('hex'), name: safeName(name), type: String(type || '').slice(0, 100), size: buf.length };
-  fs.mkdirSync(path.join(UPLOADS, f.id), { recursive: true });
-  fs.writeFileSync(uploadPath(f), buf);
-  fs.writeFileSync(path.join(UPLOADS, f.id, 'meta.json'), JSON.stringify(f));
+  const f = saveUpload(name, type, buf);
   json(res, 200, f);
 });
 const INLINE = /^image\/(png|jpe?g|gif|webp|avif)$|^application\/pdf$/;
@@ -1109,6 +1101,20 @@ const lumosSchedules=createLumosSchedules({db,getConfig:config,send:async(text,t
 setLumos(lumos);
 listen((type,data)=>voice.event(type,data));
 // History first, so a reply that was in progress can still be checked against it.
+// ---------- watchdog (runtime/watchdog.js) ----------
+const watchdog=createWatchdog({
+  checks:ownChecks({config,lumos,pool:serverPool,backup:()=>({target:getSetting('backup_target'),lastSuccessAt:Number(getSetting('backup_last_ok')||0)}),startedAt:Date.parse(startedAt),cloudStatus,claudeStatus}),
+  changed:()=>broadcast('state_changed',{}),
+  // Backups already report in the chat of their own project. An open page may also show a notification of the system.
+  told:({key,state,text,quiet})=>{const root=q("SELECT id FROM bots WHERE template='orchestrator' AND parent_bot_id IS NULL AND project_id IS NULL ORDER BY id LIMIT 1").get();const line=redact(text);console.info('Watchdog:',line);if(root&&!quiet)addMessage('bot:'+root.id,'system','note',line);broadcast('watch',{key,state,text:line});}
+});
+watchdog.start();
+const watched=(res,work)=>Promise.resolve().then(work).then(value=>json(res,200,value),error=>json(res,error.statusCode||500,{error:error.message}));
+route('GET','/api/watch',(req,res)=>json(res,200,watchdog.status()));
+route('POST','/api/watch/check',(req,res)=>watched(res,()=>watchdog.sweep({force:true}).then(watchdog.status)));
+route('POST','/api/watch',async(req,res)=>{const b=await body(req);return watched(res,()=>watchdog.add(b));});
+route('PATCH','/api/watch/:key',async(req,res,p)=>{const {on}=await body(req);if(typeof on!=='boolean')return json(res,400,{error:'Choose on or off'});return watched(res,()=>{watchdog.turn(p.key,on);return watchdog.status();});});
+route('DELETE','/api/watch/:key',(req,res,p)=>watched(res,()=>{watchdog.remove(p.key);return watchdog.status();}));
 // The voice starts after lumos.start() has ended, also when that failed.
 lumosContext.start().catch(error=>console.error('Lumos history:',error.message)).then(()=>lumos.start()).catch(error=>console.error('Lumos listener did not start:',error.message)).then(()=>voice.start()).then(()=>life.start()).then(startMonitor);
 // Lumos on the monitor of this PC (runtime/lumos-monitor): a window like a screen, only for this PC. Without it everything else goes on.
@@ -1715,6 +1721,6 @@ server.listen(PORT, HOST, () => {
 });
 
 let closing=false;
-async function shutdown(code=0) { if(closing)return;closing=true;stopPoolWatch();server.close();await voice.stop().catch(()=>{});await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
+async function shutdown(code=0) { if(closing)return;closing=true;watchdog.stop();stopPoolWatch();server.close();await voice.stop().catch(()=>{});await lumos.stop().catch(()=>{});await lumosContext.stop().catch(()=>{});await lumosSchedules.stop().catch(()=>{});await ownedScheduler.stop();await drainRuntime();await terminals.close();await closeLocalService();await connectors.close();await browsers.close();db.close();process.exit(code); }
 process.on('SIGTERM',()=>shutdown());
 process.on('SIGINT',()=>shutdown());
