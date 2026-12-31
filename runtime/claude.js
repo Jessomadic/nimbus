@@ -18,6 +18,7 @@ import {imageData,retainedImages} from './workbench.js';
 import {inferenceView,toolResultText} from './inference-context.js';
 import {dynamicToolNames} from './tool-names.js';
 import {protect,unprotect} from './credentials.js';
+import {noteUsage} from './claude-usage.js';
 import {DATA_DIR} from './data-dir.js';
 import {claudePlanTiers} from './plan-models.js';
 import {classifyClaudeError,formatReset} from './provider-limits.js';
@@ -137,7 +138,7 @@ export function rateLimitVerdict(info,{allowPaid=false,now=Date.now()}={}){
     ?{until,paid:true,reason:`subscription usage limit reached ${detail} — stopped at the first paid extra-usage response`}
     :{until,paid:false,reason:`usage limit reached ${detail}`};
 }
-export function noteClaudeRateLimit(info){lastRateLimit=info&&typeof info==='object'?info:null;}
+export function noteClaudeRateLimit(info){try{noteUsage(info);}catch(error){console.error('Claude usage was not noted:',error.message);}lastRateLimit=info&&typeof info==='object'?info:null;}
 // Why Claude must not be used right now, from the limit memo or the last rate-limit
 // record (only while its reset is still in the future), or null.
 export function claudeBlock({allowPaid=false,now=Date.now()}={}){

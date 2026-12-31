@@ -39,11 +39,13 @@ export function createProjectsUI(c) {
       n.queued ? {kind: 'queued', text: n.queued + ' queued'} : null, n.approvals ? {kind: 'approval', text: n.approvals + (n.approvals === 1 ? ' approval' : ' approvals')} : null,
       n.unread ? {kind: 'unread', text: n.unread + ' unread'} : null].filter(Boolean);
   }
+  // Inside its project an agent needs no project in its name: "Automation Engineer" instead of "Garden Automation Engineer".
+  const shortName = (name, p) => name.toLowerCase().startsWith(p.name.toLowerCase() + ' ') ? name.slice(p.name.length + 1) : name;
   function row(item, p, context) {
     const key = c.threadKey(), unread = c.unreadThread(item.key), isLead = item.key === 'bot:' + p.orchestrator_bot_id;
     return `<button class="side-item ${item.depth ? 'subagent' : ''} ${key === item.key ? 'active' : ''} ${unread ? 'unread' : ''} ${context ? 'search-context' : ''} ${isLead ? 'project-lead' : ''}" style="--worker-depth:${Math.min(item.depth, 4)}" data-open="${item.key}" data-key="${item.key}" data-order-parent="${item.parent && item.parentKnown ? item.parent : ''}" data-depth="${item.depth}" ${isLead ? 'data-no-drag' : ''} ${key === item.key ? 'aria-current="page"' : ''} ${unread ? `aria-label="${esc(item.name)}, unread update"` : ''}>
-      <span class="av-wrap">${item.av}${item.state !== 'idle' ? `<span class="dot ${esc(item.state)}"></span>` : ''}</span>
-      <span class="meta"><span class="row1"><span class="name">${esc(item.name)}</span>${unread ? '<span class="side-unread-dot" aria-hidden="true"></span>' : ''}<span class="time">${item.last ? c.stamp(item.last.at) : ''}</span></span><span class="sub">${isLead ? '<span class="project-lead-badge">Orchestrator</span> ' : ''}${esc(item.last ? (item.last.author === 'user' ? 'You: ' : '') + item.last.text : item.fallback || 'Say hi')}</span></span>
+      <span class="av-wrap">${item.pic ? item.pic(30) : item.av}${item.state !== 'idle' ? `<span class="dot ${esc(item.state)}"></span>` : ''}</span>
+      <span class="meta"><span class="row1"><span class="name" title="${esc(item.name)}">${esc(shortName(item.name, p))}</span>${unread ? '<span class="side-unread-dot" aria-hidden="true"></span>' : ''}<span class="time">${item.last ? c.stamp(item.last.at) : ''}</span></span><span class="sub">${isLead && !/orchestrator$/i.test(item.name) ? '<span class="project-lead-badge">Orchestrator</span> ' : ''}${esc(item.last ? (item.last.author === 'user' ? 'You: ' : '') + item.last.text : item.fallback || 'Say hi')}</span></span>
     </button>`;
   }
   function folder(p, items, archived) {

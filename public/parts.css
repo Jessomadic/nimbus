@@ -40,6 +40,18 @@ details:not(.phone-context) > summary:hover { color: var(--text); }
 .server-model.with-switch .svc-status { display: table; margin: 6px 0 0; }
 .server-model.with-switch:has(input:not(:checked)) > div > :is(b, .muted) { opacity: .6; }
 
+/* ---------- The sidebar's width, and room for names ---------- */
+.side-edge { position: relative; z-index: 8; flex: none; width: 0; cursor: col-resize; touch-action: none; }
+.side-edge::before { content: ''; position: absolute; inset: 0 -5px; }
+.side-edge::after { content: ''; position: absolute; top: 0; bottom: 0; left: -2px; width: 3px; background: var(--accent); opacity: 0; transition: opacity .15s; }
+.side-edge:hover::after, .side-edge:focus-visible::after, .side-sizing .side-edge::after { opacity: .7; }
+.side-edge:focus-visible { outline: none; }
+.side-sizing, .side-sizing * { cursor: col-resize !important; user-select: none; }
+[data-project-team-body] .side-item { gap: 9px; padding: 6px 8px; }
+[data-project-team-body] .side-item.subagent { padding-left: calc(8px + (var(--worker-depth) - 1) * 14px); }
+[data-project-team-body] .side-item.subagent .name::before { content: none; }
+@media (max-width: 760px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) { .side-edge { display: none; } }
+
 /* ---------- Threads ---------- */
 .side-sub { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 6px 30px; padding-left: 8px; border-left: 1px solid var(--line); min-width: 0; }
 .side-sub-item { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 30px; padding: 4px 8px; border-radius: 8px; text-align: left; font-size: 13px; color: var(--muted); transition: background-color .15s, color .15s; }

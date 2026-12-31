@@ -1,7 +1,7 @@
 // The strip along the bottom on a computer: how much of the plans is left, and when they start again.
 // Adapted from Nimbus by Brandon-Rios (MIT, see vendor/nimbus-upstream-LICENSE.txt), version 2.11.1.
-// It says only what Nimbus knows. ChatGPT reports a percentage. Claude reports whether a limit is reached, not how
-// much is used, so there is no bar for it. Without any answer there is no strip, and it takes no room.
+// It says only what Nimbus knows (runtime/planusage.js, runtime/claude-usage.js). Without any answer there is no strip,
+// and it takes no room.
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const SHORT = {'5-hour limit': '5-hour', 'Weekly limit': 'Weekly'};
 
@@ -14,15 +14,17 @@ export function resetsIn(iso, now = Date.now()) {
 
 // plan: GET /api/plan-usage, claude: GET /api/claude/status (either may be null), model: the first model of the open agent.
 export function stripHtml({plan, claude, model = '', now = Date.now()}) {
-  const parts = [];
-  if (plan?.ok) for (const w of plan.windows || []) {
+  const parts = [], bar = (name, w) => {
     const used = Math.min(100, Math.max(0, Number(w.used) || 0)), left = 100 - Math.round(used), level = used >= 90 ? 'hot' : used >= 70 ? 'warm' : '', reset = w.resets ? resetsIn(w.resets, now) : '';
-    parts.push(`<span class="ub-win ${level}" title="${esc(`ChatGPT, ${w.label}: ${Math.round(used)}% used${reset ? ', starts again ' + reset : ''}`)}"><span class="ub-name">ChatGPT ${esc(SHORT[w.label] || w.label)}</span><span class="ub-track" aria-hidden="true"><i style="width:${used}%"></i></span><b>${left}% left</b>${reset ? `<span class="ub-reset">resets ${esc(reset)}</span>` : ''}</span>`);
+    parts.push(`<span class="ub-win ${level}" title="${esc(`${name}, ${w.label}: ${Math.round(used)}% used${reset ? ', starts again ' + reset : ''}`)}"><span class="ub-name">${name} ${esc(SHORT[w.label] || w.label)}</span><span class="ub-track" aria-hidden="true"><i style="width:${used}%"></i></span><b>${left}% left</b>${reset ? `<span class="ub-reset">resets ${esc(reset)}</span>` : ''}</span>`);
   }
+  if (plan?.ok) for (const w of plan.windows || []) bar('ChatGPT', w);
+  const numbers = claude?.enabled !== false && claude?.ok ? claude.usage?.windows || [] : [];
   if (claude?.enabled !== false && claude?.limited) {
     const until = Number(claude.limitedUntil) > now ? new Date(Number(claude.limitedUntil)).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '';
     parts.push(`<span class="ub-win hot" title="Claude answers again when the limit is over; until then agents use the next model in their order"><span class="ub-name">Claude</span><b>limit reached</b>${until ? `<span class="ub-reset">until ${esc(until)}</span>` : ''}</span>`);
-  } else if (claude?.enabled !== false && claude?.ok) parts.push('<span class="ub-win" title="Claude reports only whether a limit is reached"><span class="ub-name">Claude</span><b>available</b></span>');
+  } else if (numbers.length) for (const w of numbers) bar('Claude', w);
+  else if (claude?.enabled !== false && claude?.ok) parts.push('<span class="ub-win" title="Claude is connected; how much is used is not known yet"><span class="ub-name">Claude</span><b>available</b></span>');
   return parts.length ? `<span class="ub-model">${esc(model)}</span>${parts.join('')}` : '';
 }
 

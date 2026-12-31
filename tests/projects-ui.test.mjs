@@ -65,7 +65,8 @@ test('projects: create from the New menu, open its page, drag in and out, archiv
   assert.equal(await rows.first().isVisible(), false); await unfold.click(); await rows.first().waitFor();
   assert.equal(await rows.count(), 7);
   assert.equal(await rows.first().getAttribute('data-key'), 'bot:' + lead);
-  assert.equal(await rows.first().locator('.project-lead-badge').textContent(), 'Orchestrator');
+  // Inside the project nobody carries its name again; the whole name is still said on pointing.
+  assert.equal(await rows.first().locator('.name').textContent(), 'Orchestrator'); assert.equal(await rows.first().locator('.name').getAttribute('title'), 'Website Orchestrator'); assert.ok((await rows.locator('.name').allTextContents()).includes('Automation Engineer'));
   for (let i = 1; i < 7; i++) assert.equal(await rows.nth(i).getAttribute('data-depth'), '1');
   assert.equal(await page.locator('.side-project-name').innerText(), 'Website');
   assert.equal(await folder.locator('.side-group-count').first().innerText(), '7');

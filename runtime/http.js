@@ -8,7 +8,8 @@ import { runBot, taskResult, resumeRun, runtimeQueues,toolDevelopment,approvePen
 import { config } from './config.js';
 import { updateRuntimeConfig } from './local-service-config.js';
 import { cloudStatus, CodexClient } from './codex.js';
-import { claudeStatus, setClaudeToken } from './claude.js';
+import { claudeStatus, setClaudeToken, claudeBin, claudeEnv } from './claude.js';
+import { claudeUsage, forgetUsage } from './claude-usage.js';
 import { openaiCatalogTiers } from './plan-models.js';
 import { localCatalog, localAvailability } from './local.js';
 import { serviceStatuses, localService } from './service-status.js';
@@ -112,13 +113,13 @@ export function registerRuntimeRoutes({ route, body, json, reviewAuthority, isAd
   // server's own Claude Code login. The token wins when both exist. The token is
   // never returned by any endpoint.
   // The UI polls this; it shares the 30-second status cache instead of starting a process each time.
-  route('GET','/api/claude/status',async(req,res)=>{const s=await claudeStatus();json(res,200,{ok:s.ok,enabled:s.enabled,mode:s.mode,plan:s.plan,tokenAt:s.tokenAt,limited:s.limited,limitedUntil:s.limitedUntil,models:s.models,allowedTiers:s.allowedTiers,excludedTiers:s.excludedTiers,error:s.error});});
-  route('POST','/api/claude/token',async(req,res)=>{forgetStatus();
+  route('GET','/api/claude/status',async(req,res)=>{const s=await claudeStatus(),usage=s.ok&&s.enabled!==false?claudeUsage({bin:claudeBin(config().claude?.bin),env:await claudeEnv()}):null;json(res,200,{ok:s.ok,usage,enabled:s.enabled,mode:s.mode,plan:s.plan,tokenAt:s.tokenAt,limited:s.limited,limitedUntil:s.limitedUntil,models:s.models,allowedTiers:s.allowedTiers,excludedTiers:s.excludedTiers,error:s.error});});
+  route('POST','/api/claude/token',async(req,res)=>{forgetStatus();forgetUsage();
     const {token}=await body(req);
     try{await setClaudeToken(token);}catch(error){return json(res,400,{error:error.message});}
     broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode,error:s.error});
   });
-  route('DELETE','/api/claude/token',async(req,res)=>{forgetStatus();await setClaudeToken('');broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode});});
+  route('DELETE','/api/claude/token',async(req,res)=>{forgetStatus();forgetUsage();await setClaudeToken('');broadcast('state_changed',{});const s=await claudeStatus({fresh:true});json(res,200,{ok:s.ok,mode:s.mode});});
   // Unsloth Studio API key: DPAPI-encrypted file, never returned. Changing it is for the signed-in owner only,
   // so the local admin token (held by agents) cannot swap the key.
   const keyFailure=(res,error)=>json(res,error.statusCode||500,{error:error.statusCode?error.message:'Could not update the Unsloth API key'});

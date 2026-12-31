@@ -56,6 +56,8 @@ export function changedFiles(run) {
     return {path: first.path, first, last, final, mixed, undone: last.kind === 'undo', by: [...new Set(edits.map(r => r.bot_id))], at: edits.at(-1).at, edits: edits.length};
   }).filter(Boolean);
 }
+// For the card of a task. It is asked just before an answer is stored, so it never throws.
+export function countChanges(run) { try { return changedFiles(run).length || undefined; } catch (error) { console.error('Changed files were not counted:', error.message); return undefined; } }
 function view(f) {
   let state = 'ready', present = null;
   try { const bytes = now(f.path); present = bytes ? sha(bytes) : null; } catch { return {...show(f), state: 'gone'}; }

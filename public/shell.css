@@ -124,6 +124,8 @@
 .ub-model { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ub-win { display: inline-flex; align-items: center; gap: 7px; flex: none; }
 .ub-win b { font-weight: 600; color: var(--text); }
+/* Two plans with two limits each: when a limit starts again is only written out where there is room, or when it runs low. */
+@media (max-width: 1500px) { #usage-strip:has(.ub-win:nth-of-type(4)) .ub-win:not(.warm, .hot) .ub-reset { display: none; } }
 .ub-track { width: 64px; height: 5px; border-radius: 3px; background: var(--active); overflow: hidden; }
 .ub-track i { display: block; height: 100%; background: var(--accent); }
 .ub-win.warm .ub-track i { background: var(--warn); } .ub-win.warm b { color: var(--warn); }

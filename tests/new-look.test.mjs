@@ -27,7 +27,9 @@ test('the strip says only what is known', () => {
   assert.equal(stripHtml({plan: {ok: false}, claude: {enabled: false, ok: true}}), '');
   const html = stripHtml({plan: {ok: true, windows: [{label: '5-hour limit', used: 91.6, resets: new Date(now + 90 * 60000).toISOString()}]}, claude: {enabled: true, limited: true, limitedUntil: now + 3600000}, model: '<b>', now});
   assert.match(html, /8% left/); assert.match(html, /resets in 1h 30m/); assert.match(html, /ub-win hot/); assert.match(html, /limit reached/); assert.doesNotMatch(html, /<b><\/span>/);
-  assert.doesNotMatch(stripHtml({plan: null, claude: {enabled: true, ok: true}}), /%/, 'Claude gives no percentage, so none is shown');
+  assert.doesNotMatch(stripHtml({plan: null, claude: {enabled: true, ok: true}}), /%/, 'without numbers none is shown');
+  const both = stripHtml({plan: null, claude: {enabled: true, ok: true, usage: {at: now, windows: [{label: '5-hour limit', used: 21, resets: null}, {label: 'Weekly limit', used: 62, resets: new Date(now + 50 * 3600000).toISOString()}]}}, now}); assert.match(both, /Claude 5-hour[^]*79% left[^]*Claude Weekly[^]*38% left/); assert.doesNotMatch(both, /available/);
+  assert.doesNotMatch(stripHtml({plan: null, claude: {enabled: false, ok: true, usage: {windows: [{label: '5-hour limit', used: 21}]}}}), /Claude/, 'switched off: nothing about it');
   assert.equal(resetsIn(new Date(now + 5 * 60000).toISOString(), now), 'in 5m');
 });
 test('jumping finds words, beginnings and letters in order', () => {

@@ -19,6 +19,7 @@ import {createProjectPage} from './project-page.js';
 import {createChangesUI} from './changes-ui.js';
 import {createFileView} from './file-view.js';
 import {createFilesPage} from './files-page.js';
+import {installSideWidth} from './side-width.js';
 import {createProjectsUI} from './projects-ui.js';
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
@@ -487,6 +488,7 @@ function usageFallback(d, pct) {
 }
 let planLast = null, planAt = 0;
 async function loadPlanUsage() {
+  if (S.data) loadClaude();
   if (planLast) drawPlanUsage(planLast);
   if (Date.now() - planAt < 60_000) return;
   planAt = Date.now();
@@ -500,13 +502,17 @@ const strip = createUsageStrip({open: () => $('#aside').classList.toggle('open')
   return {plan: planLast, claude: claudeLast, model: first ? (TIER_NAME[first] || first) + (first === 'local' ? ' · uses no plan' : '') : ''};
 }});
 function drawStrip() { if (strip() && S.current) revealSidebarThread(threadKey()); }
-async function loadStrip() {
-  if (document.hidden || matchMedia(PHONE).matches) return;
-  loadPlanUsage();
-  if (Date.now() - claudeAt < 5 * 60_000) return;
+// Claude Code needs some seconds to say how much is used; the server answers with what it knows and looks behind that.
+async function loadClaude() {
+  if (Date.now() - claudeAt < 60_000) return;
   claudeAt = Date.now();
   claudeLast = await api('/api/claude/status').catch(() => null);
-  drawStrip();
+  if (planLast) drawPlanUsage(planLast); drawStrip();
+  if (claudeLast?.usage?.asking) setTimeout(() => { claudeAt = 0; loadClaude(); }, 6000);
+}
+async function loadStrip() {
+  if (document.hidden || matchMedia(PHONE).matches) return;
+  loadPlanUsage(); loadClaude();
 }
 setInterval(() => { if (S.data) loadStrip(); }, 60_000);
 function resetsIn(iso) {
@@ -516,14 +522,17 @@ function resetsIn(iso) {
   return new Date(iso).toLocaleDateString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 }
 function drawPlanUsage(p) {
-  const box = $('#usage-box'); if (!box || !p?.ok) return;
-  const d = S.data;
-  box.innerHTML = `<h4>OpenAI subscription${p.plan ? ` · ${esc(p.plan[0].toUpperCase() + p.plan.slice(1))}` : ''}</h4>` + p.windows.map((w) => {
+  const box = $('#usage-box'), claude = claudeLast?.enabled !== false && claudeLast?.ok ? claudeLast : null; if (!box || !p?.ok && !claude?.usage?.windows?.length) return;
+  const d = S.data, plan = name => name ? ` · ${esc(name[0].toUpperCase() + name.slice(1))}` : '';
+  const rows = windows => windows.map((w) => {
     const left = Math.max(0, Math.round(100 - w.used));
     return `<div class="row"><span>${esc(w.label)}</span><span><b>${left}% left</b></span></div>
       <div class="meter ${w.used >= 90 ? 'hot' : w.used >= 70 ? 'warm' : ''}"><div style="width:${Math.min(100, w.used)}%"></div></div>
       <div class="muted small">${Math.round(w.used)}% used${w.resets ? ` · resets in ${resetsIn(w.resets)}` : ''}</div>`;
-  }).join('') + `<div class="muted">${d.usage.running} running · ${d.bots.filter((b) => b.status.state === 'working').length} bots busy</div>`;
+  }).join('');
+  box.innerHTML = (p?.ok ? `<h4>OpenAI subscription${plan(p.plan)}</h4>${rows(p.windows)}` : '')
+    + (claude ? `<h4>Claude subscription${plan(claude.plan)}</h4>${claude.usage?.windows?.length ? rows(claude.usage.windows) + `<div class="muted small">As of ${esc(stamp(Math.round(claude.usage.at / 1000)))}</div>` : `<div class="muted small">${claude.limited ? 'Limit reached' : claude.usage?.asking ? 'Reading how much is used…' : 'Connected'}</div>`}` : '')
+    + `<div class="muted">${d.usage.running} running · ${d.bots.filter((b) => b.status.state === 'working').length} bots busy</div>`;
 }
 
 // ---------- main ----------
@@ -2423,6 +2432,7 @@ window.addEventListener('hashchange', () => {
 
 // ---------- boot ----------
 runtimeUI = createRuntimeUI({api,esc,modal,closeModal,toast,bot,avatar,S,openThread,refreshState});
+installSideWidth();
 applyTheme();
 (async () => {
   await refreshState();

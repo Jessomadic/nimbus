@@ -41,6 +41,9 @@ test('large files are named but not copied, copies are stored once and small, an
   const store = path.join(process.env.NIMBUS_DATA, 'file-undo'), all = () => fs.readdirSync(store, {recursive: true}).filter(f => f.endsWith('.gz')); const n = all().length, same = Buffer.from('z'.repeat(50000)); for (const name of ['e1', 'e2']) { fs.writeFileSync(file(name), same); write(run, name, 'short'); } assert.equal(all().length, n + 1); assert.ok(all().every(f => fs.statSync(path.join(store, f)).size < 5000));
   const takeBack = U.rememberChanges(run, 1, [{file: file('never'), before: null, after: Buffer.from('1')}]); takeBack(); assert.ok(!states(run).never); q('UPDATE file_changes SET at=unixepoch()-31*86400').run(); for (const f of all()) fs.utimesSync(path.join(store, f), 1, 1); assert.equal(U.tidyCopies(), n + 1); assert.deepEqual(U.changesOf(run).files, []); assert.equal(all().length, 0);
 });
+test('counting for the card of a task never throws: the answer is stored right after it', t => {
+  const run = task(); write(run, 'n.txt', '1'); assert.equal(U.countChanges(run), 1); assert.equal(U.countChanges(task()), undefined); const said = t.mock.method(console, 'error', () => {}); assert.equal(U.countChanges(Symbol('broken')), undefined); assert.equal(said.mock.callCount(), 1);
+});
 test('lines side by side: long texts are cut, two different texts are shown whole', () => {
   const a = Array.from({length: 100}, (_, i) => 'line ' + i), b = a.slice(); b[50] = 'other'; const d = U.diffLines(a.join('\n'), b.join('\n')); assert.deepEqual(d.map(l => l[0]).join(''), '…   -+   …'); assert.deepEqual(d.find(l => l[0] === '+'), ['+', 'other', null, 51]); assert.deepEqual(U.diffLines('', 'x\ny').map(l => l[0] + l[1]), ['+x', '+y']); assert.deepEqual(U.diffLines('same', 'same'), []);
 });
